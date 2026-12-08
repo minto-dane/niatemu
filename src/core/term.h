@@ -74,6 +74,24 @@ typedef enum TermEvent {
     TERM_EVENT_SCROLLBACK_CHANGED = 1u << 3,
 } TermEvent;
 
+typedef enum TermMode {
+    TERM_MODE_APPLICATION_CURSOR = 1u << 0,
+    TERM_MODE_ORIGIN = 1u << 1,
+    TERM_MODE_AUTOWRAP = 1u << 2,
+    TERM_MODE_CURSOR_VISIBLE = 1u << 3,
+    TERM_MODE_MOUSE_CLICK = 1u << 4,
+    TERM_MODE_MOUSE_DRAG = 1u << 5,
+    TERM_MODE_MOUSE_ANY = 1u << 6,
+    TERM_MODE_MOUSE_SGR = 1u << 7,
+    TERM_MODE_BRACKETED_PASTE = 1u << 8,
+    TERM_MODE_FOCUS_EVENTS = 1u << 9,
+} TermMode;
+
+typedef enum TermScreen {
+    TERM_SCREEN_NORMAL = 0,
+    TERM_SCREEN_ALTERNATE = 1,
+} TermScreen;
+
 typedef struct TermTerminal TermTerminal;
 
 TermTerminal *term_new(const TermConfig *config, TermError *error_out);
@@ -90,6 +108,8 @@ uint32_t term_take_events(TermTerminal *terminal);
 size_t term_take_output(TermTerminal *terminal, uint8_t *destination, size_t capacity);
 uint16_t term_scrollback_count(const TermTerminal *terminal);
 const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t line_index, uint16_t column);
+uint32_t term_modes(const TermTerminal *terminal);
+TermScreen term_screen(const TermTerminal *terminal);
 bool term_validate_invariants(const TermTerminal *terminal);
 
 #ifdef __cplusplus

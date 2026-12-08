@@ -55,3 +55,9 @@ Unsupported but well-formed sequences must be consumed without corrupting later 
 ## Security exclusions for the first milestone
 
 Clipboard-writing OSC, hyperlinks that launch external programs, image protocols, shell integration execution, and network access are disabled until their trust boundaries are separately specified.
+
+## Screen buffers and modes
+
+The terminal has a normal screen and an alternate screen. They have independent row order, contents, and active cursor state. Scrollback is collected only from the normal screen. DEC private modes 47, 1047, 1048, and 1049 follow xterm semantics: 1049 saves the cursor, enters a cleared alternate screen, and restores the cursor on exit; leaving 1047 clears the alternate screen before returning.
+
+Mode state is explicit. Initially autowrap and cursor visibility are enabled. Private mode changes are part of terminal state rather than UI-side guesses.

@@ -149,7 +149,9 @@ void grid_scroll_up(TermTerminal *terminal, uint16_t amount)
 
     if (full_screen) {
         for (uint16_t i = 0; i < amount; i++) {
-            push_scrollback_row(terminal, i);
+            if (terminal->active_screen == TERM_SCREEN_NORMAL) {
+                push_scrollback_row(terminal, i);
+            }
         }
         uint16_t order[1024];
         for (uint16_t row = 0; row < terminal->rows; row++) {
@@ -333,12 +335,15 @@ void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar)
         return;
     }
 
-    if (terminal->wrap_pending) {
+    if (terminal->wrap_pending && (terminal->modes & TERM_MODE_AUTOWRAP) != 0) {
         terminal_carriage_return(terminal);
         terminal_line_feed(terminal);
     }
 
     if (width == 2 && terminal->cursor.column + 1 >= terminal->columns) {
+        if ((terminal->modes & TERM_MODE_AUTOWRAP) == 0) {
+            return;
+        }
         terminal_carriage_return(terminal);
         terminal_line_feed(terminal);
     }

@@ -37,15 +37,25 @@ struct TermTerminal {
     uint16_t scrollback_count;
     uint16_t scrollback_start;
 
+    TermCell *normal_screen;
+    uint16_t *normal_order;
+    TermCell *alternate_screen;
+    uint16_t *alternate_order;
     TermCell *screen;
     uint16_t *screen_order;
     TermCell *scrollback;
     uint16_t *scrollback_length;
 
+    TermScreen active_screen;
     TermCellPoint cursor;
+    TermCellPoint normal_cursor;
+    TermCellPoint alternate_cursor;
     TermCellPoint saved_cursor;
     bool wrap_pending;
+    bool normal_wrap_pending;
+    bool alternate_wrap_pending;
     bool saved_wrap_pending;
+    uint32_t modes;
     uint16_t scroll_top;
     uint16_t scroll_bottom;
 

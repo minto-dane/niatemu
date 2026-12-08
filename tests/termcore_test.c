@@ -174,6 +174,71 @@ static void test_scrollback_preserves_oldest_visible_lines(void)
     term_free(terminal);
 }
 
+static void test_alternate_screen_preserves_normal_screen(void)
+{
+    TermTerminal *terminal = make_terminal(10, 4);
+    write_text(terminal, "normal");
+    write_text(terminal, "\x1b[?1049h");
+    CHECK(term_screen(terminal) == TERM_SCREEN_ALTERNATE);
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == ' ');
+    write_text(terminal, "alt");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'a');
+    write_text(terminal, "\x1b[?1049l");
+    CHECK(term_screen(terminal) == TERM_SCREEN_NORMAL);
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'n');
+    CHECK(term_cell_at(terminal, 0, 5)->scalar == 'l');
+    term_free(terminal);
+}
+
+static void test_alternate_screen_does_not_write_scrollback(void)
+{
+    TermTerminal *terminal = make_terminal(8, 3);
+    write_text(terminal, "\x1b[?1049h");
+    write_text(terminal, "a\r\nb\r\nc\r\nd\r\ne");
+    CHECK(term_validate_invariants(terminal));
+    CHECK(term_scrollback_count(terminal) == 0);
+    write_text(terminal, "\x1b[?1049l");
+    term_free(terminal);
+}
+
+static void test_1049_restores_saved_cursor(void)
+{
+    TermTerminal *terminal = make_terminal(10, 4);
+    write_text(terminal, "ab");
+    TermCellPoint before = term_cursor(terminal);
+    write_text(terminal, "\x1b[?1049h");
+    write_text(terminal, "\x1b[4;9H");
+    write_text(terminal, "\x1b[?1049l");
+    CHECK(term_cursor(terminal).row == before.row);
+    CHECK(term_cursor(terminal).column == before.column);
+    term_free(terminal);
+}
+
+static void test_1047_exit_clears_alternate_screen(void)
+{
+    TermTerminal *terminal = make_terminal(10, 4);
+    write_text(terminal, "\x1b[?1047h");
+    write_text(terminal, "dirty");
+    write_text(terminal, "\x1b[?1047l");
+    write_text(terminal, "\x1b[?1047h");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == ' ');
+    write_text(terminal, "\x1b[?1047l");
+    term_free(terminal);
+}
+
+static void test_autowrap_can_be_disabled(void)
+{
+    TermTerminal *terminal = make_terminal(4, 2);
+    write_text(terminal, "\x1b[?7l");
+    write_text(terminal, "abcdxy");
+    CHECK(term_validate_invariants(terminal));
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'a');
+    CHECK(term_cell_at(terminal, 0, 3)->scalar == 'y');
+    CHECK(term_cell_at(terminal, 1, 0)->scalar == ' ');
+    write_text(terminal, "\x1b[?7h");
+    term_free(terminal);
+}
+
 int main(void)
 {
     test_plain_text();
@@ -188,6 +253,11 @@ int main(void)
     test_resize_never_leaves_half_wide_glyph();
     test_insert_delete_cells_keep_wide_glyph_invariant();
     test_scrollback_preserves_oldest_visible_lines();
+    test_alternate_screen_preserves_normal_screen();
+    test_alternate_screen_does_not_write_scrollback();
+    test_1049_restores_saved_cursor();
+    test_1047_exit_clears_alternate_screen();
+    test_autowrap_can_be_disabled();
     puts("termcore behavior tests passed");
     return 0;
 }
