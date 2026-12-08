@@ -74,9 +74,11 @@ struct TermTerminal {
     bool alternate_wrap_pending;
     bool saved_wrap_pending;
     uint32_t modes;
+    TermCursorStyle cursor_style;
     uint8_t g0_charset;
     uint8_t g1_charset;
     bool shift_g1;
+    uint8_t tab_stops[1024u / 8u];
     uint16_t scroll_top;
     uint16_t scroll_bottom;
 
@@ -86,6 +88,7 @@ struct TermTerminal {
     uint8_t output[TERM_OUTPUT_CAPACITY];
     size_t output_length;
     uint32_t events;
+    char title[TERM_TITLE_CAPACITY];
 };
 
 size_t terminal_index(const TermTerminal *terminal, uint16_t row, uint16_t column);
@@ -100,6 +103,8 @@ void terminal_reverse_index(TermTerminal *terminal);
 void terminal_carriage_return(TermTerminal *terminal);
 void terminal_backspace(TermTerminal *terminal);
 void terminal_tab(TermTerminal *terminal);
+bool terminal_tab_stop_get(const TermTerminal *terminal, uint16_t column);
+void terminal_tab_stop_set(TermTerminal *terminal, uint16_t column, bool enabled);
 void terminal_save_cursor(TermTerminal *terminal);
 void terminal_restore_cursor(TermTerminal *terminal);
 void terminal_soft_reset(TermTerminal *terminal);

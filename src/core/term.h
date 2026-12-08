@@ -35,6 +35,10 @@ typedef enum TermAttr {
     TERM_ATTR_INVERSE = 1u << 5,
     TERM_ATTR_CONCEAL = 1u << 6,
     TERM_ATTR_STRIKE = 1u << 7,
+    TERM_ATTR_UNDERLINE_DOUBLE = 1u << 8,
+    TERM_ATTR_UNDERLINE_CURLY = 1u << 9,
+    TERM_ATTR_UNDERLINE_DOTTED = 1u << 10,
+    TERM_ATTR_UNDERLINE_DASHED = 1u << 11,
 } TermAttr;
 
 typedef struct TermCell {
@@ -72,6 +76,7 @@ typedef enum TermEvent {
     TERM_EVENT_SCREEN_CHANGED = 1u << 1,
     TERM_EVENT_CURSOR_CHANGED = 1u << 2,
     TERM_EVENT_SCROLLBACK_CHANGED = 1u << 3,
+    TERM_EVENT_TITLE_CHANGED = 1u << 4,
 } TermEvent;
 
 typedef enum TermMode {
@@ -87,6 +92,12 @@ typedef enum TermMode {
     TERM_MODE_FOCUS_EVENTS = 1u << 9,
     TERM_MODE_INSERT = 1u << 10,
 } TermMode;
+
+typedef enum TermCursorStyle {
+    TERM_CURSOR_BLOCK = 0,
+    TERM_CURSOR_UNDERLINE = 1,
+    TERM_CURSOR_BAR = 2,
+} TermCursorStyle;
 
 typedef enum TermScreen {
     TERM_SCREEN_NORMAL = 0,
@@ -116,6 +127,8 @@ size_t term_view_copy_text(const TermTerminal *terminal, uint16_t scroll_offset,
                            uint8_t *destination, size_t capacity);
 uint32_t term_modes(const TermTerminal *terminal);
 TermScreen term_screen(const TermTerminal *terminal);
+TermCursorStyle term_cursor_style(const TermTerminal *terminal);
+const char *term_title(const TermTerminal *terminal);
 bool term_validate_invariants(const TermTerminal *terminal);
 
 #ifdef __cplusplus

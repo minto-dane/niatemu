@@ -192,6 +192,9 @@ static void parser_escape_final(TermTerminal *terminal, uint8_t byte)
             terminal_carriage_return(terminal);
             terminal_line_feed(terminal);
             break;
+        case 'H':
+            terminal_tab_stop_set(terminal, terminal->cursor.column, true);
+            break;
         case 'c':
             terminal_soft_reset(terminal);
             for (uint16_t row = 0; row < terminal->rows; row++) {

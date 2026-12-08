@@ -351,6 +351,73 @@ static void test_copy_text_includes_scrolled_rows_and_wide_scalars(void)
     term_free(terminal);
 }
 
+static void test_origin_mode_addresses_cursor_within_scroll_region(void)
+{
+    TermTerminal *terminal = make_terminal(10, 6);
+    write_text(terminal, "\x1b[2;5r\x1b[?6h\x1b[1;1Hx");
+    CHECK(term_cell_at(terminal, 1, 0)->scalar == 'x');
+    write_text(terminal, "\x1b[99Bx");
+    CHECK(term_cursor(terminal).row == 4);
+    write_text(terminal, "\x1b[?6l\x1b[1;1H");
+    CHECK(term_cursor(terminal).row == 0);
+    term_free(terminal);
+}
+
+static void test_cursor_vertical_movement_ignores_scroll_region_without_origin_mode(void)
+{
+    TermTerminal *terminal = make_terminal(10, 6);
+    write_text(terminal, "\x1b[2;5r\x1b[1;1H\x1b[99B");
+    CHECK(term_cursor(terminal).row == 5);
+    term_free(terminal);
+}
+
+static void test_decscusr_cursor_style(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\x1b[5 q");
+    CHECK(term_cursor_style(terminal) == TERM_CURSOR_BAR);
+    write_text(terminal, "\x1b[4 q");
+    CHECK(term_cursor_style(terminal) == TERM_CURSOR_UNDERLINE);
+    write_text(terminal, "\x1b[2 q");
+    CHECK(term_cursor_style(terminal) == TERM_CURSOR_BLOCK);
+    term_free(terminal);
+}
+
+static void test_osc_title_is_bounded_and_sanitized(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\x1b]2;hello\x01 title\x07");
+    CHECK(strcmp(term_title(terminal), "hello title") == 0);
+    CHECK((term_take_events(terminal) & TERM_EVENT_TITLE_CHANGED) != 0);
+    term_free(terminal);
+}
+
+static void test_tab_stops_are_configurable(void)
+{
+    TermTerminal *terminal = make_terminal(20, 2);
+    write_text(terminal, "\t");
+    CHECK(term_cursor(terminal).column == 8);
+    write_text(terminal, "\x1b[3g\x1b[1;1H\t");
+    CHECK(term_cursor(terminal).column == 19);
+    write_text(terminal, "\x1b[1;4H\x1bH\x1b[1;1H\t");
+    CHECK(term_cursor(terminal).column == 3);
+    write_text(terminal, "\x1b[1;4H\x1b[0g\x1b[1;1H\t");
+    CHECK(term_cursor(terminal).column == 19);
+    term_free(terminal);
+}
+
+static void test_sgr_underline_styles(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\x1b[4:3mx");
+    CHECK((term_cell_at(terminal, 0, 0)->attrs & TERM_ATTR_UNDERLINE_CURLY) != 0);
+    write_text(terminal, "\x1b[4:5my");
+    CHECK((term_cell_at(terminal, 0, 1)->attrs & TERM_ATTR_UNDERLINE_DASHED) != 0);
+    write_text(terminal, "\x1b[24mz");
+    CHECK((term_cell_at(terminal, 0, 2)->attrs & (TERM_ATTR_UNDERLINE | TERM_ATTR_UNDERLINE_CURLY | TERM_ATTR_UNDERLINE_DASHED)) == 0);
+    term_free(terminal);
+}
+
 int main(void)
 {
     test_plain_text();
@@ -379,6 +446,12 @@ int main(void)
     test_dec_graphics_charset_maps_line_drawing();
     test_copy_text_from_view_selection();
     test_copy_text_includes_scrolled_rows_and_wide_scalars();
+    test_origin_mode_addresses_cursor_within_scroll_region();
+    test_cursor_vertical_movement_ignores_scroll_region_without_origin_mode();
+    test_decscusr_cursor_style();
+    test_osc_title_is_bounded_and_sanitized();
+    test_tab_stops_are_configurable();
+    test_sgr_underline_styles();
     puts("termcore behavior tests passed");
     return 0;
 }

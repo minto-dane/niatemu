@@ -61,3 +61,9 @@ Clipboard-writing OSC, hyperlinks that launch external programs, image protocols
 The terminal has a normal screen and an alternate screen. They have independent row order, contents, and active cursor state. Scrollback is collected only from the normal screen. DEC private modes 47, 1047, 1048, and 1049 follow xterm semantics: 1049 saves the cursor, enters a cleared alternate screen, and restores the cursor on exit; leaving 1047 clears the alternate screen before returning.
 
 Mode state is explicit. Initially autowrap and cursor visibility are enabled. Private mode changes are part of terminal state rather than UI-side guesses.
+
+## Input and output protocol additions
+
+The parser consumes CSI/OSC/DCS/APC/PM/SOS sequences as bounded strings or parameter/intermediate sequences. Malformed CSI sequences are ignored without discarding unrelated later printable input. Empty and colon-separated CSI subparameters retain distinct meanings where terminal semantics require them.
+
+Implemented mode-sensitive behavior includes autowrap, insert mode, origin mode, application cursor keys, cursor visibility/style, focus reporting, bracketed paste, mouse reporting, configurable tab stops, and DEC special graphics. OSC title changes are bounded and sanitized; clipboard-writing OSC sequences are not implicitly trusted.

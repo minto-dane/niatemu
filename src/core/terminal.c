@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void tab_stops_reset(TermTerminal *terminal);
+
 static bool valid_config(const TermConfig *config)
 {
     return config != NULL && config->columns > 0 && config->rows > 0 &&
@@ -82,6 +84,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     terminal->screen = active_screen;
     terminal->screen_order = active_order;
 
+    tab_stops_reset(terminal);
     term_utf8_reset(&terminal->parser.utf8);
     set_error(error_out, TERM_ERROR_NONE);
     return terminal;
@@ -337,6 +340,16 @@ TermScreen term_screen(const TermTerminal *terminal)
     return terminal == NULL ? TERM_SCREEN_NORMAL : terminal->active_screen;
 }
 
+TermCursorStyle term_cursor_style(const TermTerminal *terminal)
+{
+    return terminal == NULL ? TERM_CURSOR_BLOCK : terminal->cursor_style;
+}
+
+const char *term_title(const TermTerminal *terminal)
+{
+    return terminal == NULL ? "" : terminal->title;
+}
+
 bool term_validate_invariants(const TermTerminal *terminal)
 {
     if (terminal == NULL || terminal->columns == 0 || terminal->rows == 0 ||
@@ -386,6 +399,32 @@ void terminal_queue_output(TermTerminal *terminal, const char *bytes)
     terminal->output_length += length;
 }
 
+bool terminal_tab_stop_get(const TermTerminal *terminal, uint16_t column)
+{
+    if (column >= 1024u) {
+        return false;
+    }
+    return (terminal->tab_stops[column / 8u] & (uint8_t)(1u << (column % 8u))) != 0;
+}
+
+void terminal_tab_stop_set(TermTerminal *terminal, uint16_t column, bool enabled)
+{
+    if (column >= 1024u) {
+        return;
+    }
+    uint8_t mask = (uint8_t)(1u << (column % 8u));
+    if (enabled) terminal->tab_stops[column / 8u] |= mask;
+    else terminal->tab_stops[column / 8u] &= (uint8_t)~mask;
+}
+
+static void tab_stops_reset(TermTerminal *terminal)
+{
+    memset(terminal->tab_stops, 0, sizeof(terminal->tab_stops));
+    for (uint16_t column = 8; column < terminal->max_columns; column = (uint16_t)(column + 8u)) {
+        terminal_tab_stop_set(terminal, column, true);
+    }
+}
+
 void terminal_save_cursor(TermTerminal *terminal)
 {
     terminal->saved_cursor = terminal->cursor;
@@ -411,9 +450,11 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal->pen.foreground = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->pen.background = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE;
+    terminal->cursor_style = TERM_CURSOR_BLOCK;
     terminal->g0_charset = 'B';
     terminal->g1_charset = 'B';
     terminal->shift_g1 = false;
+    tab_stops_reset(terminal);
     terminal->events |= TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCREEN_CHANGED;
 }
 
@@ -456,8 +497,9 @@ static uint16_t param_or(const TermTerminal *terminal, unsigned index, uint16_t 
 static void cursor_up(TermTerminal *terminal, uint16_t amount)
 {
     amount = amount == 0 ? 1 : amount;
-    terminal->cursor.row = amount > terminal->cursor.row - terminal->scroll_top
-        ? terminal->scroll_top
+    uint16_t minimum = (terminal->modes & TERM_MODE_ORIGIN) != 0 ? terminal->scroll_top : 0;
+    terminal->cursor.row = amount > terminal->cursor.row - minimum
+        ? minimum
         : (uint16_t)(terminal->cursor.row - amount);
     terminal->wrap_pending = false;
     terminal->events |= TERM_EVENT_CURSOR_CHANGED;
@@ -466,7 +508,8 @@ static void cursor_up(TermTerminal *terminal, uint16_t amount)
 static void cursor_down(TermTerminal *terminal, uint16_t amount)
 {
     amount = amount == 0 ? 1 : amount;
-    uint16_t available = (uint16_t)(terminal->scroll_bottom - terminal->cursor.row);
+    uint16_t maximum = (terminal->modes & TERM_MODE_ORIGIN) != 0 ? terminal->scroll_bottom : (uint16_t)(terminal->rows - 1);
+    uint16_t available = terminal->cursor.row > maximum ? 0 : (uint16_t)(maximum - terminal->cursor.row);
     terminal->cursor.row = (uint16_t)(terminal->cursor.row + (amount > available ? available : amount));
     terminal->wrap_pending = false;
     terminal->events |= TERM_EVENT_CURSOR_CHANGED;
@@ -603,6 +646,23 @@ static void sgr_rgb_or_indexed(TermTerminal *terminal, bool foreground, unsigned
     assign_pen_color(terminal, foreground, color);
 }
 
+static void apply_underline_style(TermTerminal *terminal, const TermCsiParam *param)
+{
+    uint16_t style = 1;
+    if (param != NULL && param->sub_count > 1 && param->sub_present[0]) {
+        style = param->sub[0];
+    }
+    terminal->pen.attrs &= (uint16_t)~(TERM_ATTR_UNDERLINE | TERM_ATTR_UNDERLINE_DOUBLE |
+                                      TERM_ATTR_UNDERLINE_CURLY | TERM_ATTR_UNDERLINE_DOTTED |
+                                      TERM_ATTR_UNDERLINE_DASHED);
+    if (style == 0) return;
+    if (style == 2) terminal->pen.attrs |= TERM_ATTR_UNDERLINE_DOUBLE;
+    else if (style == 3) terminal->pen.attrs |= TERM_ATTR_UNDERLINE_CURLY;
+    else if (style == 4) terminal->pen.attrs |= TERM_ATTR_UNDERLINE_DOTTED;
+    else if (style == 5) terminal->pen.attrs |= TERM_ATTR_UNDERLINE_DASHED;
+    else terminal->pen.attrs |= TERM_ATTR_UNDERLINE;
+}
+
 static void apply_sgr(TermTerminal *terminal)
 {
     if (terminal->parser.param_count == 0) {
@@ -622,14 +682,14 @@ static void apply_sgr(TermTerminal *terminal)
         } else if (value == 1) terminal->pen.attrs |= TERM_ATTR_BOLD;
         else if (value == 2) terminal->pen.attrs |= TERM_ATTR_FAINT;
         else if (value == 3) terminal->pen.attrs |= TERM_ATTR_ITALIC;
-        else if (value == 4) terminal->pen.attrs |= TERM_ATTR_UNDERLINE;
+        else if (value == 4) apply_underline_style(terminal, param_at(terminal, i));
         else if (value == 5) terminal->pen.attrs |= TERM_ATTR_BLINK;
         else if (value == 7) terminal->pen.attrs |= TERM_ATTR_INVERSE;
         else if (value == 8) terminal->pen.attrs |= TERM_ATTR_CONCEAL;
         else if (value == 9) terminal->pen.attrs |= TERM_ATTR_STRIKE;
         else if (value == 22) terminal->pen.attrs &= (uint16_t)~(TERM_ATTR_BOLD | TERM_ATTR_FAINT);
         else if (value == 23) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_ITALIC;
-        else if (value == 24) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_UNDERLINE;
+        else if (value == 24) terminal->pen.attrs &= (uint16_t)~(TERM_ATTR_UNDERLINE | TERM_ATTR_UNDERLINE_DOUBLE | TERM_ATTR_UNDERLINE_CURLY | TERM_ATTR_UNDERLINE_DOTTED | TERM_ATTR_UNDERLINE_DASHED);
         else if (value == 25) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_BLINK;
         else if (value == 27) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_INVERSE;
         else if (value == 28) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_CONCEAL;
@@ -706,6 +766,8 @@ static void switch_screen(TermTerminal *terminal, TermScreen target, bool clear_
     terminal->events |= TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED;
 }
 
+static TermCellPoint home_position(const TermTerminal *terminal);
+
 static void change_mode(TermTerminal *terminal, TermMode mode, bool enabled)
 {
     uint32_t mask = (uint32_t)mode;
@@ -724,7 +786,7 @@ static void set_private_mode(TermTerminal *terminal, bool enabled)
             break;
         case 6:
             change_mode(terminal, TERM_MODE_ORIGIN, enabled);
-            terminal->cursor = (TermCellPoint){0, 0};
+            terminal->cursor = home_position(terminal);
             terminal->wrap_pending = false;
             terminal->events |= TERM_EVENT_CURSOR_CHANGED;
             break;
@@ -786,6 +848,11 @@ static void set_private_mode(TermTerminal *terminal, bool enabled)
     }
 }
 
+static TermCellPoint home_position(const TermTerminal *terminal)
+{
+    return (TermCellPoint){(terminal->modes & TERM_MODE_ORIGIN) != 0 ? terminal->scroll_top : 0, 0};
+}
+
 void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
 {
     uint16_t first = param_or(terminal, 0, 1);
@@ -814,10 +881,37 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         uint16_t column = param_or(terminal, 1, 1);
         terminal->cursor.row = row == 0 ? 0 : (uint16_t)(row - 1);
         terminal->cursor.column = column == 0 ? 0 : (uint16_t)(column - 1);
-        if (terminal->cursor.row >= terminal->rows) terminal->cursor.row = (uint16_t)(terminal->rows - 1);
+        if ((terminal->modes & TERM_MODE_ORIGIN) != 0) {
+            uint32_t origin_row = (uint32_t)terminal->scroll_top + terminal->cursor.row;
+            terminal->cursor.row = origin_row > terminal->scroll_bottom ? terminal->scroll_bottom : (uint16_t)origin_row;
+        } else if (terminal->cursor.row >= terminal->rows) terminal->cursor.row = (uint16_t)(terminal->rows - 1);
         if (terminal->cursor.column >= terminal->columns) terminal->cursor.column = (uint16_t)(terminal->columns - 1);
         terminal->wrap_pending = false;
         terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+        break;
+    }
+    case 'I': {
+        for (uint16_t i = 0; i < first; i++) terminal_tab(terminal);
+        break;
+    }
+    case 'Z': {
+        uint16_t amount = first;
+        for (uint16_t i = 0; i < amount; i++) {
+            uint16_t column = terminal->cursor.column;
+            uint16_t target = 0;
+            for (uint16_t candidate = 0; candidate < column; candidate++) {
+                if (terminal_tab_stop_get(terminal, candidate)) target = candidate;
+            }
+            terminal->cursor.column = target;
+            terminal->wrap_pending = false;
+        }
+        terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+        break;
+    }
+    case 'g': {
+        uint16_t mode = param_or(terminal, 0, 0);
+        if (mode == 0) terminal_tab_stop_set(terminal, terminal->cursor.column, false);
+        else if (mode == 3) memset(terminal->tab_stops, 0, sizeof(terminal->tab_stops));
         break;
     }
     case 'J': erase_display(terminal, param_or(terminal, 0, 0)); break;
@@ -850,7 +944,7 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         if (top < bottom && bottom <= terminal->rows) {
             terminal->scroll_top = (uint16_t)(top - 1);
             terminal->scroll_bottom = (uint16_t)(bottom - 1);
-            terminal->cursor = (TermCellPoint){0, 0};
+            terminal->cursor = home_position(terminal);
             terminal->wrap_pending = false;
         }
         break;
@@ -862,6 +956,15 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             terminal_queue_output(terminal, "\x1b[>0;1;0c");
         } else if (terminal->parser.private_marker == 0 && param_or(terminal, 0, 0) == 0) {
             terminal_queue_output(terminal, "\x1b[?1;2c");
+        }
+        break;
+    case 'q':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == ' ') {
+            uint16_t style = param_or(terminal, 0, 0);
+            if (style == 3 || style == 4) terminal->cursor_style = TERM_CURSOR_UNDERLINE;
+            else if (style == 5 || style == 6) terminal->cursor_style = TERM_CURSOR_BAR;
+            else terminal->cursor_style = TERM_CURSOR_BLOCK;
+            terminal->events |= TERM_EVENT_CURSOR_CHANGED;
         }
         break;
     case 'n':
@@ -883,10 +986,58 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
 }
 
 
+static void sanitize_osc_text(const uint8_t *bytes, size_t length, char destination[TERM_TITLE_CAPACITY])
+{
+    size_t used = 0;
+    TermUtf8Decoder decoder;
+    term_utf8_reset(&decoder);
+    for (size_t i = 0; i < length && used + 4 < TERM_TITLE_CAPACITY; i++) {
+        uint8_t byte = bytes[i];
+        if (byte < 0x20 || byte == 0x7f) {
+            continue;
+        }
+        if (byte < 0x80 && decoder.needed == 0) {
+            destination[used++] = (char)byte;
+            continue;
+        }
+        uint32_t scalar = 0;
+        TermUtf8Result result = term_utf8_feed(&decoder, byte, &scalar);
+        if (result == TERM_UTF8_SCALAR || result == TERM_UTF8_INVALID) {
+            uint8_t encoded[4];
+            size_t encoded_length = term_utf8_encode(scalar, encoded);
+            if (used + encoded_length < TERM_TITLE_CAPACITY) {
+                memcpy(destination + used, encoded, encoded_length);
+                used += encoded_length;
+            }
+        }
+    }
+    destination[used] = '\0';
+}
+
 void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated)
 {
-    (void)terminal;
-    (void)bytes;
-    (void)length;
-    (void)truncated;
+    if (truncated || length == 0) {
+        return;
+    }
+    size_t separator = 0;
+    while (separator < length && bytes[separator] != ';') {
+        separator++;
+    }
+    if (separator == length || separator == 0 || separator + 1 > length) {
+        return;
+    }
+    unsigned command = 0;
+    for (size_t i = 0; i < separator; i++) {
+        if (bytes[i] < '0' || bytes[i] > '9') {
+            return;
+        }
+        command = command * 10u + (unsigned)(bytes[i] - '0');
+        if (command > 999u) {
+            return;
+        }
+    }
+    if (command == 0 || command == 2) {
+        sanitize_osc_text(bytes + separator + 1, length - separator - 1, terminal->title);
+        terminal->events |= TERM_EVENT_TITLE_CHANGED;
+    }
 }

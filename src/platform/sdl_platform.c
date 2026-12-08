@@ -526,6 +526,9 @@ int aegis_platform_run(int argc, char **argv)
         } else if (scroll_offset > current_scrollback_count) {
             scroll_offset = current_scrollback_count;
         }
+        if ((events & TERM_EVENT_TITLE_CHANGED) != 0) {
+            (void)SDL_SetWindowTitle(window, term_title(terminal));
+        }
         if ((events & (TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCROLLBACK_CHANGED)) != 0) {
             dirty = true;
         }

@@ -333,8 +333,14 @@ void terminal_backspace(TermTerminal *terminal)
 
 void terminal_tab(TermTerminal *terminal)
 {
-    uint16_t next = (uint16_t)(((terminal->cursor.column / 8u) + 1u) * 8u);
-    terminal->cursor.column = next < terminal->columns ? next : (uint16_t)(terminal->columns - 1);
+    uint16_t next = (uint16_t)(terminal->columns - 1);
+    for (uint16_t column = (uint16_t)(terminal->cursor.column + 1); column < terminal->columns; column++) {
+        if (terminal_tab_stop_get(terminal, column)) {
+            next = column;
+            break;
+        }
+    }
+    terminal->cursor.column = next;
     terminal->wrap_pending = false;
     terminal->events |= TERM_EVENT_CURSOR_CHANGED;
 }

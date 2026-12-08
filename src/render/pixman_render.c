@@ -178,6 +178,42 @@ static struct fcft_font *font_for_attrs(TermRenderer *renderer, uint16_t attrs)
     return renderer->font;
 }
 
+static void fill_pattern_line(TermRenderer *renderer, int x, int y, int width, int thickness,
+                              pixman_color_t color, int on, int off)
+{
+    for (int position = 0; position < width;) {
+        int segment = on;
+        if (position + segment > width) segment = width - position;
+        fill_cell(renderer, x + position, y, segment, thickness, color);
+        position += on + off;
+    }
+}
+
+static void draw_underline(TermRenderer *renderer, const TermCell *cell, int x, int y,
+                           int width, pixman_color_t color)
+{
+    int thickness = renderer->font->underline.thickness > 0 ? renderer->font->underline.thickness : 1;
+    int base_y = y + renderer->baseline + renderer->font->underline.position;
+    uint16_t attrs = cell->attrs;
+    if ((attrs & TERM_ATTR_UNDERLINE_DOUBLE) != 0) {
+        fill_cell(renderer, x, base_y, width, thickness, color);
+        fill_cell(renderer, x, base_y + thickness + 1, width, thickness, color);
+    } else if ((attrs & TERM_ATTR_UNDERLINE_CURLY) != 0) {
+        int segment = renderer->cell_width / 3 > 0 ? renderer->cell_width / 3 : 1;
+        for (int position = 0; position < width; position += segment) {
+            int offset = (position / segment) % 2 == 0 ? 0 : thickness;
+            fill_cell(renderer, x + position, base_y + offset,
+                      position + segment > width ? width - position : segment, thickness, color);
+        }
+    } else if ((attrs & TERM_ATTR_UNDERLINE_DOTTED) != 0) {
+        fill_pattern_line(renderer, x, base_y, width, thickness, color, thickness, thickness * 2);
+    } else if ((attrs & TERM_ATTR_UNDERLINE_DASHED) != 0) {
+        fill_pattern_line(renderer, x, base_y, width, thickness, color, thickness * 4, thickness * 2);
+    } else {
+        fill_cell(renderer, x, base_y, width, thickness, color);
+    }
+}
+
 bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset)
 {
     if (renderer == NULL || terminal == NULL ||
@@ -231,10 +267,10 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
                 }
             }
 
-            if ((cell->attrs & TERM_ATTR_UNDERLINE) != 0) {
-                int underline_y = y + renderer->baseline + renderer->font->underline.position;
-                int thickness = renderer->font->underline.thickness > 0 ? renderer->font->underline.thickness : 1;
-                fill_cell(renderer, x, underline_y, cell_pixel_width, thickness, foreground);
+            if ((cell->attrs & (TERM_ATTR_UNDERLINE | TERM_ATTR_UNDERLINE_DOUBLE |
+                                TERM_ATTR_UNDERLINE_CURLY | TERM_ATTR_UNDERLINE_DOTTED |
+                                TERM_ATTR_UNDERLINE_DASHED)) != 0) {
+                draw_underline(renderer, cell, x, y, cell_pixel_width, foreground);
             }
             if ((cell->attrs & TERM_ATTR_STRIKE) != 0) {
                 int strike_y = y + renderer->baseline + renderer->font->strikeout.position;
@@ -249,10 +285,17 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
     int cursor_y = (int)cursor.row * renderer->cell_height;
     if (scroll_offset == 0 && (term_modes(terminal) & TERM_MODE_CURSOR_VISIBLE) != 0) {
         pixman_color_t cursor_color = rgb_color(0xff, 0xff, 0xff);
-        fill_cell(renderer, cursor_x, cursor_y, renderer->cell_width, 1, cursor_color);
-        fill_cell(renderer, cursor_x, cursor_y + renderer->cell_height - 1, renderer->cell_width, 1, cursor_color);
-        fill_cell(renderer, cursor_x, cursor_y, 1, renderer->cell_height, cursor_color);
-        fill_cell(renderer, cursor_x + renderer->cell_width - 1, cursor_y, 1, renderer->cell_height, cursor_color);
+        TermCursorStyle style = term_cursor_style(terminal);
+        if (style == TERM_CURSOR_UNDERLINE) {
+            fill_cell(renderer, cursor_x, cursor_y + renderer->cell_height - 2, renderer->cell_width, 2, cursor_color);
+        } else if (style == TERM_CURSOR_BAR) {
+            fill_cell(renderer, cursor_x, cursor_y, 2, renderer->cell_height, cursor_color);
+        } else {
+            fill_cell(renderer, cursor_x, cursor_y, renderer->cell_width, 1, cursor_color);
+            fill_cell(renderer, cursor_x, cursor_y + renderer->cell_height - 1, renderer->cell_width, 1, cursor_color);
+            fill_cell(renderer, cursor_x, cursor_y, 1, renderer->cell_height, cursor_color);
+            fill_cell(renderer, cursor_x + renderer->cell_width - 1, cursor_y, 1, renderer->cell_height, cursor_color);
+        }
     }
 
     (void)default_foreground;
