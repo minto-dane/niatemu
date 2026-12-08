@@ -3,93 +3,221 @@
 static void parser_reset_collect(TermTerminal *terminal)
 {
     terminal->parser.param_count = 0;
-    terminal->parser.param_active = false;
-    terminal->parser.private_marker = false;
-    terminal->parser.collect_intermediate = false;
+    terminal->parser.private_marker = 0;
     terminal->parser.intermediate_count = 0;
+    terminal->parser.malformed = false;
     for (unsigned i = 0; i < TERM_MAX_PARAMS; i++) {
-        terminal->parser.params[i] = 0;
+        terminal->parser.params[i] = (TermCsiParam){0};
     }
 }
 
-static void parser_enter(TermTerminal *terminal, TermParserState state)
+static void parser_enter_string(TermTerminal *terminal, TermParserState state)
 {
     terminal->parser.state = state;
-    if (state == TERM_PARSER_CSI) {
-        parser_reset_collect(terminal);
+    terminal->parser.string_state = state;
+    terminal->parser.string_length = 0;
+    terminal->parser.string_truncated = false;
+}
+
+static void parser_enter_csi(TermTerminal *terminal)
+{
+    parser_reset_collect(terminal);
+    terminal->parser.state = TERM_PARSER_CSI;
+}
+
+static bool parser_is_string_state(TermParserState state)
+{
+    return state >= TERM_PARSER_STRING_OSC && state <= TERM_PARSER_STRING_APC;
+}
+
+static void parser_append_string_byte(TermTerminal *terminal, uint8_t byte)
+{
+    if (terminal->parser.string_length < TERM_STRING_CAPACITY) {
+        terminal->parser.string[terminal->parser.string_length++] = byte;
+    } else {
+        terminal->parser.string_truncated = true;
     }
 }
 
-static void parser_param_digit(TermTerminal *terminal, uint8_t digit)
+static void parser_finish_string(TermTerminal *terminal)
+{
+    if (terminal->parser.string_state == TERM_PARSER_STRING_OSC) {
+        terminal_execute_osc(terminal, terminal->parser.string, terminal->parser.string_length,
+                             terminal->parser.string_truncated);
+    }
+    terminal->parser.string_length = 0;
+    terminal->parser.string_truncated = false;
+    terminal->parser.state = TERM_PARSER_GROUND;
+}
+
+static TermCsiParam *parser_current_param(TermTerminal *terminal)
 {
     if (terminal->parser.param_count == 0) {
         terminal->parser.param_count = 1;
     }
     unsigned index = terminal->parser.param_count - 1;
-    if (index < TERM_MAX_PARAMS) {
-        uint32_t value = (uint32_t)terminal->parser.params[index] * 10u + digit;
-        terminal->parser.params[index] = value > UINT16_MAX ? UINT16_MAX : (uint16_t)value;
+    if (index >= TERM_MAX_PARAMS) {
+        index = TERM_MAX_PARAMS - 1;
     }
-    terminal->parser.param_active = true;
+    TermCsiParam *param = &terminal->parser.params[index];
+    if (param->sub_count == 0) {
+        param->sub_count = 1;
+    }
+    return param;
+}
+
+static void parser_param_digit(TermTerminal *terminal, uint8_t digit)
+{
+    if (terminal->parser.intermediate_count != 0) {
+        terminal->parser.malformed = true;
+        return;
+    }
+    TermCsiParam *param = parser_current_param(terminal);
+    uint8_t sub_index = (uint8_t)(param->sub_count - 1);
+    uint16_t *value;
+    bool *present;
+    if (sub_index == 0) {
+        value = &param->value;
+        present = &param->present;
+    } else {
+        value = &param->sub[sub_index - 1];
+        present = &param->sub_present[sub_index - 1];
+    }
+    uint32_t next = (uint32_t)(*present ? *value : 0) * 10u + digit;
+    *value = next > UINT16_MAX ? UINT16_MAX : (uint16_t)next;
+    *present = true;
 }
 
 static void parser_param_separator(TermTerminal *terminal)
 {
-    if (terminal->parser.param_count == 0) {
-        terminal->parser.param_count = 1;
+    if (terminal->parser.intermediate_count != 0) {
+        terminal->parser.malformed = true;
+        return;
     }
+    (void)parser_current_param(terminal);
     if (terminal->parser.param_count < TERM_MAX_PARAMS) {
         terminal->parser.param_count++;
     }
-    terminal->parser.param_active = false;
+}
+
+static void parser_subparam_separator(TermTerminal *terminal)
+{
+    if (terminal->parser.intermediate_count != 0) {
+        terminal->parser.malformed = true;
+        return;
+    }
+    TermCsiParam *param = parser_current_param(terminal);
+    if (param->sub_count < TERM_MAX_SUBPARAMS + 1u) {
+        param->sub_count++;
+    }
+}
+
+static void parser_private_marker(TermTerminal *terminal, uint8_t byte)
+{
+    if (terminal->parser.param_count != 0 || terminal->parser.intermediate_count != 0 ||
+        terminal->parser.private_marker != 0) {
+        terminal->parser.malformed = true;
+        return;
+    }
+    terminal->parser.private_marker = byte;
+}
+
+static void parser_intermediate(TermTerminal *terminal, uint8_t byte)
+{
+    if (terminal->parser.intermediate_count < sizeof(terminal->parser.intermediate)) {
+        terminal->parser.intermediate[terminal->parser.intermediate_count++] = byte;
+    } else {
+        terminal->parser.malformed = true;
+    }
 }
 
 static void parser_execute_csi(TermTerminal *terminal, uint8_t final)
 {
-    terminal_execute_csi(terminal, final);
+    if (!terminal->parser.malformed) {
+        terminal_execute_csi(terminal, final);
+    }
     terminal->parser.state = TERM_PARSER_GROUND;
+}
+
+static void fill_screen_with(TermTerminal *terminal, uint32_t scalar)
+{
+    for (uint16_t row = 0; row < terminal->rows; row++) {
+        terminal_clear_row(terminal, row);
+        for (uint16_t column = 0; column < terminal->columns; column++) {
+            terminal->cursor = (TermCellPoint){row, column};
+            terminal->wrap_pending = false;
+            terminal_put_scalar(terminal, scalar);
+        }
+    }
+    terminal->cursor = (TermCellPoint){0, 0};
+    terminal->wrap_pending = false;
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED;
 }
 
 static void parser_escape_final(TermTerminal *terminal, uint8_t byte)
 {
-    switch (byte) {
-    case '[':
-        parser_enter(terminal, TERM_PARSER_CSI);
-        return;
-    case ']':
-        terminal->parser.state = TERM_PARSER_OSC;
-        return;
-    case '7':
-        terminal_save_cursor(terminal);
-        break;
-    case '8':
-        terminal_restore_cursor(terminal);
-        break;
-    case 'D':
-        terminal_line_feed(terminal);
-        break;
-    case 'M':
-        terminal_reverse_index(terminal);
-        break;
-    case 'E':
-        terminal_carriage_return(terminal);
-        terminal_line_feed(terminal);
-        break;
-    case 'c':
-        terminal_soft_reset(terminal);
-        for (uint16_t row = 0; row < terminal->rows; row++) {
-            terminal_clear_row(terminal, row);
+    if (terminal->parser.intermediate_count == 0) {
+        switch (byte) {
+        case '[':
+            parser_enter_csi(terminal);
+            return;
+        case ']':
+            parser_enter_string(terminal, TERM_PARSER_STRING_OSC);
+            return;
+        case 'P':
+            parser_enter_string(terminal, TERM_PARSER_STRING_DCS);
+            return;
+        case 'X':
+            parser_enter_string(terminal, TERM_PARSER_STRING_SOS);
+            return;
+        case '^':
+            parser_enter_string(terminal, TERM_PARSER_STRING_PM);
+            return;
+        case '_':
+            parser_enter_string(terminal, TERM_PARSER_STRING_APC);
+            return;
+        case '7':
+            terminal_save_cursor(terminal);
+            break;
+        case '8':
+            terminal_restore_cursor(terminal);
+            break;
+        case 'D':
+            terminal_line_feed(terminal);
+            break;
+        case 'M':
+            terminal_reverse_index(terminal);
+            break;
+        case 'E':
+            terminal_carriage_return(terminal);
+            terminal_line_feed(terminal);
+            break;
+        case 'c':
+            terminal_soft_reset(terminal);
+            for (uint16_t row = 0; row < terminal->rows; row++) {
+                terminal_clear_row(terminal, row);
+            }
+            terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+            break;
+        case 'Z':
+            terminal_queue_output(terminal, "\x1b[?1;2c");
+            break;
+        default:
+            break;
         }
-        terminal->events |= TERM_EVENT_SCREEN_CHANGED;
-        break;
-    case '(':
-    case ')':
-    case '#':
-        terminal->parser.state = TERM_PARSER_SKIP;
-        return;
-    default:
-        break;
+    } else {
+        uint8_t first = terminal->parser.intermediate[0];
+        if (first == '#' && byte == '8') {
+            fill_screen_with(terminal, 'E');
+        }
+        if ((first == '(' || first == ')') && (byte == '0' || byte == 'B')) {
+            if (first == '(') terminal->g0_charset = byte;
+            else terminal->g1_charset = byte;
+        }
+        /* Other intermediate sequences are consumed even when their target
+           state is not yet implemented. */
     }
+    terminal->parser.intermediate_count = 0;
     terminal->parser.state = TERM_PARSER_GROUND;
 }
 
@@ -116,7 +244,14 @@ static void parser_control(TermTerminal *terminal, uint8_t byte)
     case 0x0d:
         terminal_carriage_return(terminal);
         break;
+    case 0x0e:
+        terminal->shift_g1 = true;
+        break;
+    case 0x0f:
+        terminal->shift_g1 = false;
+        break;
     case 0x1b:
+        terminal->parser.intermediate_count = 0;
         terminal->parser.state = TERM_PARSER_ESCAPE;
         break;
     default:
@@ -124,19 +259,41 @@ static void parser_control(TermTerminal *terminal, uint8_t byte)
     }
 }
 
+static void parser_string_byte(TermTerminal *terminal, uint8_t byte)
+{
+    if (byte == 0x18 || byte == 0x1a) {
+        terminal->parser.state = TERM_PARSER_GROUND;
+        terminal->parser.string_length = 0;
+        return;
+    }
+    if (byte == 0x1b) {
+        terminal->parser.string_state = terminal->parser.state;
+        terminal->parser.state = TERM_PARSER_STRING_ESC;
+        return;
+    }
+    if (byte == 0x07 && terminal->parser.state == TERM_PARSER_STRING_OSC) {
+        parser_finish_string(terminal);
+        return;
+    }
+    parser_append_string_byte(terminal, byte);
+}
+
 void terminal_parser_byte(TermTerminal *terminal, uint8_t byte)
 {
-    if (terminal->parser.state == TERM_PARSER_OSC) {
-        if (byte == 0x07) {
-            terminal->parser.state = TERM_PARSER_GROUND;
-        } else if (byte == 0x1b) {
-            terminal->parser.state = TERM_PARSER_OSC_ESC;
-        }
+    if (parser_is_string_state(terminal->parser.state)) {
+        parser_string_byte(terminal, byte);
         return;
     }
 
-    if (terminal->parser.state == TERM_PARSER_OSC_ESC) {
-        terminal->parser.state = byte == '\\' ? TERM_PARSER_GROUND : TERM_PARSER_OSC;
+    if (terminal->parser.state == TERM_PARSER_STRING_ESC) {
+        if (byte == '\\') {
+            parser_finish_string(terminal);
+        } else if (byte == 0x1b) {
+            /* Remain in the string-escape state. */
+        } else {
+            terminal->parser.state = terminal->parser.string_state;
+            parser_string_byte(terminal, byte);
+        }
         return;
     }
 
@@ -145,12 +302,26 @@ void terminal_parser_byte(TermTerminal *terminal, uint8_t byte)
             parser_control(terminal, byte);
             return;
         }
+        if (byte >= 0x20 && byte <= 0x2f) {
+            parser_intermediate(terminal, byte);
+            terminal->parser.state = TERM_PARSER_ESCAPE_INTERMEDIATE;
+            return;
+        }
         parser_escape_final(terminal, byte);
         return;
     }
 
-    if (terminal->parser.state == TERM_PARSER_SKIP) {
-        terminal->parser.state = TERM_PARSER_GROUND;
+    if (terminal->parser.state == TERM_PARSER_ESCAPE_INTERMEDIATE) {
+        if (byte < 0x20) {
+            parser_control(terminal, byte);
+            terminal->parser.intermediate_count = 0;
+            return;
+        }
+        if (byte >= 0x20 && byte <= 0x2f) {
+            parser_intermediate(terminal, byte);
+            return;
+        }
+        parser_escape_final(terminal, byte);
         return;
     }
 
@@ -167,22 +338,23 @@ void terminal_parser_byte(TermTerminal *terminal, uint8_t byte)
             parser_param_separator(terminal);
             return;
         }
-        if (byte == '?') {
-            terminal->parser.private_marker = true;
+        if (byte == ':') {
+            parser_subparam_separator(terminal);
+            return;
+        }
+        if (byte == '?' || byte == '>' || byte == '=' || byte == '!') {
+            parser_private_marker(terminal, byte);
             return;
         }
         if (byte >= 0x20 && byte <= 0x2f) {
-            if (terminal->parser.intermediate_count < sizeof(terminal->parser.intermediate)) {
-                terminal->parser.intermediate[terminal->parser.intermediate_count++] = byte;
-            }
-            terminal->parser.collect_intermediate = true;
+            parser_intermediate(terminal, byte);
             return;
         }
         if (byte >= 0x40 && byte <= 0x7e) {
             parser_execute_csi(terminal, byte);
             return;
         }
-        terminal->parser.state = TERM_PARSER_GROUND;
+        terminal->parser.malformed = true;
         return;
     }
 

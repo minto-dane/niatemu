@@ -16,6 +16,19 @@
 #define MAX_COLUMNS 160u
 #define MAX_ROWS 80u
 
+#define MAX_SELECTION_COPY_BYTES (1024u * 1024u)
+
+typedef struct SelectionState {
+    bool active;
+    bool dragging;
+    uint16_t anchor_row;
+    uint16_t anchor_column;
+    uint16_t current_row;
+    uint16_t current_column;
+    char *text;
+} SelectionState;
+
+
 static void write_bytes(PosixPty *pty, const void *bytes, size_t length)
 {
     if (pty->master >= 0 && length != 0) {
@@ -23,7 +36,7 @@ static void write_bytes(PosixPty *pty, const void *bytes, size_t length)
     }
 }
 
-static void write_key(PosixPty *pty, const SDL_KeyboardEvent *key)
+static void write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardEvent *key)
 {
     if ((key->mod & SDL_KMOD_CTRL) != 0) {
         if (key->key >= SDLK_A && key->key <= SDLK_Z) {
@@ -37,6 +50,7 @@ static void write_key(PosixPty *pty, const SDL_KeyboardEvent *key)
         }
     }
 
+    bool application_cursor = (term_modes(terminal) & TERM_MODE_APPLICATION_CURSOR) != 0;
     const char *sequence = NULL;
     switch (key->key) {
     case SDLK_RETURN:
@@ -44,10 +58,10 @@ static void write_key(PosixPty *pty, const SDL_KeyboardEvent *key)
     case SDLK_BACKSPACE: sequence = "\x7f"; break;
     case SDLK_TAB: sequence = "\t"; break;
     case SDLK_ESCAPE: sequence = "\x1b"; break;
-    case SDLK_UP: sequence = "\x1b[A"; break;
-    case SDLK_DOWN: sequence = "\x1b[B"; break;
-    case SDLK_RIGHT: sequence = "\x1b[C"; break;
-    case SDLK_LEFT: sequence = "\x1b[D"; break;
+    case SDLK_UP: sequence = application_cursor ? "\x1bOA" : "\x1b[A"; break;
+    case SDLK_DOWN: sequence = application_cursor ? "\x1bOB" : "\x1b[B"; break;
+    case SDLK_RIGHT: sequence = application_cursor ? "\x1bOC" : "\x1b[C"; break;
+    case SDLK_LEFT: sequence = application_cursor ? "\x1bOD" : "\x1b[D"; break;
     case SDLK_HOME: sequence = "\x1b[H"; break;
     case SDLK_END: sequence = "\x1b[F"; break;
     case SDLK_PAGEUP: sequence = "\x1b[5~"; break;
@@ -58,6 +72,98 @@ static void write_key(PosixPty *pty, const SDL_KeyboardEvent *key)
     if (sequence != NULL) {
         write_bytes(pty, sequence, strlen(sequence));
     }
+}
+
+static unsigned mouse_reporting_modes(TermTerminal *terminal)
+{
+    uint32_t modes = term_modes(terminal);
+    return modes & (TERM_MODE_MOUSE_CLICK | TERM_MODE_MOUSE_DRAG | TERM_MODE_MOUSE_ANY);
+}
+
+static unsigned mouse_button_code(uint8_t button)
+{
+    if (button == SDL_BUTTON_LEFT) return 0;
+    if (button == SDL_BUTTON_MIDDLE) return 1;
+    if (button == SDL_BUTTON_RIGHT) return 2;
+    if (button == SDL_BUTTON_X1) return 3;
+    return 4;
+}
+
+static unsigned mouse_modifier_bits(void)
+{
+    SDL_Keymod mod = SDL_GetModState();
+    unsigned bits = 0;
+    if ((mod & SDL_KMOD_SHIFT) != 0) bits |= 4;
+    if ((mod & SDL_KMOD_ALT) != 0) bits |= 8;
+    if ((mod & SDL_KMOD_CTRL) != 0) bits |= 16;
+    return bits;
+}
+
+static void report_mouse(TermTerminal *terminal, PosixPty *pty, unsigned code, float x, float y,
+                         int cell_width, int cell_height, bool release)
+{
+    if (mouse_reporting_modes(terminal) == 0 || cell_width <= 0 || cell_height <= 0) {
+        return;
+    }
+    unsigned column = (unsigned)(x / (float)cell_width) + 1u;
+    unsigned row = (unsigned)(y / (float)cell_height) + 1u;
+    if (column == 0) column = 1;
+    if (row == 0) row = 1;
+    if (column > term_columns(terminal)) column = term_columns(terminal);
+    if (row > term_rows(terminal)) row = term_rows(terminal);
+
+    char sequence[64];
+    if ((term_modes(terminal) & TERM_MODE_MOUSE_SGR) != 0) {
+        int length = snprintf(sequence, sizeof(sequence), "\x1b[<%u;%u;%u%c",
+                              code, column, row, release ? 'm' : 'M');
+        if (length > 0) write_bytes(pty, sequence, (size_t)length);
+    } else if (column <= 223 && row <= 223 && code <= 95) {
+        uint8_t packed[6] = {0x1b, '[', 'M', (uint8_t)(code + 32u), (uint8_t)(column + 32u), (uint8_t)(row + 32u)};
+        write_bytes(pty, packed, sizeof(packed));
+    }
+}
+
+static void paste_text(TermTerminal *terminal, PosixPty *pty, const char *text)
+{
+    if (text == NULL || text[0] == '\0') {
+        return;
+    }
+    bool bracketed = (term_modes(terminal) & TERM_MODE_BRACKETED_PASTE) != 0;
+    if (bracketed) {
+        write_bytes(pty, "\x1b[200~", 6);
+    }
+    uint8_t filtered[512];
+    size_t filtered_length = 0;
+    for (const char *cursor = text; *cursor != '\0'; cursor++) {
+        uint8_t byte = (uint8_t)*cursor;
+        if (byte == 0x1b ||
+            (byte < 0x20 && byte != '\t' && byte != '\r' && byte != '\n')) {
+            continue;
+        }
+        filtered[filtered_length++] = byte;
+        if (filtered_length == sizeof(filtered)) {
+            write_bytes(pty, filtered, filtered_length);
+            filtered_length = 0;
+        }
+    }
+    write_bytes(pty, filtered, filtered_length);
+    if (bracketed) {
+        write_bytes(pty, "\x1b[201~", 6);
+    }
+}
+
+static void paste_clipboard(TermTerminal *terminal, PosixPty *pty)
+{
+    char *clipboard = SDL_GetClipboardText();
+    paste_text(terminal, pty, clipboard);
+    SDL_free(clipboard);
+}
+
+static void paste_primary_selection(TermTerminal *terminal, PosixPty *pty)
+{
+    char *selection = SDL_GetPrimarySelectionText();
+    paste_text(terminal, pty, selection);
+    SDL_free(selection);
 }
 
 static void forward_terminal_responses(TermTerminal *terminal, PosixPty *pty)
@@ -86,6 +192,98 @@ static void read_pty(TermTerminal *terminal, PosixPty *pty)
     }
 }
 
+static uint16_t mouse_cell_coordinate(float position, int cell_size, uint16_t limit)
+{
+    if (cell_size <= 0 || limit == 0) {
+        return 0;
+    }
+    int value = (int)(position / (float)cell_size);
+    if (value < 0) value = 0;
+    if (value >= limit) value = limit - 1;
+    return (uint16_t)value;
+}
+
+static void selection_clear_text(SelectionState *selection)
+{
+    free(selection->text);
+    selection->text = NULL;
+}
+
+static void selection_finish(SelectionState *selection, TermTerminal *terminal, uint16_t scroll_offset)
+{
+    selection_clear_text(selection);
+    if (!selection->active) {
+        return;
+    }
+    size_t required = term_view_copy_text(terminal, scroll_offset,
+                                          selection->anchor_row, selection->anchor_column,
+                                          selection->current_row, selection->current_column,
+                                          NULL, 0);
+    if (required == 0) {
+        selection->active = false;
+        return;
+    }
+    size_t copy_length = required;
+    if (copy_length > MAX_SELECTION_COPY_BYTES) {
+        copy_length = MAX_SELECTION_COPY_BYTES;
+    }
+    char *text = malloc(copy_length + 1u);
+    if (text == NULL) {
+        selection->active = false;
+        return;
+    }
+    (void)term_view_copy_text(terminal, scroll_offset,
+                              selection->anchor_row, selection->anchor_column,
+                              selection->current_row, selection->current_column,
+                              (uint8_t *)text, copy_length + 1u);
+    selection->text = text;
+    (void)SDL_SetPrimarySelectionText(text);
+}
+
+static void normalized_selection(const SelectionState *selection,
+                                 uint16_t *start_row, uint16_t *start_column,
+                                 uint16_t *end_row, uint16_t *end_column)
+{
+    *start_row = selection->anchor_row;
+    *start_column = selection->anchor_column;
+    *end_row = selection->current_row;
+    *end_column = selection->current_column;
+    if (*start_row > *end_row || (*start_row == *end_row && *start_column > *end_column)) {
+        uint16_t row = *start_row;
+        uint16_t column = *start_column;
+        *start_row = *end_row;
+        *start_column = *end_column;
+        *end_row = row;
+        *end_column = column;
+    }
+}
+
+static void render_selection_overlay(SDL_Renderer *sdl_renderer, TermRenderer *renderer,
+                                     TermTerminal *terminal, const SelectionState *selection)
+{
+    if (!selection->active) {
+        return;
+    }
+    uint16_t start_row, start_column, end_row, end_column;
+    normalized_selection(selection, &start_row, &start_column, &end_row, &end_column);
+    (void)SDL_SetRenderDrawBlendMode(sdl_renderer, SDL_BLENDMODE_BLEND);
+    (void)SDL_SetRenderDrawColor(sdl_renderer, 70, 120, 220, 90);
+    int cell_width = term_renderer_cell_width(renderer);
+    int cell_height = term_renderer_cell_height(renderer);
+    for (uint16_t row = start_row; row <= end_row; row++) {
+        uint16_t first = row == start_row ? start_column : 0;
+        uint16_t last = row == end_row ? end_column : (uint16_t)(term_columns(terminal) - 1);
+        SDL_FRect rect = {
+            .x = (float)first * (float)cell_width,
+            .y = (float)row * (float)cell_height,
+            .w = (float)(last - first + 1) * (float)cell_width,
+            .h = (float)cell_height,
+        };
+        (void)SDL_RenderFillRect(sdl_renderer, &rect);
+        if (row == UINT16_MAX) break;
+    }
+}
+
 static SDL_Texture *create_texture(SDL_Renderer *renderer, TermRenderer *term_renderer)
 {
     return SDL_CreateTexture(renderer,
@@ -95,9 +293,9 @@ static SDL_Texture *create_texture(SDL_Renderer *renderer, TermRenderer *term_re
                              term_renderer_pixel_height(term_renderer));
 }
 
-static void present(SDL_Renderer *sdl_renderer, SDL_Texture *texture, TermRenderer *renderer, TermTerminal *terminal)
+static void present(SDL_Renderer *sdl_renderer, SDL_Texture *texture, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection)
 {
-    if (!term_renderer_draw(renderer, terminal)) {
+    if (!term_renderer_draw_scrolled(renderer, terminal, scroll_offset)) {
         return;
     }
     (void)SDL_UpdateTexture(texture,
@@ -106,6 +304,7 @@ static void present(SDL_Renderer *sdl_renderer, SDL_Texture *texture, TermRender
                             (int)term_renderer_pitch(renderer));
     (void)SDL_RenderClear(sdl_renderer);
     (void)SDL_RenderTexture(sdl_renderer, texture, NULL, NULL);
+    render_selection_overlay(sdl_renderer, renderer, terminal, selection);
     (void)SDL_RenderPresent(sdl_renderer);
 }
 
@@ -185,6 +384,10 @@ int aegis_platform_run(int argc, char **argv)
 
     bool running = true;
     bool dirty = true;
+    uint16_t scroll_offset = 0;
+    uint16_t previous_scrollback_count = term_scrollback_count(terminal);
+    uint32_t mouse_buttons = 0;
+    SelectionState selection = {0};
     while (running) {
         SDL_Event event;
         bool have_event = SDL_WaitEventTimeout(&event, 8);
@@ -197,7 +400,95 @@ int aegis_platform_run(int argc, char **argv)
             } else if (event.type == SDL_EVENT_TEXT_INPUT) {
                 write_bytes(&pty, event.text.text, strlen(event.text.text));
             } else if (event.type == SDL_EVENT_KEY_DOWN) {
-                write_key(&pty, &event.key);
+                bool shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
+                uint16_t page = term_rows(terminal) > 1 ? (uint16_t)(term_rows(terminal) - 1) : 1;
+                bool ctrl = (event.key.mod & SDL_KMOD_CTRL) != 0;
+                if (ctrl && shift && event.key.key == SDLK_C) {
+                    if (selection.text != NULL) (void)SDL_SetClipboardText(selection.text);
+                } else if (ctrl && shift && (event.key.key == SDLK_V || event.key.key == SDLK_INSERT)) {
+                    paste_clipboard(terminal, &pty);
+                } else if (shift && event.key.key == SDLK_PAGEUP && term_screen(terminal) == TERM_SCREEN_NORMAL) {
+                    uint16_t maximum = term_scrollback_count(terminal);
+                    scroll_offset = (uint16_t)(scroll_offset + page > maximum ? maximum : scroll_offset + page);
+                    dirty = true;
+                } else if (shift && event.key.key == SDLK_PAGEDOWN) {
+                    scroll_offset = scroll_offset > page ? (uint16_t)(scroll_offset - page) : 0;
+                    dirty = true;
+                } else {
+                    write_key(terminal, &pty, &event.key);
+                }
+            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                unsigned mode = mouse_reporting_modes(terminal);
+                bool shift_override = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
+                if (event.button.button == SDL_BUTTON_LEFT && (mode == 0 || shift_override)) {
+                    selection.active = true;
+                    selection.dragging = true;
+                    selection.anchor_column = mouse_cell_coordinate(event.button.x, term_renderer_cell_width(renderer), term_columns(terminal));
+                    selection.anchor_row = mouse_cell_coordinate(event.button.y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    selection.current_column = selection.anchor_column;
+                    selection.current_row = selection.anchor_row;
+                    dirty = true;
+                } else if (event.button.button == SDL_BUTTON_MIDDLE && (mode == 0 || shift_override)) {
+                    paste_primary_selection(terminal, &pty);
+                } else if (mode != 0) {
+                    unsigned code = mouse_button_code(event.button.button) + mouse_modifier_bits();
+                    report_mouse(terminal, &pty, code, event.button.x, event.button.y,
+                                 term_renderer_cell_width(renderer), term_renderer_cell_height(renderer), false);
+                }
+                mouse_buttons |= 1u << event.button.button;
+            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                unsigned mode = mouse_reporting_modes(terminal);
+                bool shift_override = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
+                if (event.button.button == SDL_BUTTON_LEFT && selection.dragging) {
+                    selection.current_column = mouse_cell_coordinate(event.button.x, term_renderer_cell_width(renderer), term_columns(terminal));
+                    selection.current_row = mouse_cell_coordinate(event.button.y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    selection.dragging = false;
+                    selection_finish(&selection, terminal, scroll_offset);
+                    dirty = true;
+                } else if (mode != 0 && !shift_override) {
+                    unsigned code = mouse_button_code(event.button.button) + mouse_modifier_bits();
+                    report_mouse(terminal, &pty, code, event.button.x, event.button.y,
+                                 term_renderer_cell_width(renderer), term_renderer_cell_height(renderer), true);
+                }
+                mouse_buttons &= ~(1u << event.button.button);
+            } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                if (selection.dragging) {
+                    selection.current_column = mouse_cell_coordinate(event.motion.x, term_renderer_cell_width(renderer), term_columns(terminal));
+                    selection.current_row = mouse_cell_coordinate(event.motion.y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    dirty = true;
+                } else {
+                    uint32_t modes = term_modes(terminal);
+                    bool report = (modes & TERM_MODE_MOUSE_ANY) != 0 ||
+                                  ((modes & TERM_MODE_MOUSE_DRAG) != 0 && mouse_buttons != 0);
+                    if (report) {
+                        unsigned code = 32u + mouse_modifier_bits();
+                        report_mouse(terminal, &pty, code, event.motion.x, event.motion.y,
+                                     term_renderer_cell_width(renderer), term_renderer_cell_height(renderer), false);
+                    }
+                }
+            } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                int ticks = event.wheel.integer_y != 0 ? event.wheel.integer_y : (int)event.wheel.y;
+                if (mouse_reporting_modes(terminal) != 0) {
+                    if (ticks != 0) {
+                        unsigned code = ticks > 0 ? 64u : 65u;
+                        report_mouse(terminal, &pty, code + mouse_modifier_bits(), event.wheel.mouse_x, event.wheel.mouse_y,
+                                     term_renderer_cell_width(renderer), term_renderer_cell_height(renderer), false);
+                    }
+                } else if (term_screen(terminal) == TERM_SCREEN_NORMAL) {
+                    if (ticks > 0) {
+                        uint16_t maximum = term_scrollback_count(terminal);
+                        uint32_t next = (uint32_t)scroll_offset + (uint32_t)ticks * 3u;
+                        scroll_offset = next > maximum ? maximum : (uint16_t)next;
+                    } else if (ticks < 0) {
+                        uint32_t amount = (uint32_t)(-ticks) * 3u;
+                        scroll_offset = amount > scroll_offset ? 0 : (uint16_t)(scroll_offset - amount);
+                    }
+                    dirty = true;
+                }
+            } else if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+                if ((term_modes(terminal) & TERM_MODE_FOCUS_EVENTS) != 0) write_bytes(&pty, "\x1b[I", 3);
+            } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+                if ((term_modes(terminal) & TERM_MODE_FOCUS_EVENTS) != 0) write_bytes(&pty, "\x1b[O", 3);
             } else if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
                 int pixel_width = 0;
                 int pixel_height = 0;
@@ -223,14 +514,26 @@ int aegis_platform_run(int argc, char **argv)
 
         read_pty(terminal, &pty);
         uint32_t events = term_take_events(terminal);
-        if ((events & (TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED)) != 0) {
+        uint16_t current_scrollback_count = term_scrollback_count(terminal);
+        if (scroll_offset != 0 && current_scrollback_count > previous_scrollback_count) {
+            uint16_t added = (uint16_t)(current_scrollback_count - previous_scrollback_count);
+            uint32_t anchored = (uint32_t)scroll_offset + added;
+            scroll_offset = anchored > current_scrollback_count ? current_scrollback_count : (uint16_t)anchored;
+        }
+        previous_scrollback_count = current_scrollback_count;
+        if (term_screen(terminal) == TERM_SCREEN_ALTERNATE) {
+            scroll_offset = 0;
+        } else if (scroll_offset > current_scrollback_count) {
+            scroll_offset = current_scrollback_count;
+        }
+        if ((events & (TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCROLLBACK_CHANGED)) != 0) {
             dirty = true;
         }
         if (posix_pty_child_exited(&pty)) {
             running = false;
         }
         if (dirty && texture != NULL) {
-            present(sdl_renderer, texture, renderer, terminal);
+            present(sdl_renderer, texture, renderer, terminal, scroll_offset, &selection);
             dirty = false;
         }
     }
@@ -240,6 +543,7 @@ int aegis_platform_run(int argc, char **argv)
     SDL_DestroyWindow(window);
     SDL_Quit();
     posix_pty_close(&pty);
+    selection_clear_text(&selection);
     term_renderer_free(renderer);
     term_free(terminal);
     return 0;

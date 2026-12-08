@@ -239,6 +239,118 @@ static void test_autowrap_can_be_disabled(void)
     term_free(terminal);
 }
 
+static void test_true_color_semicolon_and_colon(void)
+{
+    TermTerminal *terminal = make_terminal(10, 2);
+    write_text(terminal, "\x1b[38;2;10;20;30mA");
+    const TermCell *a = term_cell_at(terminal, 0, 0);
+    CHECK(a->foreground.kind == TERM_COLOR_RGB);
+    CHECK(a->foreground.r == 10 && a->foreground.g == 20 && a->foreground.b == 30);
+    write_text(terminal, "\x1b[38:2:40:50:60mB");
+    const TermCell *b = term_cell_at(terminal, 0, 1);
+    CHECK(b->foreground.kind == TERM_COLOR_RGB);
+    CHECK(b->foreground.r == 40 && b->foreground.g == 50 && b->foreground.b == 60);
+    write_text(terminal, "\x1b[48:5:196mC");
+    CHECK(term_cell_at(terminal, 0, 2)->background.kind == TERM_COLOR_INDEXED);
+    CHECK(term_cell_at(terminal, 0, 2)->background.index == 196);
+    term_free(terminal);
+}
+
+static void test_strings_and_charset_sequences_are_consumed(void)
+{
+    TermTerminal *terminal = make_terminal(10, 2);
+    write_text(terminal, "\x1b]0;title\x07x");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'x');
+    write_text(terminal, "\x1b[2J\x1b[H\x1b(By");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'y');
+    write_text(terminal, "\x1b[2J\x1b[H\x1bPignored\x1b\\z");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'z');
+    term_free(terminal);
+}
+
+static void test_malformed_csi_is_ignored_without_losing_following_input(void)
+{
+    TermTerminal *terminal = make_terminal(10, 2);
+    write_text(terminal, "\x1b[1?2Hok");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'o');
+    CHECK(term_cell_at(terminal, 0, 1)->scalar == 'k');
+    term_free(terminal);
+}
+
+static void test_empty_csi_parameters_and_decaln(void)
+{
+    TermTerminal *terminal = make_terminal(5, 2);
+    write_text(terminal, "\x1b[;3Hx");
+    CHECK(term_cursor(terminal).row == 0);
+    CHECK(term_cursor(terminal).column == 3);
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == 'x');
+    write_text(terminal, "\x1b#8");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'E');
+    CHECK(term_cell_at(terminal, 1, 4)->scalar == 'E');
+    CHECK(term_cursor(terminal).row == 0);
+    CHECK(term_cursor(terminal).column == 0);
+    term_free(terminal);
+}
+
+static void test_insert_mode_shifts_existing_cells(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "abc\x1b[1;1H\x1b[4hZ\x1b[4l");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'Z');
+    CHECK(term_cell_at(terminal, 0, 1)->scalar == 'a');
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == 'b');
+    CHECK(term_validate_invariants(terminal));
+    term_free(terminal);
+}
+
+static void test_scrolled_view_maps_scrollback_then_screen(void)
+{
+    TermTerminal *terminal = make_terminal(8, 3);
+    write_text(terminal, "a\r\nb\r\nc\r\nd\r\ne");
+    CHECK(term_view_cell_at(terminal, 0, 0, 0)->scalar == 'c');
+    CHECK(term_view_cell_at(terminal, 0, 0, 1)->scalar == 'b');
+    CHECK(term_view_cell_at(terminal, 1, 0, 1)->scalar == 'c');
+    CHECK(term_view_cell_at(terminal, 0, 0, 2)->scalar == 'a');
+    CHECK(term_view_cell_at(terminal, 0, 0, 3) == NULL);
+    term_free(terminal);
+}
+
+static void test_dec_graphics_charset_maps_line_drawing(void)
+{
+    TermTerminal *terminal = make_terminal(10, 2);
+    write_text(terminal, "\x1b(0lqk\x1b(Bx");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 0x250c);
+    CHECK(term_cell_at(terminal, 0, 1)->scalar == 0x2500);
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == 0x2510);
+    CHECK(term_cell_at(terminal, 0, 3)->scalar == 'x');
+    term_free(terminal);
+}
+
+static void test_copy_text_from_view_selection(void)
+{
+    TermTerminal *terminal = make_terminal(8, 3);
+    write_text(terminal, "ab\r\ncd");
+    uint8_t text[32];
+    size_t required = term_view_copy_text(terminal, 0, 0, 1, 1, 1, text, sizeof(text));
+    CHECK(required == 4);
+    CHECK(memcmp(text, "b\ncd", 4) == 0);
+    term_free(terminal);
+}
+
+static void test_copy_text_includes_scrolled_rows_and_wide_scalars(void)
+{
+    TermTerminal *terminal = make_terminal(8, 3);
+    write_text(terminal, "aa\r\nbb\r\ncc\r\ndd\r\n\xe6\x97\xa5x");
+    uint8_t text[32];
+    size_t required = term_view_copy_text(terminal, 1, 0, 0, 1, 1, text, sizeof(text));
+    CHECK(required == 5);
+    CHECK(memcmp(text, "bb\ncc", 5) == 0);
+    required = term_view_copy_text(terminal, 0, 2, 0, 2, 2, text, sizeof(text));
+    CHECK(required == 4);
+    CHECK(memcmp(text, "\xe6\x97\xa5x", 4) == 0);
+    term_free(terminal);
+}
+
 int main(void)
 {
     test_plain_text();
@@ -258,6 +370,15 @@ int main(void)
     test_1049_restores_saved_cursor();
     test_1047_exit_clears_alternate_screen();
     test_autowrap_can_be_disabled();
+    test_true_color_semicolon_and_colon();
+    test_strings_and_charset_sequences_are_consumed();
+    test_malformed_csi_is_ignored_without_losing_following_input();
+    test_empty_csi_parameters_and_decaln();
+    test_insert_mode_shifts_existing_cells();
+    test_scrolled_view_maps_scrollback_then_screen();
+    test_dec_graphics_charset_maps_line_drawing();
+    test_copy_text_from_view_selection();
+    test_copy_text_includes_scrolled_rows_and_wide_scalars();
     puts("termcore behavior tests passed");
     return 0;
 }

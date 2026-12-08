@@ -279,6 +279,20 @@ void grid_erase_cells(TermTerminal *terminal, uint16_t amount)
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;
 }
 
+static uint32_t map_dec_special_graphics(uint32_t scalar)
+{
+    static const uint32_t map[32] = {
+        0x00a0, 0x25c6, 0x2592, 0x2409, 0x240c, 0x240d, 0x240a, 0x00b0,
+        0x00b1, 0x2424, 0x240b, 0x2518, 0x2510, 0x250c, 0x2514, 0x253c,
+        0x23ba, 0x23bb, 0x2500, 0x23bc, 0x23bd, 0x251c, 0x2524, 0x2534,
+        0x252c, 0x2502, 0x2264, 0x2265, 0x03c0, 0x2260, 0x00a3, 0x00b7,
+    };
+    if (scalar < 0x5f || scalar > 0x7e) {
+        return scalar;
+    }
+    return map[scalar - 0x5f];
+}
+
 void terminal_line_feed(TermTerminal *terminal)
 {
     terminal->wrap_pending = false;
@@ -327,6 +341,10 @@ void terminal_tab(TermTerminal *terminal)
 
 void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar)
 {
+    uint8_t charset = terminal->shift_g1 ? terminal->g1_charset : terminal->g0_charset;
+    if (charset == '0') {
+        scalar = map_dec_special_graphics(scalar);
+    }
     int width = term_unicode_width(scalar);
     if (width == 0) {
         return;
@@ -346,6 +364,10 @@ void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar)
         }
         terminal_carriage_return(terminal);
         terminal_line_feed(terminal);
+    }
+
+    if ((terminal->modes & TERM_MODE_INSERT) != 0) {
+        grid_insert_cells(terminal, (uint16_t)width);
     }
 
     uint16_t row = terminal->cursor.row;

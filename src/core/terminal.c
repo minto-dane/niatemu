@@ -61,6 +61,8 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     terminal->pen.attrs = TERM_ATTR_NONE;
     terminal->pen.foreground = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->pen.background = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
+    terminal->g0_charset = 'B';
+    terminal->g1_charset = 'B';
 
     terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE;
     for (uint16_t row = 0; row < terminal->max_rows; row++) {
@@ -236,6 +238,95 @@ const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t l
     return &terminal->scrollback[(size_t)slot * terminal->max_columns + column];
 }
 
+const TermCell *term_view_cell_at(const TermTerminal *terminal, uint16_t row, uint16_t column, uint16_t scroll_offset)
+{
+    if (terminal == NULL || row >= terminal->rows || column >= terminal->columns ||
+        scroll_offset > terminal->scrollback_count) {
+        return NULL;
+    }
+    int32_t total_lines = (int32_t)terminal->scrollback_count + terminal->rows;
+    int32_t source = total_lines - terminal->rows - scroll_offset + row;
+    if (source < 0) {
+        return NULL;
+    }
+    if (source < terminal->scrollback_count) {
+        return term_scrollback_cell_at(terminal, (uint16_t)source, column);
+    }
+    return term_cell_at(terminal, (uint16_t)(source - terminal->scrollback_count), column);
+}
+
+static void normalize_selection(uint16_t *start_row, uint16_t *start_column, uint16_t *end_row, uint16_t *end_column)
+{
+    if (*start_row > *end_row || (*start_row == *end_row && *start_column > *end_column)) {
+        uint16_t row = *start_row;
+        uint16_t column = *start_column;
+        *start_row = *end_row;
+        *start_column = *end_column;
+        *end_row = row;
+        *end_column = column;
+    }
+}
+
+size_t term_view_copy_text(const TermTerminal *terminal, uint16_t scroll_offset,
+                           uint16_t start_row, uint16_t start_column,
+                           uint16_t end_row, uint16_t end_column,
+                           uint8_t *destination, size_t capacity)
+{
+    if (terminal == NULL || start_row >= terminal->rows || end_row >= terminal->rows ||
+        start_column >= terminal->columns || end_column >= terminal->columns) {
+        return 0;
+    }
+    normalize_selection(&start_row, &start_column, &end_row, &end_column);
+
+    size_t required = 0;
+    for (uint16_t row = start_row; row <= end_row; row++) {
+        uint16_t first = row == start_row ? start_column : 0;
+        uint16_t last = row == end_row ? end_column : (uint16_t)(terminal->columns - 1);
+        uint16_t used_last = first;
+        bool any = false;
+
+        for (uint16_t column = first; column <= last; column++) {
+            const TermCell *cell = term_view_cell_at(terminal, row, column, scroll_offset);
+            if (cell == NULL || cell->continuation) {
+                if (column == UINT16_MAX) break;
+                continue;
+            }
+            if (cell->scalar != ' ' && cell->scalar != 0) {
+                used_last = column;
+                any = true;
+            }
+            if (column == UINT16_MAX) break;
+        }
+
+        for (uint16_t column = first; any && column <= last && column <= used_last; column++) {
+            const TermCell *cell = term_view_cell_at(terminal, row, column, scroll_offset);
+            if (cell == NULL || cell->continuation) {
+                if (column == UINT16_MAX) break;
+                continue;
+            }
+            uint8_t encoded[4];
+            size_t length = term_utf8_encode(cell->scalar, encoded);
+            if (destination != NULL && required + length < capacity) {
+                memcpy(destination + required, encoded, length);
+            }
+            required += length;
+            if (column == UINT16_MAX) break;
+        }
+        if (row != end_row) {
+            if (destination != NULL && required + 1 < capacity) {
+                destination[required] = '\n';
+            }
+            required++;
+        }
+        if (row == UINT16_MAX) break;
+    }
+
+    if (destination != NULL && capacity != 0) {
+        destination[required < capacity ? required : capacity - 1] = '\0';
+    }
+    return required;
+}
+
 uint32_t term_modes(const TermTerminal *terminal)
 {
     return terminal == NULL ? 0u : terminal->modes;
@@ -320,16 +411,46 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal->pen.foreground = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->pen.background = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE;
+    terminal->g0_charset = 'B';
+    terminal->g1_charset = 'B';
+    terminal->shift_g1 = false;
     terminal->events |= TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCREEN_CHANGED;
+}
+
+static const TermCsiParam *param_at(const TermTerminal *terminal, unsigned index)
+{
+    if (index >= terminal->parser.param_count) {
+        return NULL;
+    }
+    return &terminal->parser.params[index];
+}
+
+static uint16_t param_raw(const TermTerminal *terminal, unsigned index)
+{
+    const TermCsiParam *param = param_at(terminal, index);
+    if (param == NULL || !param->present) {
+        return 0;
+    }
+    return param->value;
+}
+
+static bool param_value(const TermTerminal *terminal, unsigned index, uint16_t *value)
+{
+    const TermCsiParam *param = param_at(terminal, index);
+    if (param == NULL || !param->present) {
+        return false;
+    }
+    *value = param->value;
+    return true;
 }
 
 static uint16_t param_or(const TermTerminal *terminal, unsigned index, uint16_t fallback)
 {
-    if (index >= terminal->parser.param_count) {
+    uint16_t value = 0;
+    if (!param_value(terminal, index, &value) || value == 0) {
         return fallback;
     }
-    uint16_t value = terminal->parser.params[index];
-    return value == 0 ? fallback : value;
+    return value;
 }
 
 static void cursor_up(TermTerminal *terminal, uint16_t amount)
@@ -400,32 +521,86 @@ static void erase_line(TermTerminal *terminal, uint16_t mode)
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;
 }
 
+static void assign_pen_color(TermTerminal *terminal, bool foreground, TermColor color)
+{
+    if (foreground) terminal->pen.foreground = color;
+    else terminal->pen.background = color;
+}
+
+static bool color_from_subparams(const TermCsiParam *param, TermColor *color)
+{
+    if (param->sub_count < 2 || !param->sub_present[0]) {
+        return false;
+    }
+    uint16_t mode = param->sub[0];
+    unsigned count = (unsigned)param->sub_count - 1u;
+    if (mode == 5 && count >= 2 && param->sub_present[1]) {
+        color->kind = TERM_COLOR_INDEXED;
+        color->index = (uint8_t)param->sub[1];
+        return true;
+    }
+    if (mode != 2) {
+        return false;
+    }
+
+    uint16_t rgb[3] = {0, 0, 0};
+    unsigned found = 0;
+    for (unsigned i = 1; i < count && found < 3; i++) {
+        if (!param->sub_present[i]) {
+            continue;
+        }
+        rgb[found++] = param->sub[i];
+    }
+    if (found != 3) {
+        return false;
+    }
+    color->kind = TERM_COLOR_RGB;
+    color->r = (uint8_t)rgb[0];
+    color->g = (uint8_t)rgb[1];
+    color->b = (uint8_t)rgb[2];
+    return true;
+}
+
 static void sgr_rgb_or_indexed(TermTerminal *terminal, bool foreground, unsigned *index)
 {
     unsigned base = *index;
-    if (base + 1 >= terminal->parser.param_count) {
+    const TermCsiParam *command = param_at(terminal, base);
+    if (command == NULL) {
         return;
     }
-    uint16_t mode = terminal->parser.params[base + 1];
+
     TermColor color = foreground ? terminal->pen.foreground : terminal->pen.background;
-
-    if (mode == 5 && base + 2 < terminal->parser.param_count) {
-        color.kind = TERM_COLOR_INDEXED;
-        color.index = (uint8_t)terminal->parser.params[base + 2];
-        *index = base + 2;
-    } else if (mode == 2 && base + 4 < terminal->parser.param_count) {
-        color.kind = TERM_COLOR_RGB;
-        color.r = (uint8_t)terminal->parser.params[base + 2];
-        color.g = (uint8_t)terminal->parser.params[base + 3];
-        color.b = (uint8_t)terminal->parser.params[base + 4];
-        *index = base + 4;
+    if (command->sub_count > 1) {
+        if (color_from_subparams(command, &color)) {
+            assign_pen_color(terminal, foreground, color);
+        }
+        return;
     }
 
-    if (foreground) {
-        terminal->pen.foreground = color;
-    } else {
-        terminal->pen.background = color;
+    uint16_t mode = 0;
+    if (!param_value(terminal, base + 1, &mode)) {
+        return;
     }
+    if (mode == 5) {
+        uint16_t value = 0;
+        if (param_value(terminal, base + 2, &value)) {
+            color.kind = TERM_COLOR_INDEXED;
+            color.index = (uint8_t)value;
+            *index = base + 2;
+        }
+    } else if (mode == 2) {
+        uint16_t r = 0, g = 0, b = 0;
+        if (param_value(terminal, base + 2, &r) &&
+            param_value(terminal, base + 3, &g) &&
+            param_value(terminal, base + 4, &b)) {
+            color.kind = TERM_COLOR_RGB;
+            color.r = (uint8_t)r;
+            color.g = (uint8_t)g;
+            color.b = (uint8_t)b;
+            *index = base + 4;
+        }
+    }
+    assign_pen_color(terminal, foreground, color);
 }
 
 static void apply_sgr(TermTerminal *terminal)
@@ -439,7 +614,7 @@ static void apply_sgr(TermTerminal *terminal)
     }
 
     for (unsigned i = 0; i < terminal->parser.param_count; i++) {
-        uint16_t value = terminal->parser.params[i];
+        uint16_t value = param_raw(terminal, i);
         if (value == 0) {
             terminal->pen.attrs = TERM_ATTR_NONE;
             terminal->pen.foreground.kind = TERM_COLOR_DEFAULT;
@@ -542,7 +717,7 @@ static void set_private_mode(TermTerminal *terminal, bool enabled)
 {
     unsigned count = terminal->parser.param_count == 0 ? 1u : terminal->parser.param_count;
     for (unsigned i = 0; i < count; i++) {
-        uint16_t mode = terminal->parser.params[i];
+        uint16_t mode = param_raw(terminal, i);
         switch (mode) {
         case 1:
             change_mode(terminal, TERM_MODE_APPLICATION_CURSOR, enabled);
@@ -655,13 +830,17 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
     case 'X': grid_erase_cells(terminal, first); break;
     case '@': grid_insert_cells(terminal, first); break;
     case 'h':
-        if (terminal->parser.private_marker) {
+        if (terminal->parser.private_marker == '?') {
             set_private_mode(terminal, true);
+        } else if (terminal->parser.private_marker == 0 && param_raw(terminal, 0) == 4) {
+            change_mode(terminal, TERM_MODE_INSERT, true);
         }
         break;
     case 'l':
-        if (terminal->parser.private_marker) {
+        if (terminal->parser.private_marker == '?') {
             set_private_mode(terminal, false);
+        } else if (terminal->parser.private_marker == 0 && param_raw(terminal, 0) == 4) {
+            change_mode(terminal, TERM_MODE_INSERT, false);
         }
         break;
     case 'm': apply_sgr(terminal); break;
@@ -679,7 +858,9 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
     case 's': terminal_save_cursor(terminal); break;
     case 'u': terminal_restore_cursor(terminal); break;
     case 'c':
-        if (param_or(terminal, 0, 0) == 0) {
+        if (terminal->parser.private_marker == '>') {
+            terminal_queue_output(terminal, "\x1b[>0;1;0c");
+        } else if (terminal->parser.private_marker == 0 && param_or(terminal, 0, 0) == 0) {
             terminal_queue_output(terminal, "\x1b[?1;2c");
         }
         break;
@@ -699,4 +880,13 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
     default:
         break;
     }
+}
+
+
+void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated)
+{
+    (void)terminal;
+    (void)bytes;
+    (void)length;
+    (void)truncated;
 }

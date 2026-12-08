@@ -31,6 +31,8 @@ bool posix_pty_spawn(PosixPty *pty, const char *shell, uint16_t columns, uint16_
         return false;
     }
     if (child == 0) {
+        setenv("TERM", "xterm-256color", 1);
+        setenv("COLORTERM", "truecolor", 1);
         const char *program = shell != NULL ? shell : "/bin/sh";
         execlp(program, program, (char *)NULL);
         _exit(127);

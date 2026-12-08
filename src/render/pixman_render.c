@@ -7,6 +7,9 @@
 
 struct TermRenderer {
     struct fcft_font *font;
+    struct fcft_font *font_bold;
+    struct fcft_font *font_italic;
+    struct fcft_font *font_bold_italic;
     pixman_image_t *image;
     uint32_t *pixels;
     int width;
@@ -38,6 +41,15 @@ static pixman_color_t indexed_color(uint8_t index)
     };
     if (index < 16) {
         return rgb_color(palette[index][0], palette[index][1], palette[index][2]);
+    }
+    if (index >= 16 && index <= 231) {
+        static const uint8_t levels[6] = {0, 95, 135, 175, 215, 255};
+        uint8_t cube = (uint8_t)(index - 16);
+        return rgb_color(levels[cube / 36u], levels[(cube / 6u) % 6u], levels[cube % 6u]);
+    }
+    if (index >= 232) {
+        uint8_t level = (uint8_t)(8u + (index - 232u) * 10u);
+        return rgb_color(level, level, level);
     }
     return rgb_color(0xff, 0xff, 0xff);
 }
@@ -96,6 +108,16 @@ TermRenderer *term_renderer_new(uint16_t columns, uint16_t rows)
         free(renderer);
         return NULL;
     }
+    renderer->font_bold = fcft_from_name(1, names, "weight=bold");
+    renderer->font_italic = fcft_from_name(1, names, "slant=italic");
+    renderer->font_bold_italic = fcft_from_name(1, names, "weight=bold:slant=italic");
+    if (renderer->font_bold == NULL) renderer->font_bold = fcft_clone(renderer->font);
+    if (renderer->font_italic == NULL) renderer->font_italic = fcft_clone(renderer->font);
+    if (renderer->font_bold_italic == NULL) renderer->font_bold_italic = fcft_clone(renderer->font_bold);
+    if (renderer->font_bold == NULL || renderer->font_italic == NULL || renderer->font_bold_italic == NULL) {
+        term_renderer_free(renderer);
+        return NULL;
+    }
 
     renderer->cell_width = renderer->font->max_advance.x > 0 ? renderer->font->max_advance.x : 8;
     renderer->cell_height = renderer->font->height > 0 ? renderer->font->height : 16;
@@ -117,9 +139,10 @@ void term_renderer_free(TermRenderer *renderer)
     if (renderer->image != NULL) {
         pixman_image_unref(renderer->image);
     }
-    if (renderer->font != NULL) {
-        fcft_destroy(renderer->font);
-    }
+    if (renderer->font_bold_italic != NULL) fcft_destroy(renderer->font_bold_italic);
+    if (renderer->font_italic != NULL) fcft_destroy(renderer->font_italic);
+    if (renderer->font_bold != NULL) fcft_destroy(renderer->font_bold);
+    if (renderer->font != NULL) fcft_destroy(renderer->font);
     free(renderer->pixels);
     free(renderer);
 }
@@ -145,7 +168,17 @@ static void fill_cell(TermRenderer *renderer, int x, int y, int width, int heigh
     pixman_image_fill_rectangles(PIXMAN_OP_SRC, renderer->image, &color, 1, &rect);
 }
 
-bool term_renderer_draw(TermRenderer *renderer, const TermTerminal *terminal)
+static struct fcft_font *font_for_attrs(TermRenderer *renderer, uint16_t attrs)
+{
+    bool bold = (attrs & TERM_ATTR_BOLD) != 0;
+    bool italic = (attrs & TERM_ATTR_ITALIC) != 0;
+    if (bold && italic) return renderer->font_bold_italic;
+    if (bold) return renderer->font_bold;
+    if (italic) return renderer->font_italic;
+    return renderer->font;
+}
+
+bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset)
 {
     if (renderer == NULL || terminal == NULL ||
         term_columns(terminal) != renderer->columns || term_rows(terminal) != renderer->rows) {
@@ -157,9 +190,13 @@ bool term_renderer_draw(TermRenderer *renderer, const TermTerminal *terminal)
 
     for (uint16_t row = 0; row < renderer->rows; row++) {
         for (uint16_t column = 0; column < renderer->columns; column++) {
-            const TermCell *cell = term_cell_at(terminal, row, column);
             int x = (int)column * renderer->cell_width;
             int y = (int)row * renderer->cell_height;
+            const TermCell *cell = term_view_cell_at(terminal, row, column, scroll_offset);
+            if (cell == NULL) {
+                fill_cell(renderer, x, y, renderer->cell_width, renderer->cell_height, default_background);
+                continue;
+            }
             int cell_pixel_width = renderer->cell_width * (cell->width == 2 ? 2 : 1);
 
             pixman_color_t foreground = resolve_color(cell->foreground, true);
@@ -174,7 +211,7 @@ bool term_renderer_draw(TermRenderer *renderer, const TermTerminal *terminal)
             if (!cell->continuation && cell->scalar >= 0x20 && cell->scalar != 0x7f &&
                 (cell->attrs & TERM_ATTR_CONCEAL) == 0 && cell->scalar != ' ') {
                 const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(
-                    renderer->font, cell->scalar, FCFT_SUBPIXEL_NONE);
+                    font_for_attrs(renderer, cell->attrs), cell->scalar, FCFT_SUBPIXEL_NONE);
                 if (glyph != NULL && glyph->pix != NULL) {
                     pixman_image_t *fg = pixman_image_create_solid_fill(&foreground);
                     if (fg != NULL) {
@@ -210,15 +247,22 @@ bool term_renderer_draw(TermRenderer *renderer, const TermTerminal *terminal)
     TermCellPoint cursor = term_cursor(terminal);
     int cursor_x = (int)cursor.column * renderer->cell_width;
     int cursor_y = (int)cursor.row * renderer->cell_height;
-    pixman_color_t cursor_color = rgb_color(0xff, 0xff, 0xff);
-    fill_cell(renderer, cursor_x, cursor_y, renderer->cell_width, 1, cursor_color);
-    fill_cell(renderer, cursor_x, cursor_y + renderer->cell_height - 1, renderer->cell_width, 1, cursor_color);
-    fill_cell(renderer, cursor_x, cursor_y, 1, renderer->cell_height, cursor_color);
-    fill_cell(renderer, cursor_x + renderer->cell_width - 1, cursor_y, 1, renderer->cell_height, cursor_color);
+    if (scroll_offset == 0 && (term_modes(terminal) & TERM_MODE_CURSOR_VISIBLE) != 0) {
+        pixman_color_t cursor_color = rgb_color(0xff, 0xff, 0xff);
+        fill_cell(renderer, cursor_x, cursor_y, renderer->cell_width, 1, cursor_color);
+        fill_cell(renderer, cursor_x, cursor_y + renderer->cell_height - 1, renderer->cell_width, 1, cursor_color);
+        fill_cell(renderer, cursor_x, cursor_y, 1, renderer->cell_height, cursor_color);
+        fill_cell(renderer, cursor_x + renderer->cell_width - 1, cursor_y, 1, renderer->cell_height, cursor_color);
+    }
 
     (void)default_foreground;
     (void)default_background;
     return true;
+}
+
+bool term_renderer_draw(TermRenderer *renderer, const TermTerminal *terminal)
+{
+    return term_renderer_draw_scrolled(renderer, terminal, 0);
 }
 
 const uint32_t *term_renderer_pixels(const TermRenderer *renderer)

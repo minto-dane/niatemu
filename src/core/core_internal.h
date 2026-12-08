@@ -5,27 +5,45 @@
 #include "core/unicode.h"
 
 #define TERM_MAX_PARAMS 16u
+#define TERM_MAX_SUBPARAMS 4u
+#define TERM_STRING_CAPACITY 2048u
+#define TERM_TITLE_CAPACITY 256u
 #define TERM_OUTPUT_CAPACITY 4096u
 
 typedef enum TermParserState {
     TERM_PARSER_GROUND = 0,
     TERM_PARSER_ESCAPE,
+    TERM_PARSER_ESCAPE_INTERMEDIATE,
     TERM_PARSER_CSI,
-    TERM_PARSER_OSC,
-    TERM_PARSER_OSC_ESC,
-    TERM_PARSER_SKIP,
+    TERM_PARSER_STRING_OSC,
+    TERM_PARSER_STRING_DCS,
+    TERM_PARSER_STRING_SOS,
+    TERM_PARSER_STRING_PM,
+    TERM_PARSER_STRING_APC,
+    TERM_PARSER_STRING_ESC,
 } TermParserState;
+
+typedef struct TermCsiParam {
+    uint16_t value;
+    bool present;
+    uint16_t sub[TERM_MAX_SUBPARAMS];
+    bool sub_present[TERM_MAX_SUBPARAMS];
+    uint8_t sub_count;
+} TermCsiParam;
 
 typedef struct TermParser {
     TermParserState state;
+    TermParserState string_state;
     TermUtf8Decoder utf8;
-    uint16_t params[TERM_MAX_PARAMS];
+    TermCsiParam params[TERM_MAX_PARAMS];
     uint8_t param_count;
-    bool param_active;
-    bool private_marker;
-    bool collect_intermediate;
+    uint8_t private_marker;
     uint8_t intermediate[4];
     uint8_t intermediate_count;
+    bool malformed;
+    uint8_t string[TERM_STRING_CAPACITY];
+    uint16_t string_length;
+    bool string_truncated;
 } TermParser;
 
 struct TermTerminal {
@@ -56,6 +74,9 @@ struct TermTerminal {
     bool alternate_wrap_pending;
     bool saved_wrap_pending;
     uint32_t modes;
+    uint8_t g0_charset;
+    uint8_t g1_charset;
+    bool shift_g1;
     uint16_t scroll_top;
     uint16_t scroll_bottom;
 
@@ -83,6 +104,7 @@ void terminal_save_cursor(TermTerminal *terminal);
 void terminal_restore_cursor(TermTerminal *terminal);
 void terminal_soft_reset(TermTerminal *terminal);
 void terminal_execute_csi(TermTerminal *terminal, uint8_t final);
+void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated);
 void terminal_queue_output(TermTerminal *terminal, const char *bytes);
 void terminal_parser_byte(TermTerminal *terminal, uint8_t byte);
 

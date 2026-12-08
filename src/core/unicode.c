@@ -127,3 +127,31 @@ int term_unicode_width(uint32_t scalar)
     }
     return 1;
 }
+
+
+size_t term_utf8_encode(uint32_t scalar, uint8_t destination[4])
+{
+    if (scalar > 0x10ffffu || (scalar >= 0xd800u && scalar <= 0xdfffu)) {
+        scalar = 0xfffdu;
+    }
+    if (scalar < 0x80u) {
+        destination[0] = (uint8_t)scalar;
+        return 1;
+    }
+    if (scalar < 0x800u) {
+        destination[0] = (uint8_t)(0xc0u | (scalar >> 6));
+        destination[1] = (uint8_t)(0x80u | (scalar & 0x3fu));
+        return 2;
+    }
+    if (scalar < 0x10000u) {
+        destination[0] = (uint8_t)(0xe0u | (scalar >> 12));
+        destination[1] = (uint8_t)(0x80u | ((scalar >> 6) & 0x3fu));
+        destination[2] = (uint8_t)(0x80u | (scalar & 0x3fu));
+        return 3;
+    }
+    destination[0] = (uint8_t)(0xf0u | (scalar >> 18));
+    destination[1] = (uint8_t)(0x80u | ((scalar >> 12) & 0x3fu));
+    destination[2] = (uint8_t)(0x80u | ((scalar >> 6) & 0x3fu));
+    destination[3] = (uint8_t)(0x80u | (scalar & 0x3fu));
+    return 4;
+}
