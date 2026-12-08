@@ -1,0 +1,20 @@
+#ifndef AEGIS_PTY_POSIX_H
+#define AEGIS_PTY_POSIX_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+typedef struct PosixPty {
+    int master;
+    pid_t child;
+} PosixPty;
+
+bool posix_pty_spawn(PosixPty *pty, const char *shell, uint16_t columns, uint16_t rows);
+ssize_t posix_pty_read(PosixPty *pty, uint8_t *buffer, size_t capacity);
+ssize_t posix_pty_write(PosixPty *pty, const uint8_t *buffer, size_t length);
+void posix_pty_resize(PosixPty *pty, uint16_t columns, uint16_t rows);
+bool posix_pty_child_exited(PosixPty *pty);
+void posix_pty_close(PosixPty *pty);
+
+#endif

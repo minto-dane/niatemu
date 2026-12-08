@@ -1,0 +1,252 @@
+#include "render/render.h"
+
+#include <fcft/fcft.h>
+#include <pixman.h>
+
+#include <stdlib.h>
+
+struct TermRenderer {
+    struct fcft_font *font;
+    pixman_image_t *image;
+    uint32_t *pixels;
+    int width;
+    int height;
+    int cell_width;
+    int cell_height;
+    int baseline;
+    uint16_t columns;
+    uint16_t rows;
+};
+
+static pixman_color_t rgb_color(uint8_t r, uint8_t g, uint8_t b)
+{
+    return (pixman_color_t){
+        .red = (uint16_t)(r * 257u),
+        .green = (uint16_t)(g * 257u),
+        .blue = (uint16_t)(b * 257u),
+        .alpha = 0xffffu,
+    };
+}
+
+static pixman_color_t indexed_color(uint8_t index)
+{
+    static const uint8_t palette[16][3] = {
+        {0x00, 0x00, 0x00}, {0xcc, 0x00, 0x00}, {0x00, 0xcc, 0x00}, {0xcc, 0xcc, 0x00},
+        {0x00, 0x00, 0xee}, {0xcc, 0x00, 0xcc}, {0x00, 0xcc, 0xcc}, {0xcc, 0xcc, 0xcc},
+        {0x77, 0x77, 0x77}, {0xff, 0x00, 0x00}, {0x00, 0xff, 0x00}, {0xff, 0xff, 0x00},
+        {0x5c, 0x5c, 0xff}, {0xff, 0x00, 0xff}, {0x00, 0xff, 0xff}, {0xff, 0xff, 0xff},
+    };
+    if (index < 16) {
+        return rgb_color(palette[index][0], palette[index][1], palette[index][2]);
+    }
+    return rgb_color(0xff, 0xff, 0xff);
+}
+
+static pixman_color_t resolve_color(TermColor color, bool foreground)
+{
+    if (color.kind == TERM_COLOR_INDEXED) {
+        return indexed_color(color.index);
+    }
+    if (color.kind == TERM_COLOR_RGB) {
+        return rgb_color(color.r, color.g, color.b);
+    }
+    return foreground ? rgb_color(0xdd, 0xdd, 0xdd) : rgb_color(0x00, 0x00, 0x00);
+}
+
+static bool allocate_image(TermRenderer *renderer)
+{
+    free(renderer->pixels);
+    renderer->pixels = NULL;
+    if (renderer->image != NULL) {
+        pixman_image_unref(renderer->image);
+        renderer->image = NULL;
+    }
+
+    renderer->width = (int)renderer->columns * renderer->cell_width;
+    renderer->height = (int)renderer->rows * renderer->cell_height;
+    renderer->pixels = calloc((size_t)renderer->width * (size_t)renderer->height, sizeof(uint32_t));
+    if (renderer->pixels == NULL) {
+        return false;
+    }
+    renderer->image = pixman_image_create_bits(
+        PIXMAN_a8r8g8b8,
+        renderer->width,
+        renderer->height,
+        renderer->pixels,
+        renderer->width * 4);
+    return renderer->image != NULL;
+}
+
+TermRenderer *term_renderer_new(uint16_t columns, uint16_t rows)
+{
+    if (columns == 0 || rows == 0) {
+        return NULL;
+    }
+    if (!fcft_init(FCFT_LOG_COLORIZE_NEVER, false, FCFT_LOG_CLASS_ERROR)) {
+        return NULL;
+    }
+
+    TermRenderer *renderer = calloc(1, sizeof(*renderer));
+    if (renderer == NULL) {
+        return NULL;
+    }
+    const char *names[] = {"monospace:size=12"};
+    renderer->font = fcft_from_name(1, names, NULL);
+    if (renderer->font == NULL) {
+        free(renderer);
+        return NULL;
+    }
+
+    renderer->cell_width = renderer->font->max_advance.x > 0 ? renderer->font->max_advance.x : 8;
+    renderer->cell_height = renderer->font->height > 0 ? renderer->font->height : 16;
+    renderer->baseline = renderer->font->ascent;
+    renderer->columns = columns;
+    renderer->rows = rows;
+    if (!allocate_image(renderer)) {
+        term_renderer_free(renderer);
+        return NULL;
+    }
+    return renderer;
+}
+
+void term_renderer_free(TermRenderer *renderer)
+{
+    if (renderer == NULL) {
+        return;
+    }
+    if (renderer->image != NULL) {
+        pixman_image_unref(renderer->image);
+    }
+    if (renderer->font != NULL) {
+        fcft_destroy(renderer->font);
+    }
+    free(renderer->pixels);
+    free(renderer);
+}
+
+bool term_renderer_resize(TermRenderer *renderer, uint16_t columns, uint16_t rows)
+{
+    if (renderer == NULL || columns == 0 || rows == 0) {
+        return false;
+    }
+    renderer->columns = columns;
+    renderer->rows = rows;
+    return allocate_image(renderer);
+}
+
+static void fill_cell(TermRenderer *renderer, int x, int y, int width, int height, pixman_color_t color)
+{
+    pixman_rectangle16_t rect = {
+        .x = (int16_t)x,
+        .y = (int16_t)y,
+        .width = (uint16_t)width,
+        .height = (uint16_t)height,
+    };
+    pixman_image_fill_rectangles(PIXMAN_OP_SRC, renderer->image, &color, 1, &rect);
+}
+
+bool term_renderer_draw(TermRenderer *renderer, const TermTerminal *terminal)
+{
+    if (renderer == NULL || terminal == NULL ||
+        term_columns(terminal) != renderer->columns || term_rows(terminal) != renderer->rows) {
+        return false;
+    }
+
+    pixman_color_t default_foreground = rgb_color(0xdd, 0xdd, 0xdd);
+    pixman_color_t default_background = rgb_color(0x00, 0x00, 0x00);
+
+    for (uint16_t row = 0; row < renderer->rows; row++) {
+        for (uint16_t column = 0; column < renderer->columns; column++) {
+            const TermCell *cell = term_cell_at(terminal, row, column);
+            int x = (int)column * renderer->cell_width;
+            int y = (int)row * renderer->cell_height;
+            int cell_pixel_width = renderer->cell_width * (cell->width == 2 ? 2 : 1);
+
+            pixman_color_t foreground = resolve_color(cell->foreground, true);
+            pixman_color_t background = resolve_color(cell->background, false);
+            if ((cell->attrs & TERM_ATTR_INVERSE) != 0) {
+                pixman_color_t temporary = foreground;
+                foreground = background;
+                background = temporary;
+            }
+            fill_cell(renderer, x, y, cell_pixel_width, renderer->cell_height, background);
+
+            if (!cell->continuation && cell->scalar >= 0x20 && cell->scalar != 0x7f &&
+                (cell->attrs & TERM_ATTR_CONCEAL) == 0 && cell->scalar != ' ') {
+                const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(
+                    renderer->font, cell->scalar, FCFT_SUBPIXEL_NONE);
+                if (glyph != NULL && glyph->pix != NULL) {
+                    pixman_image_t *fg = pixman_image_create_solid_fill(&foreground);
+                    if (fg != NULL) {
+                        pixman_image_composite32(
+                            PIXMAN_OP_OVER,
+                            fg,
+                            glyph->pix,
+                            renderer->image,
+                            0, 0,
+                            0, 0,
+                            x + glyph->x,
+                            y + renderer->baseline - glyph->y,
+                            glyph->width,
+                            glyph->height);
+                        pixman_image_unref(fg);
+                    }
+                }
+            }
+
+            if ((cell->attrs & TERM_ATTR_UNDERLINE) != 0) {
+                int underline_y = y + renderer->baseline + renderer->font->underline.position;
+                int thickness = renderer->font->underline.thickness > 0 ? renderer->font->underline.thickness : 1;
+                fill_cell(renderer, x, underline_y, cell_pixel_width, thickness, foreground);
+            }
+            if ((cell->attrs & TERM_ATTR_STRIKE) != 0) {
+                int strike_y = y + renderer->baseline + renderer->font->strikeout.position;
+                int thickness = renderer->font->strikeout.thickness > 0 ? renderer->font->strikeout.thickness : 1;
+                fill_cell(renderer, x, strike_y, cell_pixel_width, thickness, foreground);
+            }
+        }
+    }
+
+    TermCellPoint cursor = term_cursor(terminal);
+    int cursor_x = (int)cursor.column * renderer->cell_width;
+    int cursor_y = (int)cursor.row * renderer->cell_height;
+    pixman_color_t cursor_color = rgb_color(0xff, 0xff, 0xff);
+    fill_cell(renderer, cursor_x, cursor_y, renderer->cell_width, 1, cursor_color);
+    fill_cell(renderer, cursor_x, cursor_y + renderer->cell_height - 1, renderer->cell_width, 1, cursor_color);
+    fill_cell(renderer, cursor_x, cursor_y, 1, renderer->cell_height, cursor_color);
+    fill_cell(renderer, cursor_x + renderer->cell_width - 1, cursor_y, 1, renderer->cell_height, cursor_color);
+
+    (void)default_foreground;
+    (void)default_background;
+    return true;
+}
+
+const uint32_t *term_renderer_pixels(const TermRenderer *renderer)
+{
+    return renderer->pixels;
+}
+
+size_t term_renderer_pitch(const TermRenderer *renderer)
+{
+    return (size_t)renderer->width * sizeof(uint32_t);
+}
+
+int term_renderer_pixel_width(const TermRenderer *renderer)
+{
+    return renderer->width;
+}
+
+int term_renderer_pixel_height(const TermRenderer *renderer)
+{
+    return renderer->height;
+}
+
+int term_renderer_cell_width(const TermRenderer *renderer)
+{
+    return renderer->cell_width;
+}
+
+int term_renderer_cell_height(const TermRenderer *renderer)
+{
+    return renderer->cell_height;
+}

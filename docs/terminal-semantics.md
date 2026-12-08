@@ -1,0 +1,57 @@
+# Terminal semantics contract
+
+This document is the authoritative meaning of the terminal core. Tests must assert these observable semantics, not implementation details.
+
+## Coordinate model
+
+- Cell coordinates are zero-based.
+- `row` increases downward; `column` increases rightward.
+- Byte offsets, pixel coordinates, and cell coordinates are distinct types and must never be silently converted.
+- A cursor position is always inside the screen unless the terminal is in wrap-pending state.
+- Wrap-pending means the next printable glyph starts a new line before being written.
+
+## Input model
+
+Input is a byte stream from a PTY. C0 controls may occur between bytes of printable text. Invalid UTF-8 produces U+FFFD. UTF-8 decoding rejects overlong forms, surrogates, and values above U+10FFFF.
+
+Initial implemented controls:
+
+- NUL: ignored
+- BEL: recorded as a bell event
+- BS: move one column left when possible
+- HT: move to next 8-column tab stop
+- CR: column zero
+- LF/VT/FF: line feed
+- ESC: starts escape processing
+
+## Initial CSI subset
+
+- `A/B/C/D`: cursor up/down/right/left
+- `E/F`: next/previous line, column zero
+- `G`: absolute column
+- `H`, `f`: cursor position
+- `J`: erase display modes 0, 1, 2
+- `K`: erase line modes 0, 1, 2
+- `X`: erase characters
+- `@`: insert blank characters
+- `P`: delete characters
+- `L`: insert lines
+- `M`: delete lines
+- `S/T`: scroll up/down
+- `m`: rendition attributes and colors
+- `r`: vertical scroll region
+- `s/u`: save/restore cursor
+
+Unsupported but well-formed sequences must be consumed without corrupting later input. Unsupported sequences are not silently treated as supported operations.
+
+## Grid invariants
+
+- Every cell always has a defined glyph, width, attributes, foreground, and background.
+- The right half of a wide glyph is a continuation cell and cannot independently contain text.
+- Erasing any part of a wide glyph clears both cells.
+- Scrollback is a bounded ring; oldest lines are discarded first.
+- Resize never leaves cursor, scroll region, or continuation cells outside the grid.
+
+## Security exclusions for the first milestone
+
+Clipboard-writing OSC, hyperlinks that launch external programs, image protocols, shell integration execution, and network access are disabled until their trust boundaries are separately specified.

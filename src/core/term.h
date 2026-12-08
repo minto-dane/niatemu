@@ -1,0 +1,99 @@
+#ifndef AEGIS_CORE_TERM_H
+#define AEGIS_CORE_TERM_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef uint32_t TermScalar;
+
+typedef enum TermColorKind {
+    TERM_COLOR_DEFAULT = 0,
+    TERM_COLOR_INDEXED = 1,
+    TERM_COLOR_RGB = 2,
+} TermColorKind;
+
+typedef struct TermColor {
+    uint8_t kind;
+    uint8_t index;
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+} TermColor;
+
+typedef enum TermAttr {
+    TERM_ATTR_NONE = 0,
+    TERM_ATTR_BOLD = 1u << 0,
+    TERM_ATTR_FAINT = 1u << 1,
+    TERM_ATTR_ITALIC = 1u << 2,
+    TERM_ATTR_UNDERLINE = 1u << 3,
+    TERM_ATTR_BLINK = 1u << 4,
+    TERM_ATTR_INVERSE = 1u << 5,
+    TERM_ATTR_CONCEAL = 1u << 6,
+    TERM_ATTR_STRIKE = 1u << 7,
+} TermAttr;
+
+typedef struct TermCell {
+    TermScalar scalar;
+    uint8_t width;
+    bool continuation;
+    uint16_t attrs;
+    TermColor foreground;
+    TermColor background;
+} TermCell;
+
+typedef struct TermCellPoint {
+    uint16_t row;
+    uint16_t column;
+} TermCellPoint;
+
+typedef struct TermConfig {
+    uint16_t columns;
+    uint16_t rows;
+    uint16_t max_columns;
+    uint16_t max_rows;
+    uint16_t scrollback_lines;
+} TermConfig;
+
+typedef enum TermError {
+    TERM_ERROR_NONE = 0,
+    TERM_ERROR_INVALID_CONFIG,
+    TERM_ERROR_ALLOCATION,
+    TERM_ERROR_SIZE,
+} TermError;
+
+typedef enum TermEvent {
+    TERM_EVENT_NONE = 0,
+    TERM_EVENT_BELL = 1u << 0,
+    TERM_EVENT_SCREEN_CHANGED = 1u << 1,
+    TERM_EVENT_CURSOR_CHANGED = 1u << 2,
+    TERM_EVENT_SCROLLBACK_CHANGED = 1u << 3,
+} TermEvent;
+
+typedef struct TermTerminal TermTerminal;
+
+TermTerminal *term_new(const TermConfig *config, TermError *error_out);
+void term_free(TermTerminal *terminal);
+size_t term_write(TermTerminal *terminal, const uint8_t *bytes, size_t length);
+bool term_resize(TermTerminal *terminal, uint16_t columns, uint16_t rows);
+
+uint16_t term_columns(const TermTerminal *terminal);
+uint16_t term_rows(const TermTerminal *terminal);
+TermCellPoint term_cursor(const TermTerminal *terminal);
+bool term_wrap_pending(const TermTerminal *terminal);
+const TermCell *term_cell_at(const TermTerminal *terminal, uint16_t row, uint16_t column);
+uint32_t term_take_events(TermTerminal *terminal);
+size_t term_take_output(TermTerminal *terminal, uint8_t *destination, size_t capacity);
+uint16_t term_scrollback_count(const TermTerminal *terminal);
+const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t line_index, uint16_t column);
+bool term_validate_invariants(const TermTerminal *terminal);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -1,0 +1,517 @@
+#include "core/core_internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static bool valid_config(const TermConfig *config)
+{
+    return config != NULL && config->columns > 0 && config->rows > 0 &&
+           config->max_columns >= config->columns && config->max_rows >= config->rows &&
+           config->max_columns <= 1024 && config->max_rows <= 1024;
+}
+
+static void set_error(TermError *error_out, TermError error)
+{
+    if (error_out != NULL) {
+        *error_out = error;
+    }
+}
+
+TermTerminal *term_new(const TermConfig *config, TermError *error_out)
+{
+    if (!valid_config(config)) {
+        set_error(error_out, TERM_ERROR_INVALID_CONFIG);
+        return NULL;
+    }
+
+    TermTerminal *terminal = calloc(1, sizeof(*terminal));
+    if (terminal == NULL) {
+        set_error(error_out, TERM_ERROR_ALLOCATION);
+        return NULL;
+    }
+
+    terminal->columns = config->columns;
+    terminal->rows = config->rows;
+    terminal->max_columns = config->max_columns;
+    terminal->max_rows = config->max_rows;
+    terminal->scrollback_limit = config->scrollback_lines;
+    terminal->scroll_bottom = (uint16_t)(config->rows - 1);
+
+    size_t screen_count = (size_t)terminal->max_columns * terminal->max_rows;
+    terminal->screen = calloc(screen_count, sizeof(TermCell));
+    terminal->screen_order = calloc(terminal->max_rows, sizeof(uint16_t));
+    terminal->scrollback = calloc((size_t)terminal->scrollback_limit * terminal->max_columns, sizeof(TermCell));
+    terminal->scrollback_length = calloc(terminal->scrollback_limit, sizeof(uint16_t));
+    if (terminal->screen == NULL || terminal->screen_order == NULL ||
+        (terminal->scrollback_limit != 0 && (terminal->scrollback == NULL || terminal->scrollback_length == NULL))) {
+        term_free(terminal);
+        set_error(error_out, TERM_ERROR_ALLOCATION);
+        return NULL;
+    }
+
+    terminal->pen.scalar = ' ';
+    terminal->pen.width = 1;
+    terminal->pen.continuation = false;
+    terminal->pen.attrs = TERM_ATTR_NONE;
+    terminal->pen.foreground = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
+    terminal->pen.background = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
+
+    for (uint16_t row = 0; row < terminal->max_rows; row++) {
+        terminal->screen_order[row] = row;
+    }
+    for (uint16_t row = 0; row < terminal->max_rows; row++) {
+        terminal_clear_row(terminal, row);
+    }
+
+    term_utf8_reset(&terminal->parser.utf8);
+    set_error(error_out, TERM_ERROR_NONE);
+    return terminal;
+}
+
+void term_free(TermTerminal *terminal)
+{
+    if (terminal == NULL) {
+        return;
+    }
+    free(terminal->screen);
+    free(terminal->screen_order);
+    free(terminal->scrollback);
+    free(terminal->scrollback_length);
+    free(terminal);
+}
+
+size_t term_write(TermTerminal *terminal, const uint8_t *bytes, size_t length)
+{
+    if (terminal == NULL || bytes == NULL) {
+        return 0;
+    }
+    for (size_t i = 0; i < length; i++) {
+        terminal_parser_byte(terminal, bytes[i]);
+    }
+    return length;
+}
+
+bool term_resize(TermTerminal *terminal, uint16_t columns, uint16_t rows)
+{
+    if (terminal == NULL || columns == 0 || rows == 0 || columns > terminal->max_columns || rows > terminal->max_rows) {
+        return false;
+    }
+
+    size_t capacity = (size_t)terminal->max_columns * terminal->max_rows;
+    TermCell *copy = calloc(capacity, sizeof(TermCell));
+    if (copy == NULL) {
+        return false;
+    }
+
+    TermCell blank = terminal_blank_like(terminal);
+    for (size_t i = 0; i < capacity; i++) {
+        copy[i] = blank;
+    }
+
+    uint16_t common_rows = rows < terminal->rows ? rows : terminal->rows;
+    uint16_t common_columns = columns < terminal->columns ? columns : terminal->columns;
+    for (uint16_t row = 0; row < common_rows; row++) {
+        for (uint16_t column = 0; column < common_columns; column++) {
+            copy[(size_t)row * terminal->max_columns + column] =
+                terminal->screen[terminal_index(terminal, row, column)];
+        }
+    }
+
+    memcpy(terminal->screen, copy, capacity * sizeof(TermCell));
+    free(copy);
+    for (uint16_t row = 0; row < terminal->max_rows; row++) {
+        terminal->screen_order[row] = row;
+    }
+
+    terminal->columns = columns;
+    terminal->rows = rows;
+    for (uint16_t row = 0; row < terminal->rows; row++) {
+        grid_normalize_wide_row(terminal, row);
+    }
+    if (terminal->cursor.column >= columns) {
+        terminal->cursor.column = (uint16_t)(columns - 1);
+    }
+    if (terminal->cursor.row >= rows) {
+        terminal->cursor.row = (uint16_t)(rows - 1);
+    }
+    terminal->scroll_top = 0;
+    terminal->scroll_bottom = (uint16_t)(rows - 1);
+    terminal->wrap_pending = false;
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED;
+    return true;
+}
+
+uint16_t term_columns(const TermTerminal *terminal)
+{
+    return terminal->columns;
+}
+
+uint16_t term_rows(const TermTerminal *terminal)
+{
+    return terminal->rows;
+}
+
+TermCellPoint term_cursor(const TermTerminal *terminal)
+{
+    return terminal->cursor;
+}
+
+bool term_wrap_pending(const TermTerminal *terminal)
+{
+    return terminal->wrap_pending;
+}
+
+const TermCell *term_cell_at(const TermTerminal *terminal, uint16_t row, uint16_t column)
+{
+    if (terminal == NULL || row >= terminal->rows || column >= terminal->columns) {
+        return NULL;
+    }
+    return &terminal->screen[terminal_index(terminal, row, column)];
+}
+
+uint32_t term_take_events(TermTerminal *terminal)
+{
+    uint32_t events = terminal->events;
+    terminal->events = TERM_EVENT_NONE;
+    return events;
+}
+
+size_t term_take_output(TermTerminal *terminal, uint8_t *destination, size_t capacity)
+{
+    if (terminal == NULL || destination == NULL) {
+        return 0;
+    }
+    size_t amount = terminal->output_length < capacity ? terminal->output_length : capacity;
+    memcpy(destination, terminal->output, amount);
+    memmove(terminal->output, terminal->output + amount, terminal->output_length - amount);
+    terminal->output_length -= amount;
+    return amount;
+}
+
+uint16_t term_scrollback_count(const TermTerminal *terminal)
+{
+    return terminal->scrollback_count;
+}
+
+const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t line_index, uint16_t column)
+{
+    if (terminal == NULL || line_index >= terminal->scrollback_count || column >= terminal->max_columns) {
+        return NULL;
+    }
+    uint16_t slot = (uint16_t)((terminal->scrollback_start + line_index) % terminal->scrollback_limit);
+    return &terminal->scrollback[(size_t)slot * terminal->max_columns + column];
+}
+
+bool term_validate_invariants(const TermTerminal *terminal)
+{
+    if (terminal == NULL || terminal->columns == 0 || terminal->rows == 0 ||
+        terminal->columns > terminal->max_columns || terminal->rows > terminal->max_rows ||
+        terminal->cursor.column >= terminal->columns || terminal->cursor.row >= terminal->rows ||
+        terminal->scroll_top > terminal->scroll_bottom || terminal->scroll_bottom >= terminal->rows ||
+        terminal->output_length > TERM_OUTPUT_CAPACITY) {
+        return false;
+    }
+
+    for (uint16_t row = 0; row < terminal->rows; row++) {
+        for (uint16_t column = 0; column < terminal->columns; column++) {
+            const TermCell *cell = &terminal->screen[terminal_index(terminal, row, column)];
+            if (cell->width > 2 || (cell->continuation && cell->width != 0)) {
+                return false;
+            }
+            if (cell->continuation) {
+                if (column == 0) {
+                    return false;
+                }
+                const TermCell *left = &terminal->screen[terminal_index(terminal, row, (uint16_t)(column - 1))];
+                if (left->width != 2 || left->continuation) {
+                    return false;
+                }
+            }
+            if (cell->width == 2) {
+                if (column + 1 >= terminal->columns) {
+                    return false;
+                }
+                const TermCell *right = &terminal->screen[terminal_index(terminal, row, (uint16_t)(column + 1))];
+                if (!right->continuation) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+void terminal_queue_output(TermTerminal *terminal, const char *bytes)
+{
+    size_t length = strlen(bytes);
+    if (length > TERM_OUTPUT_CAPACITY - terminal->output_length) {
+        length = TERM_OUTPUT_CAPACITY - terminal->output_length;
+    }
+    memcpy(terminal->output + terminal->output_length, bytes, length);
+    terminal->output_length += length;
+}
+
+void terminal_save_cursor(TermTerminal *terminal)
+{
+    terminal->saved_cursor = terminal->cursor;
+    terminal->saved_wrap_pending = terminal->wrap_pending;
+}
+
+void terminal_restore_cursor(TermTerminal *terminal)
+{
+    terminal->cursor = terminal->saved_cursor;
+    terminal->wrap_pending = terminal->saved_wrap_pending;
+    terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+}
+
+void terminal_soft_reset(TermTerminal *terminal)
+{
+    terminal->cursor = (TermCellPoint){0, 0};
+    terminal->saved_cursor = terminal->cursor;
+    terminal->wrap_pending = false;
+    terminal->saved_wrap_pending = false;
+    terminal->scroll_top = 0;
+    terminal->scroll_bottom = (uint16_t)(terminal->rows - 1);
+    terminal->pen.attrs = TERM_ATTR_NONE;
+    terminal->pen.foreground = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
+    terminal->pen.background = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
+    terminal->events |= TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCREEN_CHANGED;
+}
+
+static uint16_t param_or(const TermTerminal *terminal, unsigned index, uint16_t fallback)
+{
+    if (index >= terminal->parser.param_count) {
+        return fallback;
+    }
+    uint16_t value = terminal->parser.params[index];
+    return value == 0 ? fallback : value;
+}
+
+static void cursor_up(TermTerminal *terminal, uint16_t amount)
+{
+    amount = amount == 0 ? 1 : amount;
+    terminal->cursor.row = amount > terminal->cursor.row - terminal->scroll_top
+        ? terminal->scroll_top
+        : (uint16_t)(terminal->cursor.row - amount);
+    terminal->wrap_pending = false;
+    terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+}
+
+static void cursor_down(TermTerminal *terminal, uint16_t amount)
+{
+    amount = amount == 0 ? 1 : amount;
+    uint16_t available = (uint16_t)(terminal->scroll_bottom - terminal->cursor.row);
+    terminal->cursor.row = (uint16_t)(terminal->cursor.row + (amount > available ? available : amount));
+    terminal->wrap_pending = false;
+    terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+}
+
+static void cursor_forward(TermTerminal *terminal, uint16_t amount)
+{
+    amount = amount == 0 ? 1 : amount;
+    uint16_t available = (uint16_t)(terminal->columns - 1 - terminal->cursor.column);
+    terminal->cursor.column = (uint16_t)(terminal->cursor.column + (amount > available ? available : amount));
+    terminal->wrap_pending = false;
+    terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+}
+
+static void cursor_back(TermTerminal *terminal, uint16_t amount)
+{
+    amount = amount == 0 ? 1 : amount;
+    terminal->cursor.column = amount > terminal->cursor.column ? 0 : (uint16_t)(terminal->cursor.column - amount);
+    terminal->wrap_pending = false;
+    terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+}
+
+static void erase_display(TermTerminal *terminal, uint16_t mode)
+{
+    if (mode == 0) {
+        terminal_clear_range(terminal, terminal->cursor.row, terminal->cursor.column, (uint16_t)(terminal->columns - 1));
+        for (uint16_t row = (uint16_t)(terminal->cursor.row + 1); row < terminal->rows; row++) {
+            terminal_clear_range(terminal, row, 0, (uint16_t)(terminal->columns - 1));
+        }
+    } else if (mode == 1) {
+        for (uint16_t row = 0; row < terminal->cursor.row; row++) {
+            terminal_clear_range(terminal, row, 0, (uint16_t)(terminal->columns - 1));
+        }
+        terminal_clear_range(terminal, terminal->cursor.row, 0, terminal->cursor.column);
+    } else if (mode == 2) {
+        for (uint16_t row = 0; row < terminal->rows; row++) {
+            terminal_clear_range(terminal, row, 0, (uint16_t)(terminal->columns - 1));
+        }
+    }
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+}
+
+static void erase_line(TermTerminal *terminal, uint16_t mode)
+{
+    if (mode == 0) {
+        terminal_clear_range(terminal, terminal->cursor.row, terminal->cursor.column, (uint16_t)(terminal->columns - 1));
+    } else if (mode == 1) {
+        terminal_clear_range(terminal, terminal->cursor.row, 0, terminal->cursor.column);
+    } else if (mode == 2) {
+        terminal_clear_range(terminal, terminal->cursor.row, 0, (uint16_t)(terminal->columns - 1));
+    }
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+}
+
+static void sgr_rgb_or_indexed(TermTerminal *terminal, bool foreground, unsigned *index)
+{
+    unsigned base = *index;
+    if (base + 1 >= terminal->parser.param_count) {
+        return;
+    }
+    uint16_t mode = terminal->parser.params[base + 1];
+    TermColor color = foreground ? terminal->pen.foreground : terminal->pen.background;
+
+    if (mode == 5 && base + 2 < terminal->parser.param_count) {
+        color.kind = TERM_COLOR_INDEXED;
+        color.index = (uint8_t)terminal->parser.params[base + 2];
+        *index = base + 2;
+    } else if (mode == 2 && base + 4 < terminal->parser.param_count) {
+        color.kind = TERM_COLOR_RGB;
+        color.r = (uint8_t)terminal->parser.params[base + 2];
+        color.g = (uint8_t)terminal->parser.params[base + 3];
+        color.b = (uint8_t)terminal->parser.params[base + 4];
+        *index = base + 4;
+    }
+
+    if (foreground) {
+        terminal->pen.foreground = color;
+    } else {
+        terminal->pen.background = color;
+    }
+}
+
+static void apply_sgr(TermTerminal *terminal)
+{
+    if (terminal->parser.param_count == 0) {
+        terminal->pen.attrs = TERM_ATTR_NONE;
+        terminal->pen.foreground.kind = TERM_COLOR_DEFAULT;
+        terminal->pen.background.kind = TERM_COLOR_DEFAULT;
+        terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+        return;
+    }
+
+    for (unsigned i = 0; i < terminal->parser.param_count; i++) {
+        uint16_t value = terminal->parser.params[i];
+        if (value == 0) {
+            terminal->pen.attrs = TERM_ATTR_NONE;
+            terminal->pen.foreground.kind = TERM_COLOR_DEFAULT;
+            terminal->pen.background.kind = TERM_COLOR_DEFAULT;
+        } else if (value == 1) terminal->pen.attrs |= TERM_ATTR_BOLD;
+        else if (value == 2) terminal->pen.attrs |= TERM_ATTR_FAINT;
+        else if (value == 3) terminal->pen.attrs |= TERM_ATTR_ITALIC;
+        else if (value == 4) terminal->pen.attrs |= TERM_ATTR_UNDERLINE;
+        else if (value == 5) terminal->pen.attrs |= TERM_ATTR_BLINK;
+        else if (value == 7) terminal->pen.attrs |= TERM_ATTR_INVERSE;
+        else if (value == 8) terminal->pen.attrs |= TERM_ATTR_CONCEAL;
+        else if (value == 9) terminal->pen.attrs |= TERM_ATTR_STRIKE;
+        else if (value == 22) terminal->pen.attrs &= (uint16_t)~(TERM_ATTR_BOLD | TERM_ATTR_FAINT);
+        else if (value == 23) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_ITALIC;
+        else if (value == 24) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_UNDERLINE;
+        else if (value == 25) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_BLINK;
+        else if (value == 27) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_INVERSE;
+        else if (value == 28) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_CONCEAL;
+        else if (value == 29) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_STRIKE;
+        else if (value >= 30 && value <= 37) {
+            terminal->pen.foreground = (TermColor){TERM_COLOR_INDEXED, (uint8_t)(value - 30), 0, 0, 0};
+        } else if (value == 39) {
+            terminal->pen.foreground.kind = TERM_COLOR_DEFAULT;
+        } else if (value >= 40 && value <= 47) {
+            terminal->pen.background = (TermColor){TERM_COLOR_INDEXED, (uint8_t)(value - 40), 0, 0, 0};
+        } else if (value == 49) {
+            terminal->pen.background.kind = TERM_COLOR_DEFAULT;
+        } else if (value >= 90 && value <= 97) {
+            terminal->pen.foreground = (TermColor){TERM_COLOR_INDEXED, (uint8_t)(value - 90 + 8), 0, 0, 0};
+        } else if (value >= 100 && value <= 107) {
+            terminal->pen.background = (TermColor){TERM_COLOR_INDEXED, (uint8_t)(value - 100 + 8), 0, 0, 0};
+        } else if (value == 38) {
+            sgr_rgb_or_indexed(terminal, true, &i);
+        } else if (value == 48) {
+            sgr_rgb_or_indexed(terminal, false, &i);
+        }
+    }
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+}
+
+void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
+{
+    uint16_t first = param_or(terminal, 0, 1);
+    switch (final) {
+    case 'A': cursor_up(terminal, first); break;
+    case 'B': cursor_down(terminal, first); break;
+    case 'C': cursor_forward(terminal, first); break;
+    case 'D': cursor_back(terminal, first); break;
+    case 'E':
+        cursor_down(terminal, first);
+        terminal_carriage_return(terminal);
+        break;
+    case 'F':
+        cursor_up(terminal, first);
+        terminal_carriage_return(terminal);
+        break;
+    case 'G':
+        terminal->cursor.column = first == 0 ? 0 : (uint16_t)(first - 1);
+        if (terminal->cursor.column >= terminal->columns) terminal->cursor.column = (uint16_t)(terminal->columns - 1);
+        terminal->wrap_pending = false;
+        terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+        break;
+    case 'H':
+    case 'f': {
+        uint16_t row = param_or(terminal, 0, 1);
+        uint16_t column = param_or(terminal, 1, 1);
+        terminal->cursor.row = row == 0 ? 0 : (uint16_t)(row - 1);
+        terminal->cursor.column = column == 0 ? 0 : (uint16_t)(column - 1);
+        if (terminal->cursor.row >= terminal->rows) terminal->cursor.row = (uint16_t)(terminal->rows - 1);
+        if (terminal->cursor.column >= terminal->columns) terminal->cursor.column = (uint16_t)(terminal->columns - 1);
+        terminal->wrap_pending = false;
+        terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+        break;
+    }
+    case 'J': erase_display(terminal, param_or(terminal, 0, 0)); break;
+    case 'K': erase_line(terminal, param_or(terminal, 0, 0)); break;
+    case 'L': grid_insert_lines(terminal, first); break;
+    case 'M': grid_delete_lines(terminal, first); break;
+    case 'P': grid_delete_cells(terminal, first); break;
+    case 'S': grid_scroll_up(terminal, first); break;
+    case 'T': grid_scroll_down(terminal, first); break;
+    case 'X': grid_erase_cells(terminal, first); break;
+    case '@': grid_insert_cells(terminal, first); break;
+    case 'm': apply_sgr(terminal); break;
+    case 'r': {
+        uint16_t top = param_or(terminal, 0, 1);
+        uint16_t bottom = param_or(terminal, 1, terminal->rows);
+        if (top < bottom && bottom <= terminal->rows) {
+            terminal->scroll_top = (uint16_t)(top - 1);
+            terminal->scroll_bottom = (uint16_t)(bottom - 1);
+            terminal->cursor = (TermCellPoint){0, 0};
+            terminal->wrap_pending = false;
+        }
+        break;
+    }
+    case 's': terminal_save_cursor(terminal); break;
+    case 'u': terminal_restore_cursor(terminal); break;
+    case 'c':
+        if (param_or(terminal, 0, 0) == 0) {
+            terminal_queue_output(terminal, "\x1b[?1;2c");
+        }
+        break;
+    case 'n':
+        if (param_or(terminal, 0, 0) == 5) {
+            terminal_queue_output(terminal, "\x1b[0n");
+        } else if (param_or(terminal, 0, 0) == 6) {
+            char response[32];
+            int length = snprintf(response, sizeof(response), "\x1b[%u;%uR",
+                                  (unsigned)terminal->cursor.row + 1u,
+                                  (unsigned)terminal->cursor.column + 1u);
+            if (length > 0 && (size_t)length < sizeof(response)) {
+                terminal_queue_output(terminal, response);
+            }
+        }
+        break;
+    default:
+        break;
+    }
+}

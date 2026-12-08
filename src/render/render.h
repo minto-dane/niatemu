@@ -1,0 +1,24 @@
+#ifndef AEGIS_RENDER_H
+#define AEGIS_RENDER_H
+
+#include "core/term.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct TermRenderer TermRenderer;
+
+TermRenderer *term_renderer_new(uint16_t columns, uint16_t rows);
+void term_renderer_free(TermRenderer *renderer);
+bool term_renderer_resize(TermRenderer *renderer, uint16_t columns, uint16_t rows);
+bool term_renderer_draw(TermRenderer *renderer, const TermTerminal *terminal);
+
+const uint32_t *term_renderer_pixels(const TermRenderer *renderer);
+size_t term_renderer_pitch(const TermRenderer *renderer);
+int term_renderer_pixel_width(const TermRenderer *renderer);
+int term_renderer_pixel_height(const TermRenderer *renderer);
+int term_renderer_cell_width(const TermRenderer *renderer);
+int term_renderer_cell_height(const TermRenderer *renderer);
+
+#endif

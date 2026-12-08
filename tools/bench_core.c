@@ -1,0 +1,67 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "core/term.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <time.h>
+
+static double monotonic_seconds(void)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+        return 0.0;
+    }
+    return (double)now.tv_sec + (double)now.tv_nsec / 1000000000.0;
+}
+
+int main(int argc, char **argv)
+{
+    unsigned iterations = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 10) : 20000;
+    if (iterations == 0) {
+        return 2;
+    }
+
+    TermConfig config = {
+        .columns = 80,
+        .rows = 24,
+        .max_columns = 160,
+        .max_rows = 80,
+        .scrollback_lines = 1000,
+    };
+    TermError error = TERM_ERROR_NONE;
+    TermTerminal *terminal = term_new(&config, &error);
+    if (terminal == NULL) {
+        return 2;
+    }
+
+    const char chunk[] = "abcdefghij klmnop qrstuv wxyz 0123456789 terminal output benchmark line\r\n";
+    size_t chunk_length = strlen(chunk);
+    double start = monotonic_seconds();
+    size_t bytes = 0;
+    for (unsigned i = 0; i < iterations; i++) {
+        bytes += term_write(terminal, (const uint8_t *)chunk, chunk_length);
+    }
+    double elapsed = monotonic_seconds() - start;
+    if (!term_validate_invariants(terminal)) {
+        fprintf(stderr, "invariant failure\n");
+        term_free(terminal);
+        return 1;
+    }
+
+    struct rusage usage;
+    long max_rss_kib = 0;
+    if (getrusage(RUSAGE_SELF, &usage) == 0) {
+        max_rss_kib = usage.ru_maxrss;
+    }
+
+    printf("bytes=%zu elapsed=%.6f throughput=%.1fMiB/s maxrss=%ldKiB\n",
+           bytes,
+           elapsed,
+           elapsed > 0.0 ? (double)bytes / elapsed / (1024.0 * 1024.0) : 0.0,
+           max_rss_kib);
+    term_free(terminal);
+    return 0;
+}

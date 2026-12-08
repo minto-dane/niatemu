@@ -1,0 +1,87 @@
+project('aegis-term', 'c',
+  version: '0.1.0',
+  default_options: [
+    'c_std=c17',
+    'warning_level=3',
+    'werror=true',
+    'optimization=2',
+    'b_ndebug=if-release',
+  ],
+)
+
+cc = meson.get_compiler('c')
+
+warning_flags = cc.get_supported_arguments([
+  '-Wconversion',
+  '-Wsign-conversion',
+  '-Wshadow',
+  '-Wstrict-prototypes',
+  '-Wmissing-prototypes',
+  '-Wwrite-strings',
+  '-Wundef',
+  '-Wdouble-promotion',
+  '-Wformat=2',
+  '-Wnull-dereference',
+  '-Wcast-qual',
+  '-Wextra-semi',
+])
+
+add_project_arguments(warning_flags, language: 'c')
+
+core_inc = include_directories('src')
+
+termcore = static_library('termcore',
+  [
+    'src/core/grid.c',
+    'src/core/parser.c',
+    'src/core/terminal.c',
+    'src/core/unicode.c',
+  ],
+  include_directories: core_inc,
+  install: false,
+)
+
+termcore_dep = declare_dependency(
+  link_with: termcore,
+  include_directories: core_inc,
+)
+
+test_exe = executable('termcore-test',
+  'tests/termcore_test.c',
+  dependencies: termcore_dep,
+)
+
+test('termcore behavior', test_exe)
+
+transcript_exe = executable('term-transcript',
+  'tools/transcript.c',
+  dependencies: termcore_dep,
+)
+
+fuzz_core_exe = executable('fuzz-core',
+  'tools/fuzz_core.c',
+  dependencies: termcore_dep,
+)
+
+bench_core_exe = executable('bench-core',
+  'tools/bench_core.c',
+  dependencies: termcore_dep,
+)
+
+sdl3 = dependency('sdl3', required: false)
+fcft = dependency('fcft', required: false)
+pixman = dependency('pixman-1', required: false)
+
+if sdl3.found() and fcft.found() and pixman.found()
+  util_lib = cc.find_library('util', required: false)
+  executable('aegis-term',
+    'src/platform/main.c',
+    'src/platform/sdl_platform.c',
+    'src/platform/pty_posix.c',
+    'src/render/pixman_render.c',
+    dependencies: [termcore_dep, sdl3, fcft, pixman, util_lib],
+    install: true,
+  )
+else
+  message('GUI executable disabled: requires sdl3, fcft, and pixman-1')
+endif
