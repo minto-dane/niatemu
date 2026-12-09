@@ -201,3 +201,5 @@ DECRQDE reports the single-page displayed extent as rows, columns, and zero orig
 DECTABSR presentation-state reporting is implemented for DECRQPSR parameter 2. The response is `DCS 2 $ u` followed by one-based tab-stop positions separated by `/` and terminated by ST, covering the active terminal width.
 
 DECRQCRA checksum reporting implements xterm's rectangular checksum algorithm for the single terminal page, including VT100 rendition weights, trailing-blank trimming, negated 16-bit results, and XTCHECKSUM option bits 1-4. Unicode behavior is exact for direct single-cell scalar values; composed grapheme clusters are outside the currently verified checksum semantics.
+
+DECSCPP (`CSI Ps $ |`) selects 80 or 132 columns independently of the DECCOLM permission mode, with omitted/zero selecting 80. If the cursor is beyond the new width it is clamped before resizing, and the column-mode state reflects the selected width.

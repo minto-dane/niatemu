@@ -273,6 +273,23 @@ static void test_overline_sgr_attribute(void)
     term_free(terminal);
 }
 
+static void test_decscpp_column_selection(void)
+{
+    TermTerminal *terminal = make_terminal(80, 3);
+    write_text(terminal, "\x1b[132$|");
+    CHECK(term_columns(terminal) == 132);
+    CHECK((term_modes(terminal) & TERM_MODE_132_COLUMNS) != 0);
+    write_text(terminal, "\x1b[1;90H");
+    CHECK(term_cursor(terminal).column == 89);
+    write_text(terminal, "\x1b[80$|");
+    CHECK(term_columns(terminal) == 80);
+    CHECK((term_modes(terminal) & TERM_MODE_132_COLUMNS) == 0);
+    CHECK(term_cursor(terminal).column == 79);
+    write_text(terminal, "\x1b[0$|");
+    CHECK(term_columns(terminal) == 80);
+    term_free(terminal);
+}
+
 static void test_rectangle_checksum_report(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -1781,6 +1798,7 @@ int main(void)
     test_device_attributes_response();
     test_sgr21_double_underline();
     test_overline_sgr_attribute();
+    test_decscpp_column_selection();
     test_rectangle_checksum_report();
     test_tab_stop_report();
     test_displayed_extent_and_terminal_parameter_reports();

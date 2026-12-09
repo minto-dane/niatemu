@@ -2696,6 +2696,20 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             if (parse_rectangle(terminal, 0, &rect)) rectangle_fill(terminal, &rect, ' ', false);
         }
         break;
+    case '|':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {
+            uint16_t requested = param_or(terminal, 0, 0);
+            if (requested == 0 || requested == 80 || requested == 132) {
+                uint16_t target = requested == 132 ? 132u : 80u;
+                if (target > terminal->max_columns) target = terminal->max_columns;
+                if (terminal->cursor.column >= target) terminal->cursor.column = (uint16_t)(target - 1u);
+                if (target != terminal->columns && term_resize(terminal, target, terminal->rows)) {
+                    terminal->events |= TERM_EVENT_SIZE_CHANGED;
+                }
+                change_mode(terminal, TERM_MODE_132_COLUMNS, target == 132u);
+            }
+        }
+        break;
     case 'y':
         if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '#') {
             terminal->checksum_mode = (uint8_t)(param_or(terminal, 0, 0) & 0x1fu);
