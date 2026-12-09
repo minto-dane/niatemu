@@ -81,6 +81,21 @@ int main(void)
     (void)term_take_events(terminal);
     CHECK(term_image_placement_count(terminal) == 0);
 
+    /* deletion commands remove placements */
+    feed(terminal, "\x1b_Ga=T,t=d,q=2,i=7;AAAA\x1b\\");
+    (void)term_take_events(terminal);
+    CHECK(term_image_placement_count(terminal) == 1);
+    feed(terminal, "\x1b_Ga=d,d=i,i=7;\x1b\\");
+    (void)term_take_events(terminal);
+    CHECK(term_image_placement_count(terminal) == 0);
+    feed(terminal, "\x1b_Ga=T,t=d,q=2,i=8;AAAA\x1b\\");
+    feed(terminal, "\x1b_Ga=T,t=d,q=2,i=9;AAAA\x1b\\");
+    (void)term_take_events(terminal);
+    CHECK(term_image_placement_count(terminal) == 2);
+    feed(terminal, "\x1b_Ga=d,d=a;\x1b\\");
+    (void)term_take_events(terminal);
+    CHECK(term_image_placement_count(terminal) == 0);
+
     /* malformed and unsupported commands are ignored */
     feed(terminal, "\x1b_Ga=X,t=d;AAAA\x1b\\");
     feed(terminal, "\x1b_Xnotimage\x1b\\");

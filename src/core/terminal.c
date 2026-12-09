@@ -3727,6 +3727,7 @@ void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t l
     unsigned columns_span = 0;
     unsigned rows_span = 0;
     unsigned more_chunks = 0;
+    char delete_target = 0;
     bool quiet = false;
     if (separator > 1) {
         size_t key_start = 1;
@@ -3749,6 +3750,7 @@ void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t l
                 case 'c': if (numeric_valid && numeric <= 512u) columns_span = numeric; break;
                 case 'r': if (numeric_valid && numeric <= 512u) rows_span = numeric; break;
                 case 'm': if (numeric_valid) more_chunks = numeric; break;
+                case 'd': if (value_length == 1) delete_target = (char)value[0]; break;
                 case 'q': quiet = numeric_valid && numeric != 0; break;
                 default: break;
                 }
@@ -3757,6 +3759,26 @@ void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t l
         }
     }
     (void)quiet;
+    if (action == 'd') {
+        if (delete_target == 'a') {
+            for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
+                memset(&terminal->image_placements[index], 0, sizeof(terminal->image_placements[index]));
+            }
+            terminal->events |= TERM_EVENT_IMAGE;
+            return;
+        }
+        if (delete_target == 'i' && image_id != 0) {
+            for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
+                if (terminal->image_placements[index].used &&
+                    terminal->image_placements[index].image_id == image_id) {
+                    memset(&terminal->image_placements[index], 0, sizeof(terminal->image_placements[index]));
+                }
+            }
+            terminal->events |= TERM_EVENT_IMAGE;
+            return;
+        }
+        return;
+    }
 
     size_t chunk_offset = have_separator ? separator + 1u : separator;
     if (chunk_offset > length) chunk_offset = length;
