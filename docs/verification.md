@@ -68,4 +68,11 @@ Workspace autosave handles shell-initiated shutdown before tab teardown and does
 
 ## IME verification status (honest boundary)
 
-The IME pipeline (SDL text editing/candidate events, preedit rendering, commit delivery to the PTY) is implemented, but end-to-end daemon verification is currently environment-blocked rather than verified. Root-cause analysis performed: ibus+anthy were installed and a session bus with the ibus service owned was confirmed reachable; SDL connects to the session bus successfully before sandbox entry, yet no input context is ever created (zero ibus traffic on the bus while typing). The failure is therefore in the SDL↔ibus handshake inside this headless X test environment (possibly the custom minimal SDL build or portal negotiation), not observed to be in application code. This is explicitly NOT claimed as verified functionality. Real desktop sessions with a running ibus/fcitx daemon exercise a different path than this headless harness; verification on a real desktop session or with an SDL-internals fix remains open work.
+The IME pipeline (SDL text editing/candidate events, preedit rendering, commit delivery to the PTY) is implemented, but end-to-end daemon verification is currently harness-blocked rather than verified. Root-cause analysis performed, in order:
+
+1. ibus+anthy installed, daemon running with anthy engine, address file present.
+2. SDL connects to dbus successfully before sandbox entry; seccomp allows sendmsg/recvmsg.
+3. SDL3 source inspection: on X11, SDL does not use ibus-over-dbus at all (that path is Wayland-only); X11 input methods go through XIM. ibus was correctly restarted with its XIM server (`--xim`).
+4. Differential control experiment: xterm — the reference XIM client — given the same daemon and the same xdotool-generated keystrokes also produces raw unconverted ASCII, with no preedit.
+
+Since xterm fails identically, the blocker is in the test harness, not in aegis-term or SDL: input methods do not process synthetic XTEST key events the way xdotool generates them, so no end-to-end IME verification is possible with synthetic input in this environment. This is explicitly NOT claimed as verified functionality. Manual verification on a real desktop session with a physical keyboard remains open work; the preedit/commit rendering paths are implemented and exercised only through synthetic SDL event injection, not through a live input method daemon.
