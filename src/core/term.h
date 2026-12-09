@@ -40,6 +40,7 @@ typedef enum TermAttr {
     TERM_ATTR_UNDERLINE_DOTTED = 1u << 10,
     TERM_ATTR_UNDERLINE_DASHED = 1u << 11,
     TERM_ATTR_PROTECTED = 1u << 12,
+    TERM_ATTR_OVERLINE = 1u << 13,
 } TermAttr;
 
 typedef struct TermCell {

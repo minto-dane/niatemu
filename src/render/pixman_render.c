@@ -609,6 +609,9 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
                 int thickness = renderer->font->strikeout.thickness > 0 ? renderer->font->strikeout.thickness : 1;
                 fill_cell(renderer, x, strike_y, cell_pixel_width, thickness, foreground);
             }
+            if ((cell->attrs & TERM_ATTR_OVERLINE) != 0) {
+                fill_cell(renderer, x, y, cell_pixel_width, 1, foreground);
+            }
         }
         cache_row(renderer, terminal, row, scroll_offset, cursor_state);
     }

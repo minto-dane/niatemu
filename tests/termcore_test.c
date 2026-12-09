@@ -250,6 +250,18 @@ static void collect_visible_terminal_text(TermTerminal *terminal, char *destinat
     destination[used] = '\0';
 }
 
+static void test_overline_sgr_attribute(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\x1b[53mO");
+    const TermCell *cell = term_cell_at(terminal, 0, 0);
+    CHECK(cell != NULL && (cell->attrs & TERM_ATTR_OVERLINE) != 0);
+    write_text(terminal, "\x1b[55mX");
+    cell = term_cell_at(terminal, 1, 0);
+    CHECK(cell != NULL && (cell->attrs & TERM_ATTR_OVERLINE) == 0);
+    term_free(terminal);
+}
+
 static void test_synchronized_output_mode_state_and_completion_event(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -1509,6 +1521,7 @@ int main(void)
     test_repeat_preceding_graphic();
     test_repeat_preceding_grapheme_cluster();
     test_device_attributes_response();
+    test_overline_sgr_attribute();
     test_synchronized_output_mode_state_and_completion_event();
     test_repeated_horizontal_reflow_preserves_text_order();
     test_deccolm_requires_permission_and_reports_size_change();

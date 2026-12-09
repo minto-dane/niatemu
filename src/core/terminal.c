@@ -1643,6 +1643,8 @@ static void apply_sgr(TermTerminal *terminal)
         else if (value == 27) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_INVERSE;
         else if (value == 28) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_CONCEAL;
         else if (value == 29) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_STRIKE;
+        else if (value == 53) terminal->pen.attrs |= TERM_ATTR_OVERLINE;
+        else if (value == 55) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_OVERLINE;
         else if (value >= 30 && value <= 37) {
             terminal->pen.foreground = (TermColor){TERM_COLOR_INDEXED, (uint8_t)(value - 30), 0, 0, 0};
         } else if (value == 39) {
