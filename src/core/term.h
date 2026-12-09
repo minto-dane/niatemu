@@ -196,6 +196,7 @@ const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t l
 const TermCell *term_view_cell_at(const TermTerminal *terminal, uint16_t row, uint16_t column, uint16_t scroll_offset);
 size_t term_line_copy_text(const TermTerminal *terminal, uint32_t line_index,
                             uint8_t *destination, size_t capacity);
+bool term_logical_row_wrapped(const TermTerminal *terminal, uint32_t row);
 size_t term_logical_copy_text(const TermTerminal *terminal,
                                uint32_t start_row, uint16_t start_column,
                                uint32_t end_row, uint16_t end_column,

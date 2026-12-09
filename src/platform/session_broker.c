@@ -1,0 +1,200 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "platform/session_broker.h"
+
+#include <errno.h>
+#include <signal.h>
+#include <stddef.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define SESSION_BROKER_MAGIC 0x41475342u
+#define SESSION_BROKER_RESPONSE_MAGIC 0x41475352u
+
+typedef struct SessionBrokerRequest {
+    uint32_t magic;
+    uint16_t columns;
+    uint16_t rows;
+} SessionBrokerRequest;
+
+typedef struct SessionBrokerResponse {
+    uint32_t magic;
+    int32_t status;
+    int32_t child;
+} SessionBrokerResponse;
+
+static bool write_all(int fd, const void *bytes, size_t length)
+{
+    const uint8_t *position = bytes;
+    while (length != 0) {
+        ssize_t written = write(fd, position, length);
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        position += (size_t)written;
+        length -= (size_t)written;
+    }
+    return true;
+}
+
+static bool read_all(int fd, void *bytes, size_t length)
+{
+    uint8_t *position = bytes;
+    while (length != 0) {
+        ssize_t count = read(fd, position, length);
+        if (count < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (count == 0) return false;
+        position += (size_t)count;
+        length -= (size_t)count;
+    }
+    return true;
+}
+
+static bool send_fd(int socket, int fd, void *bytes, size_t length)
+{
+    char control[CMSG_SPACE(sizeof(int))];
+    struct iovec iov = {.iov_base = bytes, .iov_len = length};
+    struct msghdr message;
+    memset(&message, 0, sizeof(message));
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(header), &fd, sizeof(fd));
+    ssize_t sent;
+    do {
+        sent = sendmsg(socket, &message, 0);
+    } while (sent < 0 && errno == EINTR);
+    return sent == (ssize_t)length;
+}
+
+static bool receive_fd(int socket, int *fd, void *bytes, size_t length)
+{
+    char control[CMSG_SPACE(sizeof(int))];
+    struct iovec iov = {.iov_base = bytes, .iov_len = length};
+    struct msghdr message;
+    memset(&message, 0, sizeof(message));
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    ssize_t received;
+    do {
+        received = recvmsg(socket, &message, 0);
+    } while (received < 0 && errno == EINTR);
+    if (received != (ssize_t)length) return false;
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    if (header == NULL || header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS ||
+        header->cmsg_len < CMSG_LEN(sizeof(int))) {
+        return false;
+    }
+    memcpy(fd, CMSG_DATA(header), sizeof(int));
+    return *fd >= 0;
+}
+
+static void broker_loop(int socket, const char *shell)
+{
+    for (;;) {
+        SessionBrokerRequest request;
+        if (!read_all(socket, &request, sizeof(request))) break;
+        if (request.magic != SESSION_BROKER_MAGIC || request.columns == 0 || request.rows == 0) continue;
+
+        PosixPty pty = {.master = -1, .child = -1};
+        bool spawned = posix_pty_spawn(&pty, shell, request.columns, request.rows);
+        SessionBrokerResponse response = {
+            .magic = SESSION_BROKER_RESPONSE_MAGIC,
+            .status = spawned ? 0 : -1,
+            .child = spawned ? (int32_t)pty.child : -1,
+        };
+        if (!spawned) {
+            (void)write_all(socket, &response, sizeof(response));
+            continue;
+        }
+        bool delivered = send_fd(socket, pty.master, &response, sizeof(response));
+        close(pty.master);
+        if (!delivered) {
+            if (!posix_pty_child_exited(&pty)) kill(pty.child, SIGHUP);
+        }
+    }
+    _exit(0);
+}
+
+void session_broker_init(SessionBroker *broker)
+{
+    broker->socket = -1;
+    broker->child = -1;
+}
+
+bool session_broker_start(SessionBroker *broker, const char *shell)
+{
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) return false;
+    pid_t child = fork();
+    if (child < 0) {
+        close(pair[0]);
+        close(pair[1]);
+        return false;
+    }
+    if (child == 0) {
+        close(pair[0]);
+        broker_loop(pair[1], shell);
+    }
+    close(pair[1]);
+    broker->socket = pair[0];
+    broker->child = child;
+    return true;
+}
+
+bool session_broker_spawn(SessionBroker *broker, PosixPty *pty, uint16_t columns, uint16_t rows)
+{
+    if (broker->socket < 0) return false;
+    SessionBrokerRequest request = {
+        .magic = SESSION_BROKER_MAGIC,
+        .columns = columns,
+        .rows = rows,
+    };
+    if (!write_all(broker->socket, &request, sizeof(request))) return false;
+    SessionBrokerResponse response;
+    int master = -1;
+    if (!receive_fd(broker->socket, &master, &response, sizeof(response)) ||
+        response.magic != SESSION_BROKER_RESPONSE_MAGIC || response.status != 0) {
+        if (master >= 0) close(master);
+        return false;
+    }
+    pty->master = master;
+    pty->child = (pid_t)response.child;
+    return true;
+}
+
+void session_broker_stop(SessionBroker *broker)
+{
+    if (broker->socket >= 0) {
+        close(broker->socket);
+        broker->socket = -1;
+    }
+    if (broker->child > 0) {
+        int status;
+        for (int attempt = 0; attempt < 20; attempt++) {
+            pid_t result = waitpid(broker->child, &status, WNOHANG);
+            if (result == broker->child || result < 0) break;
+            struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000};
+            (void)nanosleep(&delay, NULL);
+        }
+        if (waitpid(broker->child, &status, WNOHANG) == 0) {
+            kill(broker->child, SIGTERM);
+            (void)waitpid(broker->child, &status, 0);
+        }
+        broker->child = -1;
+    }
+}

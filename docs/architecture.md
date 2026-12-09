@@ -28,3 +28,5 @@ The UI is intentionally replaceable. Core code never exposes SDL types, pixman t
 ## Verification boundary
 
 Frama-C/CBMC and semantic tests target `src/core`. SDL/font/OS adapters are tested with runtime behavior, sanitizers, fuzzing at their input boundaries, and platform CI. A verification pass never claims more than the checked scope.
+
+Persistent history intentionally uses a file descriptor opened before sandbox entry rather than relaxing filesystem syscalls after startup. This preserves the sandbox boundary while providing durable scrollback history.

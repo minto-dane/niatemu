@@ -20,6 +20,7 @@ typedef struct UiConfig {
     uint8_t background[3];
     uint8_t palette[16][3];
     unsigned scrollback_lines;
+    char history_file[512];
     UiBellMode bell_mode;
     UiOsc52Mode osc52_mode;
 } UiConfig;

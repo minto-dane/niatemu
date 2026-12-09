@@ -468,6 +468,24 @@ static void forward_terminal_responses(TermTerminal *terminal, PosixPty *pty)
     }
 }
 
+static void export_scrollback_history(TermTerminal *terminal, FILE *history_file,
+                                      uint32_t pushes, uint32_t scrollback_count)
+{
+    if (history_file == NULL || pushes == 0 || scrollback_count == 0) return;
+    uint32_t exported = pushes < scrollback_count ? pushes : scrollback_count;
+    uint32_t first = scrollback_count - exported;
+    char line[32768];
+    for (uint32_t row = first; row < scrollback_count; row++) {
+        size_t length = term_logical_copy_text(terminal, row, 0, row,
+                                               (uint16_t)(term_columns(terminal) - 1u),
+                                               (uint8_t *)line, sizeof(line) - 1u);
+        if (length >= sizeof(line)) length = sizeof(line) - 1u;
+        if (length != 0) (void)fwrite(line, 1, length, history_file);
+        if (!term_logical_row_wrapped(terminal, row)) (void)fputc('\n', history_file);
+    }
+    (void)fflush(history_file);
+}
+
 static void read_pty_stream(TermTerminal *terminal, PosixPty *pty, PtyStream *stream)
 {
     uint8_t input[8192];
@@ -844,6 +862,14 @@ int aegis_platform_run(int argc, char **argv)
     const char *explicit_config = getenv("AEGIS_CONFIG");
     if (!ui_config_load_default(&ui_config) && explicit_config != NULL && *explicit_config != '\0') {
         fprintf(stderr, "invalid configuration file '%s'; using defaults\n", explicit_config);
+    }
+
+    FILE *history_file = NULL;
+    if (ui_config.history_file[0] != '\0') {
+        history_file = fopen(ui_config.history_file, "ae");
+        if (history_file == NULL) {
+            fprintf(stderr, "failed to open history file '%s'; history disabled\n", ui_config.history_file);
+        }
     }
 
     TermConfig config = {
@@ -1237,6 +1263,7 @@ int aegis_platform_run(int argc, char **argv)
         if (pushes != 0 && count_delta >= 0 && (uint32_t)count_delta <= pushes) {
             evictions = pushes - (uint32_t)count_delta;
         }
+        export_scrollback_history(terminal, history_file, pushes, current_scrollback_count);
         if (scroll_offset != 0 && pushes != 0) {
             uint32_t anchored = (uint32_t)scroll_offset + pushes;
             scroll_offset = anchored > current_scrollback_count ? current_scrollback_count : (uint16_t)anchored;
@@ -1359,5 +1386,6 @@ int aegis_platform_run(int argc, char **argv)
     term_renderer_free(renderer);
     term_free(terminal);
     url_broker_stop(&url_broker);
+    if (history_file != NULL) fclose(history_file);
     return 0;
 }

@@ -104,6 +104,11 @@ bool ui_config_load_file(UiConfig *config, const char *path)
                     parse_color(value, parsed.palette[index]);
         } else if (strcmp(key, "scrollback_lines") == 0) {
             valid = parse_unsigned(value, 0, 10000, &parsed.scrollback_lines);
+        } else if (strcmp(key, "history_file") == 0) {
+            valid = strlen(value) < sizeof(parsed.history_file);
+            if (valid) {
+                memcpy(parsed.history_file, value, strlen(value) + 1u);
+            }
         } else if (strcmp(key, "bell") == 0) {
             if (strcmp(value, "visual") == 0) parsed.bell_mode = UI_BELL_VISUAL;
             else if (strcmp(value, "none") == 0) parsed.bell_mode = UI_BELL_NONE;

@@ -86,6 +86,7 @@ if sdl3.found() and fcft.found() and pixman.found()
     'src/platform/pty_posix.c',
     'src/platform/pty_stream.c',
     'src/platform/sandbox.c',
+    'src/platform/session_broker.c',
     'src/platform/ui_config.c',
     'src/platform/url_broker.c',
     'src/render/pixman_render.c',
@@ -122,6 +123,15 @@ if sdl3.found() and fcft.found() and pixman.found()
   )
   test('URL broker accepts only strict HTTP(S) URIs', url_broker_test)
 
+  session_broker_test = executable('session-broker-test',
+    'tests/session_broker_test.c',
+    'src/platform/session_broker.c',
+    'src/platform/pty_posix.c',
+    include_directories: core_inc,
+    dependencies: [util_lib],
+  )
+  test('session broker spawns PTY and transfers descriptor', session_broker_test)
+
   python3_prog = find_program('python3', required: false)
   xdotool_prog = find_program('xdotool', required: false)
   xsel_prog = find_program('xsel', required: false)
@@ -131,6 +141,11 @@ if sdl3.found() and fcft.found() and pixman.found()
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_key_encoding.py', aegis_term_exe.full_path()],
       timeout: 15,
+    )
+    test('real GUI persistent scrollback history',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_history.py', aegis_term_exe.full_path()],
+      timeout: 10,
     )
   endif
 

@@ -1,0 +1,20 @@
+#ifndef AEGIS_PLATFORM_SESSION_BROKER_H
+#define AEGIS_PLATFORM_SESSION_BROKER_H
+
+#include "platform/pty_posix.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+typedef struct SessionBroker {
+    int socket;
+    pid_t child;
+} SessionBroker;
+
+void session_broker_init(SessionBroker *broker);
+bool session_broker_start(SessionBroker *broker, const char *shell);
+bool session_broker_spawn(SessionBroker *broker, PosixPty *pty, uint16_t columns, uint16_t rows);
+void session_broker_stop(SessionBroker *broker);
+
+#endif

@@ -764,6 +764,11 @@ static void normalize_logical_selection(uint32_t *start_row, uint16_t *start_col
     }
 }
 
+bool term_logical_row_wrapped(const TermTerminal *terminal, uint32_t row)
+{
+    return terminal != NULL && logical_line_wrapped(terminal, row);
+}
+
 size_t term_logical_copy_text(const TermTerminal *terminal,
                               uint32_t start_row, uint16_t start_column,
                               uint32_t end_row, uint16_t end_column,

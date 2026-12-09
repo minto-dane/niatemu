@@ -211,3 +211,5 @@ XTPUSHCOLORS/XTPOPCOLORS maintain xterm's bounded ten-entry palette stack. Entri
 OSC 133;A shell-integration prompt starts are recorded in a bounded 256-entry prompt-mark list using logical scrollback rows. Ctrl+Shift+Z jumps to the previous prompt and Ctrl+Shift+X to the next prompt. Marks are volatile and approximate after resize/reflow or scrollback eviction; they are navigation state, not persistent session history.
 
 OSC 9 notifications and OSC 777 `notify;title;body` notifications are sanitized into a bounded 255-byte text and shown as a transient local overlay. Control characters are stripped. The overlay is informational only and never executes commands or opens URIs.
+
+Optional persistent scrollback history is configured with `history_file=/path`. The file is opened once before entering the platform sandbox. Newly pushed scrollback rows are appended as sanitized terminal text, joining wrapped physical rows without inserting a newline. It is a bounded best-effort history of rows that leave the visible screen, not a complete shell transcript and not a restorable session snapshot.
