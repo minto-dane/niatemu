@@ -1,0 +1,39 @@
+# Security architecture and current limits
+
+The terminal treats all bytes arriving from the PTY as untrusted input. The child shell is a separate user process; sandboxing the terminal UI does not restrict what the user's shell itself is allowed to do.
+
+## Linux sandbox
+
+On Linux the UI process installs a `no_new_privs` seccomp-bpf filter after SDL, fonts, the X11 connection, thread state, and the initial glyph cache have been initialized, but before the PTY reader is allowed to accept terminal output. The filter intentionally has no `open`, `openat`, `openat2`, `creat`, `fork`, `vfork`, `clone`, `clone3`, `execve`, `execveat`, `socket`, `connect`, `bind`, `listen`, or `ptrace` entries. Disallowed syscalls return `EPERM` rather than killing the process, so an unexpected libc or font fallback path cannot be turned into a denial of service.
+
+The automated `sandbox blocks new filesystem access` test enters the real production filter and proves that both filesystem opening and `execve` are denied. The live GUI was also run with `Seccomp: 2`, rendered Unicode/color emoji, accepted input, and resized while keeping the filter active.
+
+## FreeBSD sandbox
+
+The platform boundary calls `cap_enter()` on FreeBSD at the same point in startup. This is implemented behind `src/platform/sandbox.c`, but it has not yet been executed on a FreeBSD machine. It must not be described as verified until the FreeBSD runtime matrix exists.
+
+## Escape-vector policy
+
+The parser currently consumes but does not trust:
+
+- OSC 52 clipboard writes
+- OSC 8 hyperlinks as launchable targets
+- image protocols
+- shell-integration command execution
+- network access
+
+Ignoring these features is the current security control, not a claim of terminal-feature completeness. Any future hyperlink opening or clipboard-writing integration must require an explicit user action and must not execute shell commands derived directly from terminal output.
+
+## Bounded queues and backpressure
+
+PTY input uses a fixed 256 KiB single-producer/single-consumer ring. When full, the reader stops reading and operating-system PTY backpressure applies; bytes are not dropped and unbounded memory is not allocated.
+
+Terminal-generated responses use a fixed output queue. If the queue is full, the whole response is dropped and `TERM_EVENT_OUTPUT_OVERFLOW` is set. Responses are never truncated mid-sequence, because a partial CSI/OSC response would corrupt the input stream of the child application.
+
+## Explicit limitations
+
+- `ioctl`, `fcntl`, shared-memory operations, and X11 socket messages are necessarily still allowed for the running GUI. This is not a complete sandbox.
+- The X server and font libraries remain part of the trusted computing base.
+- Font fallback that requires opening a font not already initialized may fail with `EPERM` after sandbox entry. Common monochrome and color-emoji paths are warmed before sandbox entry, but complete font coverage is not claimed.
+- The filter is architecture-specific and currently verified on x86_64 Linux only.
+- `AEGIS_DISABLE_SANDBOX=1` is an explicit debugging escape hatch. It is not influenced by terminal output because terminal output cannot modify the process environment.

@@ -585,6 +585,33 @@ static void test_absolute_line_text_supports_scrollback_and_graphemes(void)
     term_free(terminal);
 }
 
+static void test_output_overflow_drops_whole_response_not_partial_sequence(void)
+{
+    TermTerminal *terminal = make_terminal(20, 4);
+    for (unsigned i = 0; i < 600; i++) {
+        write_text(terminal, "\x1b[c");
+    }
+    uint8_t output[8192];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    CHECK(length < 4096u);
+    CHECK(length % 7u == 0u);
+    CHECK((term_take_events(terminal) & TERM_EVENT_OUTPUT_OVERFLOW) != 0);
+    term_free(terminal);
+}
+
+static void test_clipboard_and_hyperlink_osc_are_not_trusted(void)
+{
+    TermTerminal *terminal = make_terminal(30, 3);
+    write_text(terminal, "\x1b]52;c;aGVsbG8=\x07");
+    CHECK(term_title(terminal)[0] == '\0');
+    write_text(terminal, "\x1b]8;;https://example.invalid\x07link\x1b]8;;\x07");
+    const TermCell *cell = term_cell_at(terminal, 0, 0);
+    CHECK(cell != NULL && cell->scalar == 'l');
+    uint8_t output[128];
+    CHECK(term_take_output(terminal, output, sizeof(output)) == 0);
+    term_free(terminal);
+}
+
 int main(void)
 {
     test_plain_text();
@@ -628,6 +655,8 @@ int main(void)
     test_application_keypad_mode_and_mouse_encoding_modes();
     test_mouse_encoding_formats();
     test_absolute_line_text_supports_scrollback_and_graphemes();
+    test_output_overflow_drops_whole_response_not_partial_sequence();
+    test_clipboard_and_hyperlink_osc_are_not_trusted();
     puts("termcore behavior tests passed");
     return 0;
 }

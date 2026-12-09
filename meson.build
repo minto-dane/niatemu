@@ -84,6 +84,7 @@ if sdl3.found() and fcft.found() and pixman.found()
     'src/platform/sdl_platform.c',
     'src/platform/pty_posix.c',
     'src/platform/pty_stream.c',
+    'src/platform/sandbox.c',
     'src/render/pixman_render.c',
     dependencies: [termcore_dep, sdl3, fcft, pixman, util_lib, threads_dep],
     install: true,
@@ -94,6 +95,16 @@ if sdl3.found() and fcft.found() and pixman.found()
     dependencies: [termcore_dep, fcft, pixman],
   )
   test('renderer observable output', render_smoke)
+  sandbox_violation = executable('sandbox-violation',
+    'tools/sandbox_violation.c',
+    'src/platform/sandbox.c',
+    include_directories: core_inc,
+  )
+  test('sandbox blocks new filesystem access',
+    find_program('tests/verify_sandbox.sh'),
+    args: [sandbox_violation.full_path()],
+  )
+
   executable('bench-render',
     'tools/bench_render.c',
     'src/render/pixman_render.c',

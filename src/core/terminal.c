@@ -478,7 +478,8 @@ void terminal_queue_output(TermTerminal *terminal, const char *bytes)
 {
     size_t length = strlen(bytes);
     if (length > TERM_OUTPUT_CAPACITY - terminal->output_length) {
-        length = TERM_OUTPUT_CAPACITY - terminal->output_length;
+        terminal->events |= TERM_EVENT_OUTPUT_OVERFLOW;
+        return;
     }
     memcpy(terminal->output + terminal->output_length, bytes, length);
     terminal->output_length += length;

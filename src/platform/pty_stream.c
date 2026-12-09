@@ -65,6 +65,11 @@ static void *pty_reader_main(void *argument)
 {
     PtyReader *reader = argument;
     uint8_t input[8192];
+    while (atomic_load_explicit(&reader->running, memory_order_acquire) &&
+           !atomic_load_explicit(&reader->input_allowed, memory_order_acquire)) {
+        struct timespec pause_time = {.tv_sec = 0, .tv_nsec = 1000000};
+        nanosleep(&pause_time, NULL);
+    }
     while (atomic_load_explicit(&reader->running, memory_order_acquire)) {
         size_t used = stream_used(reader->stream);
         size_t free_space = PTY_STREAM_CAPACITY - used;
@@ -123,6 +128,7 @@ bool pty_reader_start(PtyReader *reader, PosixPty *pty, PtyStream *stream,
     reader->wake_userdata = wake_userdata;
     atomic_init(&reader->running, true);
     atomic_init(&reader->input_closed, false);
+    atomic_init(&reader->input_allowed, false);
     atomic_init(&reader->notification_pending, false);
     reader->wake_pipe[0] = -1;
     reader->wake_pipe[1] = -1;
@@ -153,6 +159,11 @@ void pty_reader_stop(PtyReader *reader)
     if (reader->wake_pipe[1] >= 0) close(reader->wake_pipe[1]);
     reader->wake_pipe[0] = -1;
     reader->wake_pipe[1] = -1;
+}
+
+void pty_reader_allow_input(PtyReader *reader)
+{
+    atomic_store_explicit(&reader->input_allowed, true, memory_order_release);
 }
 
 void pty_reader_clear_notification(PtyReader *reader)

@@ -28,6 +28,7 @@ typedef struct PtyReader {
     int wake_pipe[2];
     atomic_bool running;
     atomic_bool input_closed;
+    atomic_bool input_allowed;
     atomic_bool notification_pending;
 } PtyReader;
 
@@ -36,6 +37,7 @@ size_t pty_stream_read(PtyStream *stream, uint8_t *destination, size_t capacity)
 bool pty_reader_start(PtyReader *reader, PosixPty *pty, PtyStream *stream,
                       PtyReaderWake wake, void *wake_userdata);
 void pty_reader_stop(PtyReader *reader);
+void pty_reader_allow_input(PtyReader *reader);
 void pty_reader_clear_notification(PtyReader *reader);
 bool pty_reader_input_closed(const PtyReader *reader);
 

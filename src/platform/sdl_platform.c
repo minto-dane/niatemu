@@ -4,6 +4,7 @@
 #include "platform/platform.h"
 #include "platform/pty_posix.h"
 #include "platform/pty_stream.h"
+#include "platform/sandbox.h"
 #include "render/render.h"
 
 #include <SDL3/SDL.h>
@@ -623,6 +624,21 @@ int aegis_platform_run(int argc, char **argv)
         term_free(terminal);
         return 1;
     }
+    SandboxResult sandbox_result = platform_sandbox_enter();
+    if (sandbox_result == SANDBOX_FAILED) {
+        fprintf(stderr, "required platform sandbox could not be enabled\n");
+        pty_reader_stop(&reader);
+        free(stream);
+        SDL_DestroyTexture(texture);
+        SDL_DestroyRenderer(sdl_renderer);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        posix_pty_close(&pty);
+        term_renderer_free(renderer);
+        term_free(terminal);
+        return 1;
+    }
+    pty_reader_allow_input(&reader);
 
     bool running = true;
     bool dirty = true;

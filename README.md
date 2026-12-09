@@ -14,6 +14,8 @@ meson compile -C build
 meson test -C build --print-errorlogs
 ```
 
+Linux builds enable a seccomp sandbox before untrusted terminal input is accepted. For low-level debugging only, `AEGIS_DISABLE_SANDBOX=1` disables that protection. See `docs/security.md` for scope and limits.
+
 The GUI requires SDL3, fcft 3.1 or newer, pixman, FreeType, fontconfig, HarfBuzz, utf8proc, and their development headers. `tools/build-deps.sh` builds SDL3 without GPU driver stacks and fcft with grapheme/text-run shaping enabled. For running the locally built GUI, include `.deps/fcft-shaped/lib/x86_64-linux-gnu` and `.deps/sdl3-nogl/lib` in `LD_LIBRARY_PATH`.
 
 ## Verification

@@ -78,6 +78,7 @@ typedef enum TermEvent {
     TERM_EVENT_CURSOR_CHANGED = 1u << 2,
     TERM_EVENT_SCROLLBACK_CHANGED = 1u << 3,
     TERM_EVENT_TITLE_CHANGED = 1u << 4,
+    TERM_EVENT_OUTPUT_OVERFLOW = 1u << 5,
 } TermEvent;
 
 typedef enum TermMode {

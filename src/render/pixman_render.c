@@ -30,6 +30,8 @@ struct TermRenderer {
     bool overlay_dirty;
 };
 
+static void warm_font_fallback(TermRenderer *renderer);
+
 static pixman_color_t rgb_color(uint8_t r, uint8_t g, uint8_t b)
 {
     return (pixman_color_t){
@@ -131,6 +133,7 @@ TermRenderer *term_renderer_new(uint16_t columns, uint16_t rows)
     renderer->cell_width = renderer->font->max_advance.x > 0 ? renderer->font->max_advance.x : 8;
     renderer->cell_height = renderer->font->height > 0 ? renderer->font->height : 16;
     renderer->baseline = renderer->font->ascent;
+    warm_font_fallback(renderer);
     renderer->columns = columns;
     renderer->rows = rows;
     renderer->cell_cache = calloc((size_t)columns * rows, sizeof(TermCell));
@@ -182,6 +185,18 @@ bool term_renderer_resize(TermRenderer *renderer, uint16_t columns, uint16_t row
         return false;
     }
     return allocate_image(renderer);
+}
+
+static void warm_font_fallback(TermRenderer *renderer)
+{
+    static const uint32_t scalars[] = {
+        'a', 0x00e9, 0x3042, 0x6f22, 0x1f600,
+    };
+    for (size_t i = 0; i < sizeof(scalars) / sizeof(scalars[0]); i++) {
+        (void)fcft_rasterize_char_utf32(renderer->font, scalars[i], FCFT_SUBPIXEL_NONE);
+    }
+    static const uint32_t emoji_cluster[] = {0x1f469, 0x200d, 0x1f4bb};
+    (void)fcft_rasterize_grapheme_utf32(renderer->font, 3, emoji_cluster, FCFT_SUBPIXEL_NONE);
 }
 
 static void fill_cell(TermRenderer *renderer, int x, int y, int width, int height, pixman_color_t color)

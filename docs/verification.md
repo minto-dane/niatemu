@@ -43,3 +43,7 @@ meson test -C build-sanitize --print-errorlogs
 - Coverage is evidence about what was exercised, not proof of correctness. Mutation testing and formal checks are planned because line coverage alone is weak evidence.
 
 Renderer smoke coverage is intentionally behavioral rather than pixel-hash based: it verifies that the real pixman/fcft pipeline changes output pixels for grapheme and preedit rendering without depending on a specific system font version. Exact glyph shape/font fallback remains environment-dependent and is not treated as a formally verified property.
+
+## Sandbox verification
+
+The Meson test `sandbox blocks new filesystem access` runs a separate executable that enters the same production seccomp filter used by the GUI, then attempts filesystem open and `execve`. The test is meaningful only because the violation process exits nonzero after printing proof that the sandbox was entered; it does not pass merely because the executable crashed for an unrelated reason. Live GUI smoke evidence also checked `/proc/<pid>/status` for `Seccomp: 2` while input, Unicode rendering, and resize continued to work.
