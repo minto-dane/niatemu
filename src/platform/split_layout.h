@@ -14,6 +14,7 @@ typedef struct SplitLayoutNode {
     int first;
     int second;
     int pane;
+    uint8_t ratio;
 } SplitLayoutNode;
 
 typedef struct SplitLayout {
@@ -41,5 +42,6 @@ int split_layout_cycle_leaf(const SplitLayout *layout, int leaf_node, bool forwa
 bool split_layout_leaf_valid(const SplitLayout *layout, int node);
 int split_layout_find_leaf(const SplitLayout *layout, int pane);
 int split_layout_directional_leaf(const SplitLayout *layout, int leaf_node, int dx, int dy);
+bool split_layout_adjust_ratio(SplitLayout *layout, int leaf_node, bool width, int delta);
 
 #endif

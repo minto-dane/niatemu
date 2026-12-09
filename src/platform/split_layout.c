@@ -67,6 +67,7 @@ int split_layout_split(SplitLayout *layout, int leaf_node, int new_pane, bool ve
     layout->nodes[leaf_node].first = first;
     layout->nodes[leaf_node].second = second;
     layout->nodes[leaf_node].pane = -1;
+    layout->nodes[leaf_node].ratio = 50;
     layout->active_node = second;
     layout->pane_count++;
     return second;
@@ -141,7 +142,8 @@ static void layout_node_rects(const SplitLayout *layout, int node,
             layout_node_rects(layout, current->first, column, row, columns, rows, rects, capacity, count);
             return;
         }
-        uint16_t left = (uint16_t)((columns - 1u) / 2u);
+        uint16_t left = (uint16_t)(((unsigned)(columns - 1u) * current->ratio) / 100u);
+        if (left == 0) left = 1;
         uint16_t right = (uint16_t)(columns - 1u - left);
         layout_node_rects(layout, current->first, column, row, left, rows, rects, capacity, count);
         layout_node_rects(layout, current->second, (uint16_t)(column + left + 1u), row, right, rows, rects, capacity, count);
@@ -150,7 +152,8 @@ static void layout_node_rects(const SplitLayout *layout, int node,
             layout_node_rects(layout, current->first, column, row, columns, rows, rects, capacity, count);
             return;
         }
-        uint16_t top = (uint16_t)((rows - 1u) / 2u);
+        uint16_t top = (uint16_t)(((unsigned)(rows - 1u) * current->ratio) / 100u);
+        if (top == 0) top = 1;
         uint16_t bottom = (uint16_t)(rows - 1u - top);
         layout_node_rects(layout, current->first, column, row, columns, top, rects, capacity, count);
         layout_node_rects(layout, current->second, column, (uint16_t)(row + top + 1u), columns, bottom, rects, capacity, count);
@@ -229,4 +232,26 @@ int split_layout_directional_leaf(const SplitLayout *layout, int leaf_node, int 
         node = parent;
     }
     return leaf_node;
+}
+
+bool split_layout_adjust_ratio(SplitLayout *layout, int leaf_node, bool width, int delta)
+{
+    if (!node_is_leaf(layout, leaf_node) || layout->pane_count <= 1) return false;
+    int node = leaf_node;
+    for (;;) {
+        int parent = layout->nodes[node].parent;
+        if (parent < 0) return false;
+        if (layout->nodes[parent].vertical == width) {
+            bool in_first = layout->nodes[parent].first == node;
+            int ratio = layout->nodes[parent].ratio;
+            int adjustment = in_first ? delta : -delta;
+            ratio += adjustment;
+            if (ratio < 10) ratio = 10;
+            if (ratio > 90) ratio = 90;
+            if (ratio == layout->nodes[parent].ratio) return false;
+            layout->nodes[parent].ratio = (uint8_t)ratio;
+            return true;
+        }
+        node = parent;
+    }
 }

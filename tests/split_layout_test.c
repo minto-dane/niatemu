@@ -46,5 +46,21 @@ int main(void)
     CHECK(split_layout_directional_leaf(&directional, right_pane, -1, 0) == left_bottom);
     CHECK(split_layout_directional_leaf(&directional, right_pane, 1, 0) == right_pane);
     CHECK(split_layout_directional_leaf(&directional, left_top, -1, 0) == left_top);
+
+    SplitLayout resizing;
+    split_layout_init(&resizing, 30);
+    CHECK(split_layout_split(&resizing, split_layout_find_leaf(&resizing, 30), 31, true) >= 0);
+    SplitLayoutRect before[4];
+    unsigned before_count = split_layout_rects(&resizing, 81, 25, before, 4);
+    CHECK(before_count == 2 && before[0].columns == 40 && before[1].columns == 40);
+    CHECK(split_layout_adjust_ratio(&resizing, split_layout_find_leaf(&resizing, 30), true, 10));
+    SplitLayoutRect after[4];
+    unsigned after_count = split_layout_rects(&resizing, 81, 25, after, 4);
+    CHECK(after_count == 2 && after[0].columns == 48 && after[1].columns == 32);
+    CHECK(split_layout_adjust_ratio(&resizing, split_layout_find_leaf(&resizing, 31), true, 10));
+    SplitLayoutRect third[4];
+    unsigned third_count = split_layout_rects(&resizing, 81, 25, third, 4);
+    CHECK(third_count == 2 && third[0].columns == 40 && third[1].columns == 40);
+    CHECK(!split_layout_adjust_ratio(&resizing, split_layout_find_leaf(&resizing, 30), false, 10));
     return 0;
 }

@@ -2578,6 +2578,16 @@ int aegis_platform_run(int argc, char **argv)
                             if (pane >= 0 && (unsigned)pane != active_index) pending_switch = pane;
                         }
                     }
+                } else if (key_action == UI_ACTION_RESIZE_PANE_WIDER || key_action == UI_ACTION_RESIZE_PANE_NARROWER ||
+                           key_action == UI_ACTION_RESIZE_PANE_TALLER || key_action == UI_ACTION_RESIZE_PANE_SHORTER) {
+                    unsigned tab_index = active_tab_index(sessions, active_index);
+                    int leaf = split_layout_find_leaf(&tabs[tab_index].layout, (int)active_index);
+                    bool width = key_action == UI_ACTION_RESIZE_PANE_WIDER || key_action == UI_ACTION_RESIZE_PANE_NARROWER;
+                    int delta = (key_action == UI_ACTION_RESIZE_PANE_WIDER || key_action == UI_ACTION_RESIZE_PANE_TALLER) ? 5 : -5;
+                    if (leaf >= 0 && split_layout_adjust_ratio(&tabs[tab_index].layout, leaf, width, delta)) {
+                        sync_tab_layout(tabs, tab_index, sessions, content_columns, content_rows);
+                        dirty = true;
+                    }
                 } else if (key_action == UI_ACTION_MOVE_TAB_LEFT || key_action == UI_ACTION_MOVE_TAB_RIGHT) {
                     bool forward = key_action == UI_ACTION_MOVE_TAB_RIGHT;
                     unsigned current_tab = active_tab_index(sessions, active_index);

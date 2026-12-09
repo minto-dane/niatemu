@@ -63,7 +63,11 @@ void ui_config_defaults(UiConfig *config)
     config->keybindings[24] = (UiKeyBinding){.key = 0x10000002u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT, .action = UI_ACTION_FOCUS_PANE_RIGHT};
     config->keybindings[25] = (UiKeyBinding){.key = 0x10000007u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT, .action = UI_ACTION_FOCUS_PANE_UP};
     config->keybindings[26] = (UiKeyBinding){.key = 0x10000008u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT, .action = UI_ACTION_FOCUS_PANE_DOWN};
-    config->keybinding_count = 27;
+    config->keybindings[27] = (UiKeyBinding){.key = 0x10000002u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT | UI_KEY_MODIFIER_SHIFT, .action = UI_ACTION_RESIZE_PANE_WIDER};
+    config->keybindings[28] = (UiKeyBinding){.key = 0x10000003u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT | UI_KEY_MODIFIER_SHIFT, .action = UI_ACTION_RESIZE_PANE_NARROWER};
+    config->keybindings[29] = (UiKeyBinding){.key = 0x10000008u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT | UI_KEY_MODIFIER_SHIFT, .action = UI_ACTION_RESIZE_PANE_TALLER};
+    config->keybindings[30] = (UiKeyBinding){.key = 0x10000007u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT | UI_KEY_MODIFIER_SHIFT, .action = UI_ACTION_RESIZE_PANE_SHORTER};
+    config->keybinding_count = 31;
 }
 
 static char *trim(char *text)
@@ -145,6 +149,10 @@ static bool parse_action(const char *text, UiAction *action)
         {"focus_pane_right", UI_ACTION_FOCUS_PANE_RIGHT},
         {"focus_pane_up", UI_ACTION_FOCUS_PANE_UP},
         {"focus_pane_down", UI_ACTION_FOCUS_PANE_DOWN},
+        {"resize_pane_wider", UI_ACTION_RESIZE_PANE_WIDER},
+        {"resize_pane_narrower", UI_ACTION_RESIZE_PANE_NARROWER},
+        {"resize_pane_taller", UI_ACTION_RESIZE_PANE_TALLER},
+        {"resize_pane_shorter", UI_ACTION_RESIZE_PANE_SHORTER},
     };
     for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
         if (strcmp(text, names[index].name) == 0) {
@@ -286,7 +294,7 @@ bool ui_config_load_file(UiConfig *config, const char *path)
                 memcpy(parsed.pager, value, strlen(value) + 1u);
             }
         } else if (strcmp(key, "keybind") == 0) {
-            static const unsigned first_custom_marker = 27u;
+            static const unsigned first_custom_marker = 31u;
             if (parsed.keybinding_count == first_custom_marker &&
                 parsed.keybindings[0].action == UI_ACTION_VI_TOGGLE) {
                 parsed.keybinding_count = 0;
