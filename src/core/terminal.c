@@ -1644,6 +1644,7 @@ static void apply_sgr(TermTerminal *terminal)
         else if (value == 7) terminal->pen.attrs |= TERM_ATTR_INVERSE;
         else if (value == 8) terminal->pen.attrs |= TERM_ATTR_CONCEAL;
         else if (value == 9) terminal->pen.attrs |= TERM_ATTR_STRIKE;
+        else if (value == 21) terminal->pen.attrs |= TERM_ATTR_UNDERLINE_DOUBLE;
         else if (value == 22) terminal->pen.attrs &= (uint16_t)~(TERM_ATTR_BOLD | TERM_ATTR_FAINT);
         else if (value == 23) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_ITALIC;
         else if (value == 24) terminal->pen.attrs &= (uint16_t)~(TERM_ATTR_UNDERLINE | TERM_ATTR_UNDERLINE_DOUBLE | TERM_ATTR_UNDERLINE_CURLY | TERM_ATTR_UNDERLINE_DOTTED | TERM_ATTR_UNDERLINE_DASHED);

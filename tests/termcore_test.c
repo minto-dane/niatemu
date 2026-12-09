@@ -251,6 +251,16 @@ static void collect_visible_terminal_text(TermTerminal *terminal, char *destinat
     destination[used] = '\0';
 }
 
+static void test_sgr21_double_underline(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\x1b[21mD");
+    CHECK((term_cell_at(terminal, 0, 0)->attrs & TERM_ATTR_UNDERLINE_DOUBLE) != 0);
+    write_text(terminal, "\x1b[24mS");
+    CHECK((term_cell_at(terminal, 1, 0)->attrs & TERM_ATTR_UNDERLINE_DOUBLE) == 0);
+    term_free(terminal);
+}
+
 static void test_overline_sgr_attribute(void)
 {
     TermTerminal *terminal = make_terminal(8, 2);
@@ -1540,6 +1550,7 @@ int main(void)
     test_repeat_preceding_graphic();
     test_repeat_preceding_grapheme_cluster();
     test_device_attributes_response();
+    test_sgr21_double_underline();
     test_overline_sgr_attribute();
     test_synchronized_output_mode_state_and_completion_event();
     test_repeated_horizontal_reflow_preserves_text_order();

@@ -166,7 +166,7 @@ Private mode 1007 enables xterm-style alternate scrolling: when the alternate sc
 
 ## Text rendition semantics
 
-SGR rendition state includes bold, faint, italic, underline styles, blink, inverse, conceal, strikeout, protected cells, and overline. SGR 53 enables overline and SGR 55 disables it; overline is rendered as a one-pixel line at the top of the affected cell using the resolved foreground color.
+SGR rendition state includes bold, faint, italic, underline styles, blink, inverse, conceal, strikeout, protected cells, and overline. SGR 21 selects double underline, SGR 53 enables overline, and SGR 55 disables it; overline is rendered as a one-pixel line at the top of the affected cell using the resolved foreground color.
 
 ## Synchronized output semantics
 
