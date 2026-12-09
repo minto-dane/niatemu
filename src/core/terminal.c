@@ -1748,6 +1748,40 @@ static void sgr_rgb_or_indexed(TermTerminal *terminal, bool foreground, unsigned
     assign_pen_color(terminal, foreground, color);
 }
 
+/* SGR 58/59 underline color: parameters are consumed exactly like SGR 38/48 so
+   sequencing stays correct, but the color is deliberately not stored or rendered.
+   Storing a third color per cell would grow every cell by 20% for a feature that
+   real-world applications essentially never use; memory footprint takes priority.
+   Documented in docs/modern-feature-matrix.md. */
+static void sgr_consume_underline_color(TermTerminal *terminal, unsigned *index)
+{
+    unsigned base = *index;
+    const TermCsiParam *command = param_at(terminal, base);
+    if (command == NULL) {
+        return;
+    }
+    if (command->sub_count > 1) {
+        return;
+    }
+    uint16_t mode = 0;
+    if (!param_value(terminal, base + 1, &mode)) {
+        return;
+    }
+    if (mode == 5) {
+        uint16_t value = 0;
+        if (param_value(terminal, base + 2, &value)) {
+            *index = base + 2;
+        }
+    } else if (mode == 2) {
+        uint16_t r = 0, g = 0, b = 0;
+        if (param_value(terminal, base + 2, &r) &&
+            param_value(terminal, base + 3, &g) &&
+            param_value(terminal, base + 4, &b)) {
+            *index = base + 4;
+        }
+    }
+}
+
 static void apply_underline_style(TermTerminal *terminal, const TermCsiParam *param)
 {
     uint16_t style = 1;
@@ -1869,6 +1903,8 @@ static void apply_sgr(TermTerminal *terminal)
             sgr_rgb_or_indexed(terminal, true, &i);
         } else if (value == 48) {
             sgr_rgb_or_indexed(terminal, false, &i);
+        } else if (value == 58) {
+            sgr_consume_underline_color(terminal, &i);
         }
     }
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;

@@ -1467,6 +1467,39 @@ static void test_save_restore_restores_rendition_and_origin_mode(void)
     term_free(terminal);
 }
 
+static void test_sgr58_underline_color_is_consumed_without_attribute_leak(void)
+{
+    TermTerminal *terminal = make_terminal(10, 3);
+    /* 58;2;r;g;b must consume the colorspace+channels: without correct consumption
+       the 2 would be misread as SGR faint and 255/0/0 as further attributes. */
+    write_text(terminal, "\033[58;2;255;0;0m");
+    write_text(terminal, "\033[1mX");
+    const TermCell *cell = term_view_cell_at(terminal, 0, 0, 0);
+    CHECK(cell != NULL && cell->scalar == 'X');
+    CHECK((cell->attrs & TERM_ATTR_BOLD) != 0);
+    CHECK((cell->attrs & TERM_ATTR_FAINT) == 0);
+    CHECK((cell->attrs & TERM_ATTR_INVERSE) == 0);
+    term_free(terminal);
+
+    /* indexed form 58;5;n consumes the index */
+    terminal = make_terminal(10, 3);
+    write_text(terminal, "\033[58;5;196;1mY");
+    cell = term_view_cell_at(terminal, 0, 0, 0);
+    CHECK(cell != NULL && cell->scalar == 'Y');
+    CHECK((cell->attrs & TERM_ATTR_BOLD) != 0);
+    CHECK((cell->attrs & TERM_ATTR_FAINT) == 0);
+    term_free(terminal);
+
+    /* colon subparameter form is consumed as one unit */
+    terminal = make_terminal(10, 3);
+    write_text(terminal, "\033[58:2::255:0:0;4mZ");
+    cell = term_view_cell_at(terminal, 0, 0, 0);
+    CHECK(cell != NULL && cell->scalar == 'Z');
+    CHECK((cell->attrs & TERM_ATTR_UNDERLINE) != 0);
+    CHECK((cell->attrs & TERM_ATTR_FAINT) == 0);
+    term_free(terminal);
+}
+
 static void test_rectangular_copy(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -2044,6 +2077,7 @@ int main(void)
     test_charset_locking_and_single_shifts();
     test_save_restore_restores_rendition_and_origin_mode();
     test_reverse_wrap_requires_wrapped_previous_line();
+    test_sgr58_underline_color_is_consumed_without_attribute_leak();
     test_rectangular_copy();
     test_wrapped_lines_copy_as_one_logical_line();
     test_left_right_margins();
