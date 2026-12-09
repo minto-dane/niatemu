@@ -85,6 +85,7 @@ if sdl3.found() and fcft.found() and pixman.found()
     'src/platform/sdl_platform.c',
     'src/platform/pty_posix.c',
     'src/platform/pty_stream.c',
+    'src/platform/control_server.c',
     'src/platform/pty_hub.c',
     'src/platform/sandbox.c',
     'src/platform/session_broker.c',
@@ -221,6 +222,18 @@ if sdl3.found() and fcft.found() and pixman.found()
     test('real GUI double click word selection',
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_selection_clicks.py', aegis_term_exe.full_path()],
+      timeout: 10,
+      is_parallel: false,
+    )
+    test('real GUI remote control',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_remote_control.py', aegis_term_exe.full_path()],
+      timeout: 10,
+      is_parallel: false,
+    )
+    test('real GUI workspace autosave',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_workspace_autosave.py', aegis_term_exe.full_path()],
       timeout: 10,
       is_parallel: false,
     )

@@ -4,6 +4,7 @@
 #include "platform/platform.h"
 #include "platform/pty_posix.h"
 #include "platform/pty_stream.h"
+#include "platform/control_server.h"
 #include "platform/pty_hub.h"
 #include "platform/session_broker.h"
 #include "platform/sandbox.h"
@@ -131,6 +132,14 @@ static uint32_t normalized_binding_key(SDL_Keycode key)
     if (key == SDLK_PAGEDOWN) return 0x10000005u;
     if (key == SDLK_F11) return 0x10000006u;
     return (uint32_t)key;
+}
+
+static int control_hex_value(uint8_t byte)
+{
+    if (byte >= '0' && byte <= '9') return byte - '0';
+    if (byte >= 'a' && byte <= 'f') return byte - 'a' + 10;
+    if (byte >= 'A' && byte <= 'F') return byte - 'A' + 10;
+    return -1;
 }
 
 static void write_bytes(PosixPty *pty, const void *bytes, size_t length)
@@ -1520,10 +1529,29 @@ int aegis_platform_run(int argc, char **argv)
     }
     SDL_TimerID blink_timer = blink_event_type != 0 ? SDL_AddTimer(500, blink_timer_callback, NULL) : 0;
 
+    ControlServer control_server = {0};
+    bool control_server_enabled = false;
+    if (ui_config.remote_control) {
+        if (!control_server_start(&control_server, getenv("AEGIS_CONTROL_SOCKET"))) {
+            fprintf(stderr, "remote control was enabled but its secure socket could not be initialized\n");
+            if (blink_timer != 0) (void)SDL_RemoveTimer(blink_timer);
+            pty_hub_stop(&pty_hub);
+            presenter_destroy(&presenter);
+            SDL_DestroyWindow(window);
+            SDL_Quit();
+            posix_pty_close(&pty);
+            term_renderer_free(renderer);
+            term_free(terminal);
+            return 1;
+        }
+        control_server_enabled = true;
+    }
+
     SandboxResult sandbox_result = platform_sandbox_enter();
     if (sandbox_result == SANDBOX_FAILED) {
         fprintf(stderr, "required platform sandbox could not be enabled\n");
         if (blink_timer != 0) (void)SDL_RemoveTimer(blink_timer);
+        if (control_server_enabled) control_server_stop(&control_server);
         pty_hub_stop(&pty_hub);
         presenter_destroy(&presenter);
         SDL_DestroyWindow(window);
@@ -1585,6 +1613,68 @@ int aegis_platform_run(int argc, char **argv)
         terminal = sessions[active_index].terminal;
         pty = sessions[active_index].pty;
         ui = sessions[active_index].ui;
+        if (control_server_enabled) {
+            uint8_t command_buffer[CONTROL_COMMAND_CAPACITY];
+            for (unsigned command_count = 0; command_count < 8; command_count++) {
+                ssize_t command_length = read(control_server_command_fd(&control_server), command_buffer, sizeof(command_buffer));
+                if (command_length <= 0) break;
+                uint8_t *newline = memchr(command_buffer, '\n', (size_t)command_length);
+                size_t length = newline != NULL ? (size_t)(newline - command_buffer) : (size_t)command_length;
+                if (length == 0) continue;
+                if (command_buffer[0] == 'T') {
+                    uint8_t bytes[256];
+                    size_t byte_count = 0;
+                    for (size_t index = 1; index + 1u < length && byte_count < sizeof(bytes); index += 2u) {
+                        int high = control_hex_value(command_buffer[index]);
+                        int low = control_hex_value(command_buffer[index + 1u]);
+                        if (high < 0 || low < 0) break;
+                        bytes[byte_count++] = (uint8_t)((high << 4) | low);
+                    }
+                    write_bytes(&sessions[active_index].pty, bytes, byte_count);
+                } else if (command_buffer[0] == 'C') {
+                    pending_close = true;
+                } else if (command_buffer[0] == 'N') {
+                    if (session_broker_available) {
+                        unsigned slot = PTY_HUB_MAX_SESSIONS;
+                        for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
+                            if (!sessions[session_index].active) {
+                                slot = session_index;
+                                break;
+                            }
+                        }
+                        if (slot != PTY_HUB_MAX_SESSIONS) {
+                            TermConfig tab_config = config;
+                            tab_config.columns = term_columns(terminal);
+                            tab_config.rows = term_rows(terminal);
+                            char inherited_directory[1024];
+                            const char *directory = sessions[active_index].fallback_working_directory;
+                            if (term_working_directory_copy(terminal, inherited_directory, sizeof(inherited_directory)) != 0) {
+                                directory = inherited_directory;
+                            }
+                            if (terminal_session_create(&sessions[slot], &tab_config, &ui_config,
+                                                        &session_broker, &pty_hub,
+                                                        tab_config.columns, tab_config.rows, directory)) {
+                                snprintf(sessions[slot].fallback_working_directory,
+                                         sizeof(sessions[slot].fallback_working_directory), "%s", directory);
+                                pending_switch = (int)slot;
+                            }
+                        }
+                    }
+                } else if (command_buffer[0] == '>' || command_buffer[0] == '<') {
+                    bool forward = command_buffer[0] == '>';
+                    for (unsigned step = 1; step <= PTY_HUB_MAX_SESSIONS; step++) {
+                        unsigned candidate = forward
+                            ? (active_index + step) % PTY_HUB_MAX_SESSIONS
+                            : (active_index + PTY_HUB_MAX_SESSIONS - step) % PTY_HUB_MAX_SESSIONS;
+                        if (sessions[candidate].active) {
+                            pending_switch = (int)candidate;
+                            break;
+                        }
+                    }
+                }
+                dirty = true;
+            }
+        }
         SDL_Event event;
         bool have_event = dirty ? SDL_PollEvent(&event) : SDL_WaitEvent(&event);
         do {
@@ -2206,7 +2296,15 @@ int aegis_platform_run(int argc, char **argv)
 #undef hyperlink_prompt
 #undef url_hints
 
+    if (session_fd >= 0) {
+        WorkspaceSnapshot snapshot;
+        build_workspace_snapshot(sessions, active_index, &snapshot);
+        if (!workspace_snapshot_write_fd(session_fd, &snapshot)) {
+            fprintf(stderr, "failed to autosave workspace session\n");
+        }
+    }
     if (blink_timer != 0) (void)SDL_RemoveTimer(blink_timer);
+    if (control_server_enabled) control_server_stop(&control_server);
     for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
         terminal_session_close(&sessions[session_index], &pty_hub);
     }

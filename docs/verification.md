@@ -59,3 +59,5 @@ The current formal verification is foundational, not complete.
 - Performance assertions in CI. Current benchmark output is diagnostic only.
 
 Regression coverage also verifies that resetting low-numbered modes preserves high-numbered 64-bit mode state, preventing integer-width truncation from erasing unrelated keyboard/window modes.
+
+Remote control is verified through a real GUI integration test: the test enables the opt-in config, observes the Unix socket and its 0600 mode, sends hex-encoded input through the socket, and proves the bytes reached the shell by having the shell write a sentinel file. This verifies the end-to-end control path rather than only socket creation.

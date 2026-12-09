@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+application = Path(sys.argv[1]).resolve()
+temporary = tempfile.TemporaryDirectory(prefix="aegis-remote-test-")
+config = Path(temporary.name) / "config.ini"
+config.write_text("remote_control=enabled\n")
+socket_name = f"test-{os.getpid()}.sock"
+output = Path(temporary.name) / "sent.txt"
+env = os.environ.copy()
+env["AEGIS_CONFIG"] = str(config)
+env["AEGIS_CONTROL_SOCKET"] = socket_name
+process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+try:
+    base = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/aegis-term-{os.getuid()}"))
+    if not str(base).startswith("/tmp/aegis-term-"):
+        base = base / "aegis-term"
+    path = base / socket_name
+    deadline = time.time() + 3.0
+    while time.time() < deadline and not path.exists():
+        time.sleep(0.05)
+    if not path.exists():
+        raise AssertionError(f"remote control socket did not appear: {path}")
+    if (path.stat().st_mode & 0o777) != 0o600:
+        raise AssertionError(f"insecure socket mode: {oct(path.stat().st_mode & 0o777)}")
+    command = f"printf remote-control-ok > {output}\n".encode().hex().encode()
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.connect(str(path))
+    client.sendall(b"T" + command + b"\n")
+    client.close()
+    deadline = time.time() + 3.0
+    while time.time() < deadline and not output.exists():
+        time.sleep(0.05)
+    if output.read_bytes() != b"remote-control-ok":
+        raise AssertionError(f"remote input did not reach shell: {output.read_bytes()!r}")
+finally:
+    process.terminate()
+    try:
+        process.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=1.0)
+    temporary.cleanup()
+print("real GUI remote control passed")

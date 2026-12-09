@@ -6,6 +6,8 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -130,7 +132,7 @@ bool control_server_start(ControlServer *server, const char *explicit_socket_pat
                               directory, (long)getpid());
         if (length < 0 || (size_t)length >= sizeof(server->socket_path)) return false;
     }
-    if (pipe(server->pipefd) != 0) return false;
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, server->pipefd) != 0) return false;
     if (!make_nonblocking(server->pipefd[0])) goto failure;
     server->listener = socket(AF_UNIX, SOCK_STREAM, 0);
     if (server->listener < 0) goto failure;
