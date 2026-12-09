@@ -1965,6 +1965,16 @@ static bool private_mode_state(const TermTerminal *terminal, uint16_t mode, bool
     case 1043: mask = TERM_MODE_BELL_RAISES_WINDOW; break;
     case 1015: mask = TERM_MODE_MOUSE_URXVT; break;
     case 1016: mask = TERM_MODE_MOUSE_PIXELS; break;
+    case 1020:
+        *enabled = true;
+        return true;
+    case 1021:
+        *enabled = false;
+        return true;
+    case 1022:
+    case 1023:
+        *enabled = true;
+        return true;
     case 1045: mask = TERM_MODE_REVERSE_WRAP_EXTENDED; break;
     case 1046: mask = TERM_MODE_ALTERNATE_SCREEN_SWITCH; break;
     case 2004: mask = TERM_MODE_BRACKETED_PASTE; break;

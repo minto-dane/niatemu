@@ -273,6 +273,21 @@ static void test_overline_sgr_attribute(void)
     term_free(terminal);
 }
 
+static void test_readonly_unicode_width_modes(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\x1b[?1020$p\x1b[?1021$p\x1b[?1022$p\x1b[?1023$p");
+    uint8_t output[160];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    const char expected[] = "\x1b[?1020;1$y\x1b[?1021;2$y\x1b[?1022;1$y\x1b[?1023;1$y";
+    CHECK(length == sizeof(expected) - 1);
+    CHECK(memcmp(output, expected, length) == 0);
+    write_text(terminal, "\x1b[?1020l\x1b[?1022l\x1b[?1020$p\x1b[?1022$p");
+    length = term_take_output(terminal, output, sizeof(output));
+    CHECK(length == sizeof("\x1b[?1020;1$y\x1b[?1022;1$y") - 1);
+    term_free(terminal);
+}
+
 static void test_xtmargins_options(void)
 {
     TermTerminal *terminal = make_terminal(10, 4);
@@ -1710,6 +1725,7 @@ int main(void)
     test_device_attributes_response();
     test_sgr21_double_underline();
     test_overline_sgr_attribute();
+    test_readonly_unicode_width_modes();
     test_xtmargins_options();
     test_select_to_clipboard_mode();
     test_bell_window_modes();
