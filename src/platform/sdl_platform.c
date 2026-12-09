@@ -1272,6 +1272,54 @@ static void sync_session_presentation(Presenter *presenter, SDL_Window *window,
     (void)SDL_SetWindowTitle(window, term_title(terminal));
 }
 
+static void control_state_append(char *destination, size_t capacity, size_t *used, const char *text)
+{
+    size_t length = strlen(text);
+    if (*used + length >= capacity) return;
+    memcpy(destination + *used, text, length);
+    *used += length;
+    destination[*used] = '\0';
+}
+
+static void control_state_append_hex(char *destination, size_t capacity, size_t *used,
+                                     const char *text, size_t maximum_bytes)
+{
+    static const char digits[] = "0123456789abcdef";
+    for (size_t index = 0; index < maximum_bytes && text[index] != '\0'; index++) {
+        uint8_t byte = (uint8_t)text[index];
+        if (*used + 2u >= capacity) return;
+        destination[(*used)++] = digits[byte >> 4];
+        destination[(*used)++] = digits[byte & 15u];
+    }
+    destination[*used] = '\0';
+}
+
+static void control_server_publish_tabs(ControlServer *server,
+                                        const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                                        unsigned active_index)
+{
+    char state[CONTROL_STATE_CAPACITY];
+    size_t used = 0;
+    state[0] = '\0';
+    unsigned count = 0;
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        if (sessions[index].active) count++;
+    }
+    char line[64];
+    (void)snprintf(line, sizeof(line), "version 1\ntabs %u %u\n", count, active_index);
+    control_state_append(state, sizeof(state), &used, line);
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        if (!sessions[index].active) continue;
+        (void)snprintf(line, sizeof(line), "tab %u ", index);
+        control_state_append(state, sizeof(state), &used, line);
+        control_state_append_hex(state, sizeof(state), &used, term_title(sessions[index].terminal), 64);
+        control_state_append(state, sizeof(state), &used, " ");
+        control_state_append_hex(state, sizeof(state), &used, sessions[index].fallback_working_directory, 96);
+        control_state_append(state, sizeof(state), &used, "\n");
+    }
+    control_server_publish_state(server, state);
+}
+
 static void format_tab_bar(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS], unsigned active_index,
                            char *destination, size_t capacity)
 {
@@ -2442,6 +2490,9 @@ int aegis_platform_run(int argc, char **argv)
         if (sessions[active_index].hub_slot >= 0 &&
             pty_hub_input_closed(&pty_hub, (unsigned)sessions[active_index].hub_slot)) {
             pending_close = true;
+        }
+        if (control_server_enabled) {
+            control_server_publish_tabs(&control_server, sessions, active_index);
         }
         if (dirty && term_synchronized_output(terminal)) {
             dirty = false;

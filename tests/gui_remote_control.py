@@ -57,6 +57,21 @@ try:
         time.sleep(0.05)
     if targeted_output.read_bytes() != b"targeted-tab-zero":
         raise AssertionError(f"targeted remote input did not reach tab zero: {targeted_output.read_bytes()!r}")
+
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.connect(str(path))
+    client.sendall(b"Q\n")
+    response = b""
+    while True:
+        chunk = client.recv(4096)
+        if not chunk:
+            break
+        response += chunk
+    client.close()
+    lines = response.decode("ascii").splitlines()
+    if "tabs 2 1" not in lines or not any(line.startswith("tab 0 ") for line in lines) or \
+       not any(line.startswith("tab 1 ") for line in lines):
+        raise AssertionError(f"remote query returned invalid state: {response!r}")
 finally:
     process.terminate()
     try:

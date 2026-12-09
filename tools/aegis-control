@@ -13,7 +13,7 @@ def socket_directory():
 
 def main():
     if len(sys.argv) < 2:
-        print("usage: aegis-control new-tab|close-tab|next-tab|previous-tab|focus-tab N|send-text TEXT|send-text-tab N TEXT", file=sys.stderr)
+        print("usage: aegis-control new-tab|close-tab|next-tab|previous-tab|focus-tab N|send-text TEXT|send-text-tab N TEXT|query", file=sys.stderr)
         return 2
     action = sys.argv[1]
     mapping = {
@@ -24,6 +24,8 @@ def main():
     }
     if action in mapping:
         payload = mapping[action]
+    elif action == "query" and len(sys.argv) == 2:
+        payload = b"Q\n"
     elif action == "focus-tab" and len(sys.argv) == 3 and sys.argv[2].isdigit():
         payload = b"F" + sys.argv[2].encode() + b"\n"
     elif action == "send-text" and len(sys.argv) == 3:
@@ -45,6 +47,12 @@ def main():
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.connect(str(candidates[0]))
     client.sendall(payload)
+    if action == "query":
+        while True:
+            chunk = client.recv(4096)
+            if not chunk:
+                break
+            sys.stdout.buffer.write(chunk)
     client.close()
     return 0
 
