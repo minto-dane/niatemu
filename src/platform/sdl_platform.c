@@ -3186,6 +3186,7 @@ int aegis_platform_run(int argc, char **argv)
                     platform_handle_image_event(sessions[session_index].terminal,
                                                 term_renderer_cell_width(renderer),
                                                 term_renderer_cell_height(renderer));
+                    term_renderer_invalidate(renderer);
                     dirty = true;
                 }
                 if (session_index == active_index) {

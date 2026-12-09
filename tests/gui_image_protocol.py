@@ -72,6 +72,19 @@ with tempfile.TemporaryDirectory(prefix="aegis-img-") as directory:
                 red_pixels += 1
         if red_pixels < 1500:
             raise AssertionError(f"expected red image pixels, found {red_pixels}")
+        write_command(window, "printf '\\033_Ga=d,d=a;\\033\\\\'")
+        time.sleep(0.8)
+        subprocess.run(["import", "-window", window, str(capture)], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        ppm = subprocess.run(["convert", str(capture), "ppm:-"], stdout=subprocess.PIPE, check=True).stdout
+        header_parts = ppm.split(b"\n", 3)
+        data = header_parts[3]
+        red_pixels = 0
+        for index in range(0, len(data), 3):
+            if data[index] > 150 and data[index + 1] < 100 and data[index + 2] < 100:
+                red_pixels += 1
+        if red_pixels != 0:
+            raise AssertionError(f"image pixels remained after deletion: {red_pixels}")
     finally:
         subprocess.run(["xdotool", "keyup", "ctrl", "shift", "alt"], stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, check=False)
