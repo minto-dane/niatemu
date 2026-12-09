@@ -242,6 +242,7 @@ size_t term_encode_key(TermKey key, uint8_t modifiers, bool application_cursor,
         .format_cursor_keys = false,
         .format_function_keys = false,
         .backarrow_sends_backspace = false,
+        .automatic_newline = false,
     };
     return term_encode_key_options(key, modifiers, application_cursor, &options, destination, capacity);
 }
@@ -256,7 +257,11 @@ size_t term_encode_key_options(TermKey key, uint8_t modifiers, bool application_
     if (key == TERM_KEY_TAB && modifiers == TERM_KEYMOD_SHIFT) {
         return write_bytes(destination, capacity, "\x1b[Z", 3);
     }
-    if (key == TERM_KEY_ENTER) return write_bytes(destination, capacity, "\r", 1);
+    if (key == TERM_KEY_ENTER) {
+        return write_bytes(destination, capacity,
+                           options->automatic_newline ? "\r\n" : "\r",
+                           options->automatic_newline ? 2 : 1);
+    }
     if (key == TERM_KEY_BACKSPACE) {
         return write_bytes(destination, capacity,
                            options->backarrow_sends_backspace ? "\x08" : "\x7f", 1);

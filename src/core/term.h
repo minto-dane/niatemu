@@ -114,38 +114,40 @@ typedef enum TermEvent {
     TERM_EVENT_SIZE_CHANGED = 1u << 8,
 } TermEvent;
 
-typedef enum TermMode {
-    TERM_MODE_APPLICATION_CURSOR = 1u << 0,
-    TERM_MODE_ORIGIN = 1u << 1,
-    TERM_MODE_AUTOWRAP = 1u << 2,
-    TERM_MODE_CURSOR_VISIBLE = 1u << 3,
-    TERM_MODE_MOUSE_CLICK = 1u << 4,
-    TERM_MODE_MOUSE_DRAG = 1u << 5,
-    TERM_MODE_MOUSE_ANY = 1u << 6,
-    TERM_MODE_MOUSE_SGR = 1u << 7,
-    TERM_MODE_BRACKETED_PASTE = 1u << 8,
-    TERM_MODE_FOCUS_EVENTS = 1u << 9,
-    TERM_MODE_INSERT = 1u << 10,
-    TERM_MODE_APPLICATION_KEYPAD = 1u << 11,
-    TERM_MODE_MOUSE_X10 = 1u << 12,
-    TERM_MODE_MOUSE_UTF8 = 1u << 13,
-    TERM_MODE_MOUSE_URXVT = 1u << 14,
-    TERM_MODE_MOUSE_PIXELS = 1u << 15,
-    TERM_MODE_LEFT_RIGHT_MARGINS = 1u << 16,
-    TERM_MODE_REVERSE_WRAP = 1u << 17,
-    TERM_MODE_REVERSE_WRAP_EXTENDED = 1u << 18,
-    TERM_MODE_ALLOW_80_132 = 1u << 19,
-    TERM_MODE_NO_CLEAR_ON_COLUMN_CHANGE = 1u << 20,
-    TERM_MODE_132_COLUMNS = 1u << 21,
-    TERM_MODE_REVERSE_VIDEO = 1u << 22,
-    TERM_MODE_ALTERNATE_SCROLL = 1u << 23,
-    TERM_MODE_SCROLL_ON_OUTPUT = 1u << 24,
-    TERM_MODE_SCROLL_ON_KEYPRESS = 1u << 25,
-    TERM_MODE_SYNCHRONIZED_OUTPUT = 1u << 26,
-    TERM_MODE_CURSOR_BLINK_CONTROL = 1u << 27,
-    TERM_MODE_ALTERNATE_SCREEN_SWITCH = 1u << 28,
-    TERM_MODE_BACKARROW_SENDS_BACKSPACE = 1u << 29,
-} TermMode;
+typedef uint32_t TermMode;
+#define TERM_MODE_APPLICATION_CURSOR ((TermMode)1u << 0)
+#define TERM_MODE_ORIGIN ((TermMode)1u << 1)
+#define TERM_MODE_AUTOWRAP ((TermMode)1u << 2)
+#define TERM_MODE_CURSOR_VISIBLE ((TermMode)1u << 3)
+#define TERM_MODE_MOUSE_CLICK ((TermMode)1u << 4)
+#define TERM_MODE_MOUSE_DRAG ((TermMode)1u << 5)
+#define TERM_MODE_MOUSE_ANY ((TermMode)1u << 6)
+#define TERM_MODE_MOUSE_SGR ((TermMode)1u << 7)
+#define TERM_MODE_BRACKETED_PASTE ((TermMode)1u << 8)
+#define TERM_MODE_FOCUS_EVENTS ((TermMode)1u << 9)
+#define TERM_MODE_INSERT ((TermMode)1u << 10)
+#define TERM_MODE_APPLICATION_KEYPAD ((TermMode)1u << 11)
+#define TERM_MODE_MOUSE_X10 ((TermMode)1u << 12)
+#define TERM_MODE_MOUSE_UTF8 ((TermMode)1u << 13)
+#define TERM_MODE_MOUSE_URXVT ((TermMode)1u << 14)
+#define TERM_MODE_MOUSE_PIXELS ((TermMode)1u << 15)
+#define TERM_MODE_LEFT_RIGHT_MARGINS ((TermMode)1u << 16)
+#define TERM_MODE_REVERSE_WRAP ((TermMode)1u << 17)
+#define TERM_MODE_REVERSE_WRAP_EXTENDED ((TermMode)1u << 18)
+#define TERM_MODE_ALLOW_80_132 ((TermMode)1u << 19)
+#define TERM_MODE_NO_CLEAR_ON_COLUMN_CHANGE ((TermMode)1u << 20)
+#define TERM_MODE_132_COLUMNS ((TermMode)1u << 21)
+#define TERM_MODE_REVERSE_VIDEO ((TermMode)1u << 22)
+#define TERM_MODE_ALTERNATE_SCROLL ((TermMode)1u << 23)
+#define TERM_MODE_SCROLL_ON_OUTPUT ((TermMode)1u << 24)
+#define TERM_MODE_SCROLL_ON_KEYPRESS ((TermMode)1u << 25)
+#define TERM_MODE_SYNCHRONIZED_OUTPUT ((TermMode)1u << 26)
+#define TERM_MODE_CURSOR_BLINK_CONTROL ((TermMode)1u << 27)
+#define TERM_MODE_ALTERNATE_SCREEN_SWITCH ((TermMode)1u << 28)
+#define TERM_MODE_BACKARROW_SENDS_BACKSPACE ((TermMode)1u << 29)
+#define TERM_MODE_KEYBOARD_LOCKED ((TermMode)1u << 30)
+#define TERM_MODE_AUTOMATIC_NEWLINE ((TermMode)1u << 31)
+
 
 typedef enum TermOsc52Target {
     TERM_OSC52_TARGET_CLIPBOARD = 1u << 0,

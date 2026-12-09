@@ -183,3 +183,5 @@ Private mode 1046 is the xterm alternate-screen switching permission and is enab
 Private mode 66 (DECNKM) controls the same application-keypad state as DECKPAM/DECKPNM: set selects application keypad mode and reset selects numeric keypad mode.
 
 Private mode 67 (DECBKM) controls backarrow-key encoding. Reset sends DEL (0x7f), while set sends BS (0x08).
+
+ANSI mode 2 (KAM) locks keyboard input to the application while leaving local UI controls active. ANSI mode 20 (LNM) controls newline semantics: when set, LF/VT/FF move to the first column of the next line and Enter encodes CR LF; when reset, LF preserves the current column and Enter encodes CR. Mode lists with multiple parameters are applied per parameter rather than only by the first.

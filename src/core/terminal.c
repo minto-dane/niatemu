@@ -2422,19 +2422,23 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         else grid_insert_cells(terminal, first);
         break;
     case 'h':
+    case 'l': {
+        bool enabled = final == 'h';
         if (terminal->parser.private_marker == '?') {
-            set_private_mode(terminal, true);
-        } else if (terminal->parser.private_marker == 0 && param_raw(terminal, 0) == 4) {
-            change_mode(terminal, TERM_MODE_INSERT, true);
+            set_private_mode(terminal, enabled);
+        } else if (terminal->parser.private_marker == 0) {
+            unsigned count = terminal->parser.param_count == 0 ? 1u : terminal->parser.param_count;
+            for (unsigned index = 0; index < count; index++) {
+                switch (param_raw(terminal, index)) {
+                case 2: change_mode(terminal, TERM_MODE_KEYBOARD_LOCKED, enabled); break;
+                case 4: change_mode(terminal, TERM_MODE_INSERT, enabled); break;
+                case 20: change_mode(terminal, TERM_MODE_AUTOMATIC_NEWLINE, enabled); break;
+                default: break;
+                }
+            }
         }
         break;
-    case 'l':
-        if (terminal->parser.private_marker == '?') {
-            set_private_mode(terminal, false);
-        } else if (terminal->parser.private_marker == 0 && param_raw(terminal, 0) == 4) {
-            change_mode(terminal, TERM_MODE_INSERT, false);
-        }
-        break;
+    }
     case 'm':
         if (terminal->parser.private_marker == '>') {
             if (terminal->parser.param_count == 0) {

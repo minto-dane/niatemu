@@ -563,6 +563,7 @@ static bool terminal_append_grapheme_scalar(TermTerminal *terminal, uint32_t sca
 void terminal_line_feed(TermTerminal *terminal)
 {
     terminal->wrap_pending = false;
+    if ((terminal->modes & TERM_MODE_AUTOMATIC_NEWLINE) != 0) terminal->cursor.column = 0;
     if (terminal->cursor.row == terminal->scroll_bottom) {
         grid_scroll_up(terminal, 1);
     } else if (terminal->cursor.row + 1 < terminal->rows) {

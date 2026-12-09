@@ -325,6 +325,7 @@ static bool write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardE
         .format_cursor_keys = term_format_key_mode(terminal, TERM_KEY_CATEGORY_CURSOR) != 0,
         .format_function_keys = term_format_key_mode(terminal, TERM_KEY_CATEGORY_FUNCTION) != 0,
         .backarrow_sends_backspace = (term_modes(terminal) & TERM_MODE_BACKARROW_SENDS_BACKSPACE) != 0,
+        .automatic_newline = (term_modes(terminal) & TERM_MODE_AUTOMATIC_NEWLINE) != 0,
     };
     size_t length = term_encode_key_options(mapped, modifiers,
                                             (term_modes(terminal) & TERM_MODE_APPLICATION_CURSOR) != 0,
@@ -955,7 +956,7 @@ int aegis_platform_run(int argc, char **argv)
                     ime.active = false;
                     ime.text[0] = '\0';
                     ime.candidate_count = 0;
-                    if (!ime_key_suppresses_text) {
+                    if (!ime_key_suppresses_text && (term_modes(terminal) & TERM_MODE_KEYBOARD_LOCKED) == 0) {
                         write_bytes(&pty, event.text.text, strlen(event.text.text));
                     }
                     ime_key_suppresses_text = false;
@@ -1037,8 +1038,10 @@ int aegis_platform_run(int argc, char **argv)
                 } else if (shift && event.key.key == SDLK_PAGEDOWN) {
                     scroll_offset = scroll_offset > page ? (uint16_t)(scroll_offset - page) : 0;
                     dirty = true;
-                } else {
+                } else if ((term_modes(terminal) & TERM_MODE_KEYBOARD_LOCKED) == 0) {
                     (void)write_key(terminal, &pty, &event.key, &ime_key_suppresses_text);
+                } else {
+                    ime_key_suppresses_text = true;
                 }
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 unsigned mode = mouse_reporting_modes(terminal);
