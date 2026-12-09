@@ -72,6 +72,7 @@ struct TermTerminal {
     uint16_t scrollback_limit;
     uint16_t scrollback_count;
     uint16_t scrollback_start;
+    uint32_t scrollback_epoch;
 
     TermCell *normal_screen;
     uint16_t *normal_order;

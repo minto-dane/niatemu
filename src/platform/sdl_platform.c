@@ -38,9 +38,9 @@ typedef struct ImeState {
 typedef struct SelectionState {
     bool active;
     bool dragging;
-    uint16_t anchor_row;
+    uint32_t anchor_row;
     uint16_t anchor_column;
-    uint16_t current_row;
+    uint32_t current_row;
     uint16_t current_column;
     char *text;
 } SelectionState;
@@ -231,6 +231,28 @@ static bool write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardE
     return true;
 }
 
+static uint32_t logical_row_for_view(const TermTerminal *terminal, uint16_t scroll_offset, uint16_t view_row)
+{
+    uint32_t scrollback = term_scrollback_count(terminal);
+    uint32_t top = scrollback - scroll_offset;
+    return top + view_row;
+}
+
+static bool adjust_selection_for_eviction(SelectionState *selection, uint32_t evictions)
+{
+    if (!selection->active) {
+        return true;
+    }
+    if (selection->anchor_row < evictions || selection->current_row < evictions) {
+        selection->active = false;
+        selection->dragging = false;
+        return false;
+    }
+    selection->anchor_row -= evictions;
+    selection->current_row -= evictions;
+    return true;
+}
+
 static unsigned mouse_reporting_modes(TermTerminal *terminal)
 {
     uint32_t modes = term_modes(terminal);
@@ -375,10 +397,11 @@ static void selection_finish(SelectionState *selection, TermTerminal *terminal, 
     if (!selection->active) {
         return;
     }
-    size_t required = term_view_copy_text(terminal, scroll_offset,
-                                          selection->anchor_row, selection->anchor_column,
-                                          selection->current_row, selection->current_column,
-                                          NULL, 0);
+    (void)scroll_offset;
+    size_t required = term_logical_copy_text(terminal,
+                                             selection->anchor_row, selection->anchor_column,
+                                             selection->current_row, selection->current_column,
+                                             NULL, 0);
     if (required == 0) {
         selection->active = false;
         return;
@@ -392,10 +415,10 @@ static void selection_finish(SelectionState *selection, TermTerminal *terminal, 
         selection->active = false;
         return;
     }
-    (void)term_view_copy_text(terminal, scroll_offset,
-                              selection->anchor_row, selection->anchor_column,
-                              selection->current_row, selection->current_column,
-                              (uint8_t *)text, copy_length + 1u);
+    (void)term_logical_copy_text(terminal,
+                                 selection->anchor_row, selection->anchor_column,
+                                 selection->current_row, selection->current_column,
+                                 (uint8_t *)text, copy_length + 1u);
     selection->text = text;
     (void)SDL_SetPrimarySelectionText(text);
 }
@@ -469,8 +492,8 @@ static void render_search_overlay(TermRenderer *renderer,
 }
 
 static void normalized_selection(const SelectionState *selection,
-                                 uint16_t *start_row, uint16_t *start_column,
-                                 uint16_t *end_row, uint16_t *end_column)
+                                 uint32_t *start_row, uint16_t *start_column,
+                                 uint32_t *end_row, uint16_t *end_column)
 {
     if (selection->anchor_row < selection->current_row ||
         (selection->anchor_row == selection->current_row && selection->anchor_column <= selection->current_column)) {
@@ -487,25 +510,34 @@ static void normalized_selection(const SelectionState *selection,
 }
 
 static void render_selection_overlay(TermRenderer *renderer,
-                                     TermTerminal *terminal, const SelectionState *selection)
+                                     TermTerminal *terminal, const SelectionState *selection,
+                                     uint16_t scroll_offset)
 {
     if (!selection->active) {
         return;
     }
-    uint16_t start_row, start_column, end_row, end_column;
+    uint32_t start_row, end_row;
+    uint16_t start_column, end_column;
     normalized_selection(selection, &start_row, &start_column, &end_row, &end_column);
+    uint32_t scrollback = term_scrollback_count(terminal);
+    uint32_t top = scrollback - scroll_offset;
     int cell_width = term_renderer_cell_width(renderer);
     int cell_height = term_renderer_cell_height(renderer);
-    for (uint16_t row = start_row; row <= end_row; row++) {
+    for (uint32_t row = start_row; row <= end_row; row++) {
+        if (row < top || row >= top + term_rows(terminal)) {
+            if (row == UINT32_MAX) break;
+            continue;
+        }
+        uint32_t visible_row = row - top;
         uint16_t first = row == start_row ? start_column : 0;
         uint16_t last = row == end_row ? end_column : (uint16_t)(term_columns(terminal) - 1);
         term_renderer_blend_rect(renderer,
                                  (int)first * cell_width,
-                                 (int)row * cell_height,
+                                 (int)visible_row * cell_height,
                                  (int)(last - first + 1) * cell_width,
                                  cell_height,
                                  70, 120, 220, 90);
-        if (row == UINT16_MAX) break;
+        if (row == UINT32_MAX) break;
     }
 }
 
@@ -565,7 +597,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *
                                        row * term_renderer_cell_height(renderer), line);
         }
     }
-    render_selection_overlay(renderer, terminal, selection);
+    render_selection_overlay(renderer, terminal, selection, scroll_offset);
     render_search_overlay(renderer, terminal, search, scroll_offset);
 
     if (presenter->use_window_surface) {
@@ -733,6 +765,7 @@ int aegis_platform_run(int argc, char **argv)
     bool dirty = true;
     uint16_t scroll_offset = 0;
     uint16_t previous_scrollback_count = term_scrollback_count(terminal);
+    uint32_t previous_scrollback_epoch = term_scrollback_epoch(terminal);
     uint32_t mouse_buttons = 0;
     SelectionState selection = {0};
     ImeState ime = {0};
@@ -837,7 +870,8 @@ int aegis_platform_run(int argc, char **argv)
                     selection.active = true;
                     selection.dragging = true;
                     selection.anchor_column = mouse_cell_coordinate(event.button.x, term_renderer_cell_width(renderer), term_columns(terminal));
-                    selection.anchor_row = mouse_cell_coordinate(event.button.y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    uint16_t view_row = mouse_cell_coordinate(event.button.y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    selection.anchor_row = logical_row_for_view(terminal, scroll_offset, view_row);
                     selection.current_column = selection.anchor_column;
                     selection.current_row = selection.anchor_row;
                     dirty = true;
@@ -854,7 +888,8 @@ int aegis_platform_run(int argc, char **argv)
                 bool shift_override = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
                 if (event.button.button == SDL_BUTTON_LEFT && selection.dragging) {
                     selection.current_column = mouse_cell_coordinate(event.button.x, term_renderer_cell_width(renderer), term_columns(terminal));
-                    selection.current_row = mouse_cell_coordinate(event.button.y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    uint16_t view_row = mouse_cell_coordinate(event.button.y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    selection.current_row = logical_row_for_view(terminal, scroll_offset, view_row);
                     selection.dragging = false;
                     selection_finish(&selection, terminal, scroll_offset);
                     dirty = true;
@@ -867,7 +902,8 @@ int aegis_platform_run(int argc, char **argv)
             } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
                 if (selection.dragging) {
                     selection.current_column = mouse_cell_coordinate(event.motion.x, term_renderer_cell_width(renderer), term_columns(terminal));
-                    selection.current_row = mouse_cell_coordinate(event.motion.y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    uint16_t view_row = mouse_cell_coordinate(event.motion.y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    selection.current_row = logical_row_for_view(terminal, scroll_offset, view_row);
                     dirty = true;
                 } else {
                     uint32_t modes = term_modes(terminal);
@@ -916,6 +952,8 @@ int aegis_platform_run(int argc, char **argv)
                         term_resize(terminal, columns, rows) &&
                         term_renderer_resize(renderer, columns, rows)) {
                         posix_pty_resize(&pty, columns, rows);
+                        selection.active = false;
+                        selection.dragging = false;
                         if (!presenter.use_window_surface) {
                             SDL_DestroyTexture(presenter.texture);
                             presenter.texture = presenter_create_texture(&presenter, renderer);
@@ -931,12 +969,22 @@ int aegis_platform_run(int argc, char **argv)
         read_pty_stream(terminal, &pty, stream);
         uint32_t events = term_take_events(terminal);
         uint16_t current_scrollback_count = term_scrollback_count(terminal);
-        if (scroll_offset != 0 && current_scrollback_count > previous_scrollback_count) {
-            uint16_t added = (uint16_t)(current_scrollback_count - previous_scrollback_count);
-            uint32_t anchored = (uint32_t)scroll_offset + added;
+        uint32_t current_scrollback_epoch = term_scrollback_epoch(terminal);
+        uint32_t pushes = current_scrollback_epoch - previous_scrollback_epoch;
+        int32_t count_delta = (int32_t)current_scrollback_count - (int32_t)previous_scrollback_count;
+        uint32_t evictions = 0;
+        if (pushes != 0 && count_delta >= 0 && (uint32_t)count_delta <= pushes) {
+            evictions = pushes - (uint32_t)count_delta;
+        }
+        if (scroll_offset != 0 && pushes != 0) {
+            uint32_t anchored = (uint32_t)scroll_offset + pushes;
             scroll_offset = anchored > current_scrollback_count ? current_scrollback_count : (uint16_t)anchored;
         }
+        if (evictions != 0) {
+            (void)adjust_selection_for_eviction(&selection, evictions);
+        }
         previous_scrollback_count = current_scrollback_count;
+        previous_scrollback_epoch = current_scrollback_epoch;
         if (term_screen(terminal) == TERM_SCREEN_ALTERNATE) {
             scroll_offset = 0;
         } else if (scroll_offset > current_scrollback_count) {
@@ -944,10 +992,6 @@ int aegis_platform_run(int argc, char **argv)
         }
         if ((events & TERM_EVENT_TITLE_CHANGED) != 0) {
             (void)SDL_SetWindowTitle(window, term_title(terminal));
-        }
-        if ((events & (TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_SCROLLBACK_CHANGED)) != 0 && selection.active) {
-            selection.active = false;
-            selection.dragging = false;
         }
         if ((events & (TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCROLLBACK_CHANGED)) != 0) {
             dirty = true;

@@ -171,6 +171,7 @@ static void push_scrollback_row(TermTerminal *terminal, uint16_t row)
     }
     memcpy(destination, source, (size_t)terminal->max_columns * sizeof(TermCell));
     terminal->scrollback_length[slot] = terminal->columns;
+    terminal->scrollback_epoch++;
     terminal->events |= TERM_EVENT_SCROLLBACK_CHANGED;
 }
 

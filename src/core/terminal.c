@@ -237,6 +237,11 @@ uint16_t term_scrollback_count(const TermTerminal *terminal)
     return terminal->scrollback_count;
 }
 
+uint32_t term_scrollback_epoch(const TermTerminal *terminal)
+{
+    return terminal == NULL ? 0u : terminal->scrollback_epoch;
+}
+
 const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t line_index, uint16_t column)
 {
     if (terminal == NULL || line_index >= terminal->scrollback_count || column >= terminal->max_columns) {
@@ -330,6 +335,99 @@ static void normalize_selection(uint16_t *start_row, uint16_t *start_column, uin
         *end_row = row;
         *end_column = column;
     }
+}
+
+
+static const TermCell *logical_cell_at(const TermTerminal *terminal, uint32_t line_index, uint16_t column)
+{
+    if (column >= terminal->columns) {
+        return NULL;
+    }
+    if (line_index < terminal->scrollback_count) {
+        return term_scrollback_cell_at(terminal, (uint16_t)line_index, column);
+    }
+    uint32_t row = line_index - terminal->scrollback_count;
+    if (row >= terminal->rows) {
+        return NULL;
+    }
+    return term_cell_at(terminal, (uint16_t)row, column);
+}
+
+static void normalize_logical_selection(uint32_t *start_row, uint16_t *start_column,
+                                        uint32_t *end_row, uint16_t *end_column)
+{
+    if (*start_row > *end_row || (*start_row == *end_row && *start_column > *end_column)) {
+        uint32_t row = *start_row;
+        uint16_t column = *start_column;
+        *start_row = *end_row;
+        *start_column = *end_column;
+        *end_row = row;
+        *end_column = column;
+    }
+}
+
+size_t term_logical_copy_text(const TermTerminal *terminal,
+                              uint32_t start_row, uint16_t start_column,
+                              uint32_t end_row, uint16_t end_column,
+                              uint8_t *destination, size_t capacity)
+{
+    if (terminal == NULL || start_column >= terminal->columns || end_column >= terminal->columns) {
+        return 0;
+    }
+    uint32_t total = (uint32_t)terminal->scrollback_count + terminal->rows;
+    if (start_row >= total || end_row >= total) {
+        return 0;
+    }
+    normalize_logical_selection(&start_row, &start_column, &end_row, &end_column);
+
+    size_t required = 0;
+    for (uint32_t row = start_row; row <= end_row; row++) {
+        uint16_t first = row == start_row ? start_column : 0;
+        uint16_t last = row == end_row ? end_column : (uint16_t)(terminal->columns - 1);
+        uint16_t used_last = first;
+        bool any = false;
+        for (uint16_t column = first; column <= last; column++) {
+            const TermCell *cell = logical_cell_at(terminal, row, column);
+            if (cell == NULL || cell->continuation) {
+                if (column == UINT16_MAX) break;
+                continue;
+            }
+            if (cell->scalar != ' ' && cell->scalar != 0) {
+                used_last = column;
+                any = true;
+            }
+            if (column == UINT16_MAX) break;
+        }
+        for (uint16_t column = first; any && column <= last && column <= used_last; column++) {
+            const TermCell *cell = logical_cell_at(terminal, row, column);
+            if (cell == NULL || cell->continuation) {
+                if (column == UINT16_MAX) break;
+                continue;
+            }
+            uint32_t scalars[TERM_COMPOSED_MAX_SCALARS];
+            size_t scalar_count = term_cell_grapheme(terminal, cell, scalars, TERM_COMPOSED_MAX_SCALARS);
+            for (size_t scalar_index = 0; scalar_index < scalar_count; scalar_index++) {
+                uint8_t encoded[4];
+                size_t length = term_utf8_encode(scalars[scalar_index], encoded);
+                if (destination != NULL && required + length < capacity) {
+                    memcpy(destination + required, encoded, length);
+                }
+                required += length;
+            }
+            if (column == UINT16_MAX) break;
+        }
+        if (row != end_row) {
+            if (destination != NULL && required + 1 < capacity) {
+                destination[required] = '\n';
+            }
+            required++;
+        }
+        if (row == UINT32_MAX) break;
+    }
+    if (destination != NULL && capacity != 0) {
+        destination[required < capacity ? required : capacity - 1] = '\0';
+    }
+    return required;
 }
 
 size_t term_view_copy_text(const TermTerminal *terminal, uint16_t scroll_offset,

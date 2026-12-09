@@ -53,6 +53,6 @@ The current formal verification is foundational, not complete.
 - Complete xterm/VT compatibility, including every private mode and modifyOtherKeys edge.
 - End-to-end behavior with a real ibus/fcitx IME daemon.
 - Complex-script shaping correctness beyond smoke-level pixel-change evidence.
-- Stable selection identity across scrollback insertion; current behavior conservatively invalidates selection after terminal content changes.
+- Selection identity across insert/delete-line operations inside arbitrary scroll regions. Selection now uses logical scrollback/screen positions and survives ordinary scrolling, including scrollback eviction adjustment, but resize still invalidates it and arbitrary scroll-region row motion is not yet tracked.
 - FreeBSD Capsicum behavior and platform-specific PTY semantics.
 - Performance assertions in CI. Current benchmark output is diagnostic only.

@@ -654,6 +654,24 @@ static void test_xtmodkeys_is_not_sgr_and_reports_state(void)
     term_free(terminal);
 }
 
+
+static void test_logical_selection_copy_uses_stable_scrollback_positions(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "aa\r\nbb\r\ncc\r\ndd");
+    CHECK(term_scrollback_count(terminal) > 0);
+    CHECK(term_scrollback_epoch(terminal) >= term_scrollback_count(terminal));
+    uint8_t copied[64];
+    size_t length = term_logical_copy_text(terminal, 0, 0, 1, 1, copied, sizeof(copied));
+    CHECK(length == 5);
+    CHECK(memcmp(copied, "aa\nbb", 5) == 0);
+    uint32_t last = (uint32_t)term_scrollback_count(terminal) + term_rows(terminal) - 1u;
+    length = term_logical_copy_text(terminal, last, 0, last, 1, copied, sizeof(copied));
+    CHECK(length == 2);
+    CHECK(memcmp(copied, "dd", 2) == 0);
+    term_free(terminal);
+}
+
 int main(void)
 {
     test_plain_text();
@@ -701,6 +719,7 @@ int main(void)
     test_clipboard_and_hyperlink_osc_are_not_trusted();
     test_modify_other_keys_encoding();
     test_xtmodkeys_is_not_sgr_and_reports_state();
+    test_logical_selection_copy_uses_stable_scrollback_positions();
     puts("termcore behavior tests passed");
     return 0;
 }
