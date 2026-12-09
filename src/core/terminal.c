@@ -1257,7 +1257,7 @@ void terminal_restore_cursor(TermTerminal *terminal)
     if (!saved->valid) {
         terminal->cursor = (TermCellPoint){0, 0};
         terminal->wrap_pending = false;
-        terminal->modes &= (uint32_t)~TERM_MODE_ORIGIN;
+        terminal->modes &= ~TERM_MODE_ORIGIN;
         terminal->pen.attrs = TERM_ATTR_NONE;
         terminal->pen.foreground = 0;
         terminal->pen.background = 0;
@@ -1271,7 +1271,7 @@ void terminal_restore_cursor(TermTerminal *terminal)
     clamp_cursor(terminal, &terminal->cursor);
     terminal->wrap_pending = saved->wrap_pending;
     if (saved->origin_mode) terminal->modes |= TERM_MODE_ORIGIN;
-    else terminal->modes &= (uint32_t)~TERM_MODE_ORIGIN;
+    else terminal->modes &= ~TERM_MODE_ORIGIN;
     terminal->gl_charset = saved->gl_charset;
     terminal->single_shift = saved->single_shift;
     memcpy(terminal->gsets, saved->gsets, sizeof(terminal->gsets));
@@ -1741,7 +1741,7 @@ static void change_mouse_encoding_mode(TermTerminal *terminal, TermMode mode, bo
         change_mode(terminal, mode, false);
         return;
     }
-    uint32_t all = (uint32_t)(TERM_MODE_MOUSE_UTF8 | TERM_MODE_MOUSE_SGR | TERM_MODE_MOUSE_URXVT);
+    TermMode all = TERM_MODE_MOUSE_UTF8 | TERM_MODE_MOUSE_SGR | TERM_MODE_MOUSE_URXVT;
     terminal->modes &= ~all;
     terminal->modes |= (uint32_t)mode;
 }
@@ -1759,7 +1759,7 @@ static void change_column_mode(TermTerminal *terminal, bool enabled)
     bool resized = target_columns != terminal->columns;
     if (resized && !term_resize(terminal, target_columns, terminal->rows)) return;
     if (enabled) terminal->modes |= TERM_MODE_132_COLUMNS;
-    else terminal->modes &= (uint32_t)~TERM_MODE_132_COLUMNS;
+    else terminal->modes &= ~TERM_MODE_132_COLUMNS;
     if (resized) terminal->events |= TERM_EVENT_SIZE_CHANGED;
 }
 

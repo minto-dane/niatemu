@@ -450,6 +450,20 @@ static void test_mode67_controls_backarrow_key(void)
     term_free(terminal);
 }
 
+static void test_low_mode_reset_preserves_high_mode_bits(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\x1b[?1037h\x1b=");
+    CHECK((term_modes(terminal) & TERM_MODE_APPLICATION_KEYPAD) != 0);
+    CHECK((term_modes(terminal) & TERM_MODE_DELETE_SENDS_DEL) != 0);
+    write_text(terminal, "\x1b>");
+    CHECK((term_modes(terminal) & TERM_MODE_APPLICATION_KEYPAD) == 0);
+    CHECK((term_modes(terminal) & TERM_MODE_DELETE_SENDS_DEL) != 0);
+    write_text(terminal, "\x1b[?3h\x1b[?3l");
+    CHECK((term_modes(terminal) & TERM_MODE_DELETE_SENDS_DEL) != 0);
+    term_free(terminal);
+}
+
 static void test_mode66_controls_application_keypad(void)
 {
     TermTerminal *terminal = make_terminal(8, 2);
@@ -1777,6 +1791,7 @@ int main(void)
     test_delete_key_mode1037();
     test_keyboard_action_and_newline_modes();
     test_mode67_controls_backarrow_key();
+    test_low_mode_reset_preserves_high_mode_bits();
     test_mode66_controls_application_keypad();
     test_mode1046_gates_alternate_screen_switching();
     test_synchronized_output_mode_state_and_completion_event();

@@ -57,3 +57,5 @@ The current formal verification is foundational, not complete.
 - Selection identity across insert/delete-line operations inside arbitrary scroll regions. Selection now uses logical scrollback/screen positions and survives ordinary scrolling, including scrollback eviction adjustment, but resize still invalidates it and arbitrary scroll-region row motion is not yet tracked.
 - FreeBSD Capsicum behavior and platform-specific PTY semantics.
 - Performance assertions in CI. Current benchmark output is diagnostic only.
+
+Regression coverage also verifies that resetting low-numbered modes preserves high-numbered 64-bit mode state, preventing integer-width truncation from erasing unrelated keyboard/window modes.

@@ -219,7 +219,7 @@ static void parser_escape_final(TermTerminal *terminal, uint8_t byte)
             terminal->modes |= TERM_MODE_APPLICATION_KEYPAD;
             break;
         case '>':
-            terminal->modes &= ~(uint32_t)TERM_MODE_APPLICATION_KEYPAD;
+            terminal->modes &= ~TERM_MODE_APPLICATION_KEYPAD;
             break;
         case 'n':
             terminal->gl_charset = 2;
