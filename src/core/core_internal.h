@@ -87,7 +87,7 @@ typedef struct TermSavedCursor {
     TermColor background;
 } TermSavedCursor;
 
-#define TERM_XTSAVE_SLOTS 18u
+#define TERM_XTSAVE_SLOTS 20u
 
 struct TermTerminal {
     uint16_t columns;
@@ -101,12 +101,16 @@ struct TermTerminal {
 
     TermCell *normal_screen;
     uint16_t *normal_order;
+    uint8_t *normal_wrapped;
     TermCell *alternate_screen;
     uint16_t *alternate_order;
+    uint8_t *alternate_wrapped;
     TermCell *screen;
     uint16_t *screen_order;
+    uint8_t *screen_wrapped;
     TermCell *scrollback;
     uint16_t *scrollback_length;
+    uint8_t *scrollback_wrapped;
 
     TermScreen active_screen;
     TermCellPoint cursor;
@@ -275,6 +279,7 @@ void terminal_line_feed(TermTerminal *terminal);
 void terminal_reverse_index(TermTerminal *terminal);
 void terminal_carriage_return(TermTerminal *terminal);
 void terminal_backspace(TermTerminal *terminal);
+bool terminal_cursor_back_one(TermTerminal *terminal);
 void terminal_tab(TermTerminal *terminal);
 bool terminal_tab_stop_get(const TermTerminal *terminal, uint16_t column);
 void terminal_tab_stop_set(TermTerminal *terminal, uint16_t column, bool enabled);

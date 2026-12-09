@@ -100,6 +100,8 @@ typedef enum TermMode {
     TERM_MODE_MOUSE_URXVT = 1u << 14,
     TERM_MODE_MOUSE_PIXELS = 1u << 15,
     TERM_MODE_LEFT_RIGHT_MARGINS = 1u << 16,
+    TERM_MODE_REVERSE_WRAP = 1u << 17,
+    TERM_MODE_REVERSE_WRAP_EXTENDED = 1u << 18,
 } TermMode;
 
 typedef enum TermCursorStyle {

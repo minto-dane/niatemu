@@ -699,6 +699,56 @@ static void test_save_restore_restores_rendition_and_origin_mode(void)
     term_free(terminal);
 }
 
+static void test_wrapped_lines_copy_as_one_logical_line(void)
+{
+    TermTerminal *terminal = make_terminal(5, 3);
+    write_text(terminal, "abcdef");
+    uint8_t copy[32];
+    size_t length = term_logical_copy_text(terminal, 0, 0, 1, 4, copy, sizeof(copy));
+    CHECK(length == 6);
+    CHECK(memcmp(copy, "abcdef", 6) == 0);
+    term_free(terminal);
+
+    terminal = make_terminal(5, 3);
+    write_text(terminal, "abc\r\ndef");
+    length = term_logical_copy_text(terminal, 0, 0, 1, 4, copy, sizeof(copy));
+    CHECK(length == 7);
+    CHECK(memcmp(copy, "abc\ndef", 7) == 0);
+    term_free(terminal);
+
+    terminal = make_terminal(5, 2);
+    write_text(terminal, "abcdefghijklmno");
+    length = term_logical_copy_text(terminal, 0, 0, 1, 4, copy, sizeof(copy));
+    CHECK(length == 10);
+    CHECK(memcmp(copy, "abcdefghij", 10) == 0);
+    term_free(terminal);
+}
+
+static void test_reverse_wrap_requires_wrapped_previous_line(void)
+{
+    TermTerminal *terminal = make_terminal(5, 3);
+    write_text(terminal, "abcdef\r\x08");
+    CHECK(term_cursor(terminal).row == 1 && term_cursor(terminal).column == 0);
+    term_free(terminal);
+
+    terminal = make_terminal(5, 3);
+    write_text(terminal, "\x1b[?45habcdef\r\x08");
+    CHECK(term_cursor(terminal).row == 0 && term_cursor(terminal).column == 4);
+    term_free(terminal);
+
+    terminal = make_terminal(5, 3);
+    write_text(terminal, "\x1b[?45habc\r\ndef\r\x08");
+    CHECK(term_cursor(terminal).row == 1 && term_cursor(terminal).column == 0);
+    term_free(terminal);
+
+    terminal = make_terminal(5, 3);
+    write_text(terminal, "\x1b[?1045h\x1b[2;1H\x08");
+    CHECK(term_cursor(terminal).row == 0 && term_cursor(terminal).column == 4);
+    write_text(terminal, "\x1b[1;1H\x08");
+    CHECK(term_cursor(terminal).row == 2 && term_cursor(terminal).column == 4);
+    term_free(terminal);
+}
+
 static void test_left_right_margins(void)
 {
     TermTerminal *terminal = make_terminal(10, 4);
@@ -1009,6 +1059,8 @@ int main(void)
     test_modify_other_keys_encoding();
     test_charset_locking_and_single_shifts();
     test_save_restore_restores_rendition_and_origin_mode();
+    test_reverse_wrap_requires_wrapped_previous_line();
+    test_wrapped_lines_copy_as_one_logical_line();
     test_left_right_margins();
     test_left_right_margin_partial_scrolling();
     test_private_mode_save_restore_and_report();

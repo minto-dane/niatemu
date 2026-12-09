@@ -75,6 +75,9 @@ void terminal_clear_range(TermTerminal *terminal, uint16_t row, uint16_t first, 
             break;
         }
     }
+    if (last >= terminal->columns - 1) {
+        terminal->screen_wrapped[terminal->screen_order[row]] = 0;
+    }
 }
 
 void terminal_clear_row(TermTerminal *terminal, uint16_t row)
@@ -86,6 +89,7 @@ void terminal_clear_row(TermTerminal *terminal, uint16_t row)
     for (uint16_t column = 0; column < terminal->max_columns; column++) {
         terminal_assign_cell(terminal, row, column, blank);
     }
+    terminal->screen_wrapped[terminal->screen_order[row]] = 0;
 }
 
 void terminal_reset_row_lengths(TermTerminal *terminal)
@@ -141,6 +145,7 @@ static void copy_screen_row(TermTerminal *terminal, uint16_t destination, uint16
         terminal_cell_unref(terminal, destination_row[column]);
     }
     memcpy(destination_row, source_row, (size_t)terminal->max_columns * sizeof(TermCell));
+    terminal->screen_wrapped[terminal->screen_order[destination]] = terminal->screen_wrapped[terminal->screen_order[source]];
 }
 
 static void push_scrollback_row(TermTerminal *terminal, uint16_t row)
@@ -167,6 +172,7 @@ static void push_scrollback_row(TermTerminal *terminal, uint16_t row)
         terminal_cell_unref(terminal, destination[column]);
     }
     memcpy(destination, source, (size_t)terminal->max_columns * sizeof(TermCell));
+    terminal->scrollback_wrapped[slot] = terminal->screen_wrapped[terminal->screen_order[row]];
     terminal->scrollback_length[slot] = terminal->columns;
     terminal->scrollback_epoch++;
     terminal->events |= TERM_EVENT_SCROLLBACK_CHANGED;
@@ -487,6 +493,7 @@ static uint16_t terminal_right_edge(const TermTerminal *terminal)
 
 static void terminal_wrap_return(TermTerminal *terminal)
 {
+    terminal->screen_wrapped[terminal->screen_order[terminal->cursor.row]] = 1;
     terminal->cursor.column = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0
         ? terminal->left_margin : 0;
     terminal->wrap_pending = false;
@@ -508,15 +515,57 @@ void terminal_carriage_return(TermTerminal *terminal)
     terminal->events |= TERM_EVENT_CURSOR_CHANGED;
 }
 
+static bool terminal_reverse_wrap_once(TermTerminal *terminal)
+{
+    if ((terminal->modes & TERM_MODE_AUTOWRAP) == 0 ||
+        (terminal->modes & (TERM_MODE_REVERSE_WRAP | TERM_MODE_REVERSE_WRAP_EXTENDED)) == 0) {
+        return false;
+    }
+    uint16_t left = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0 ? terminal->left_margin : 0;
+    if (terminal->cursor.column != left || terminal->cursor.row < terminal->scroll_top) {
+        return false;
+    }
+    if (terminal->cursor.row == terminal->scroll_top &&
+        (terminal->modes & TERM_MODE_REVERSE_WRAP_EXTENDED) == 0) {
+        return false;
+    }
+    if ((terminal->modes & TERM_MODE_REVERSE_WRAP_EXTENDED) != 0) {
+        terminal->cursor.row = terminal->cursor.row == terminal->scroll_top
+            ? terminal->scroll_bottom : (uint16_t)(terminal->cursor.row - 1u);
+    } else {
+        uint16_t previous = (uint16_t)(terminal->cursor.row - 1u);
+        if (terminal->screen_wrapped[terminal->screen_order[previous]] == 0) {
+            return false;
+        }
+        terminal->cursor.row = previous;
+    }
+    terminal->cursor.column = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0
+        ? terminal->right_margin : (uint16_t)(terminal->columns - 1);
+    return true;
+}
+
 void terminal_backspace(TermTerminal *terminal)
 {
     uint16_t left = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0 &&
         terminal->cursor.column >= terminal->left_margin ? terminal->left_margin : 0;
     if (terminal->cursor.column > left) {
         terminal->cursor.column--;
+    } else {
+        (void)terminal_reverse_wrap_once(terminal);
     }
     terminal->wrap_pending = false;
     terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+}
+
+bool terminal_cursor_back_one(TermTerminal *terminal)
+{
+    uint16_t left = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0 &&
+        terminal->cursor.column >= terminal->left_margin ? terminal->left_margin : 0;
+    if (terminal->cursor.column > left) {
+        terminal->cursor.column--;
+        return true;
+    }
+    return terminal_reverse_wrap_once(terminal);
 }
 
 void terminal_tab(TermTerminal *terminal)
