@@ -60,6 +60,13 @@ typedef struct SearchState {
     uint32_t match_line;
 } SearchState;
 
+typedef struct ViState {
+    bool active;
+    bool selecting;
+    uint32_t row;
+    uint16_t column;
+} ViState;
+
 typedef struct Presenter {
     SDL_Window *window;
     SDL_Renderer *renderer;
@@ -79,6 +86,7 @@ typedef struct SessionUiState {
     SelectionState selection;
     ImeState ime;
     SearchState search;
+    ViState vi;
     bool ime_key_suppresses_text;
     unsigned bell_flash_frames;
     unsigned notification_frames;
@@ -649,6 +657,43 @@ static void search_backspace(SearchState *search)
     search->query[search->query_length] = '\0';
 }
 
+static uint32_t logical_row_count(const TermTerminal *terminal)
+{
+    return term_scrollback_count(terminal) + term_rows(terminal);
+}
+
+static void vi_scroll_to_row(TermTerminal *terminal, const ViState *vi, uint16_t *scroll_offset)
+{
+    uint32_t scrollback = term_scrollback_count(terminal);
+    uint32_t top = scrollback - *scroll_offset;
+    uint32_t rows = term_rows(terminal);
+    if (vi->row < top) {
+        *scroll_offset = vi->row < scrollback ? (uint16_t)(scrollback - vi->row) : 0;
+    } else if (vi->row >= top + rows) {
+        uint32_t desired_top = vi->row - rows + 1u;
+        *scroll_offset = desired_top < scrollback ? (uint16_t)(scrollback - desired_top) : 0;
+    }
+}
+
+static void vi_move(TermTerminal *terminal, ViState *state, SelectionState *selection, int row_delta, int column_delta, uint16_t *scroll_offset, bool *dirty)
+{
+    uint32_t rows = logical_row_count(terminal);
+    int64_t row = (int64_t)state->row + row_delta;
+    int32_t column = (int32_t)state->column + column_delta;
+    if (row < 0) row = 0;
+    if ((uint64_t)row >= rows) row = rows != 0 ? (int64_t)rows - 1 : 0;
+    if (column < 0) column = 0;
+    if (column >= term_columns(terminal)) column = term_columns(terminal) - 1;
+    state->row = (uint32_t)row;
+    state->column = (uint16_t)column;
+    vi_scroll_to_row(terminal, state, scroll_offset);
+    if (state->selecting) {
+        selection->current_row = state->row;
+        selection->current_column = state->column;
+    }
+    *dirty = true;
+}
+
 static void jump_prompt(TermTerminal *terminal, uint16_t *scroll_offset, bool backward, bool *dirty)
 {
     uint16_t count = term_prompt_mark_count(terminal);
@@ -884,7 +929,7 @@ static void format_tab_bar(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
     }
 }
 
-static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search, const HyperlinkPrompt *hyperlink_prompt, const char *notification, const char *tab_bar, bool bell_flash)
+static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search, const HyperlinkPrompt *hyperlink_prompt, const ViState *vi, const char *notification, const char *tab_bar, bool bell_flash)
 {
     if (!term_renderer_draw_scrolled(renderer, terminal, scroll_offset)) {
         return false;
@@ -942,6 +987,17 @@ static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *
         int length = snprintf(line, sizeof(line), "Notification: %s", notification);
         if (length > 0) {
             term_renderer_draw_preedit(renderer, 0, row, line);
+        }
+    }
+    if (vi != NULL && vi->active) {
+        uint32_t scrollback = term_scrollback_count(terminal);
+        uint32_t top = scrollback - scroll_offset;
+        if (vi->row >= top && vi->row < top + term_rows(terminal)) {
+            int x = (int)vi->column * term_renderer_cell_width(renderer);
+            int y = (int)(vi->row - top) * term_renderer_cell_height(renderer);
+            term_renderer_blend_rect(renderer, x, y,
+                                     term_renderer_cell_width(renderer), term_renderer_cell_height(renderer),
+                                     220, 180, 40, 90);
         }
     }
     render_selection_overlay(renderer, terminal, selection, scroll_offset);
@@ -1225,6 +1281,7 @@ int aegis_platform_run(int argc, char **argv)
 #define selection ui.selection
 #define ime ui.ime
 #define search ui.search
+#define vi ui.vi
 #define ime_key_suppresses_text ui.ime_key_suppresses_text
 #define bell_flash_frames ui.bell_flash_frames
 #define notification_frames ui.notification_frames
@@ -1259,7 +1316,7 @@ int aegis_platform_run(int argc, char **argv)
                     ime.active = false;
                     ime.text[0] = '\0';
                     ime.candidate_count = 0;
-                    if (!ime_key_suppresses_text && (term_modes(terminal) & TERM_MODE_KEYBOARD_LOCKED) == 0) {
+                    if (!vi.active && !ime_key_suppresses_text && (term_modes(terminal) & TERM_MODE_KEYBOARD_LOCKED) == 0) {
                         write_bytes(&pty, event.text.text, strlen(event.text.text));
                     }
                     ime_key_suppresses_text = false;
@@ -1309,6 +1366,17 @@ int aegis_platform_run(int argc, char **argv)
                         hyperlink_prompt.active = false;
                     } else if (event.key.key == SDLK_N || event.key.key == SDLK_ESCAPE) {
                         hyperlink_prompt.active = false;
+                    }
+                    dirty = true;
+                } else if (ctrl && shift && event.key.key == SDLK_SPACE) {
+                    vi.active = !vi.active;
+                    vi.selecting = false;
+                    if (vi.active) {
+                        TermCellPoint cursor = term_cursor(terminal);
+                        vi.row = term_scrollback_count(terminal) + cursor.row;
+                        vi.column = cursor.column;
+                        selection.active = false;
+                        selection.dragging = false;
                     }
                     dirty = true;
                 } else if (ctrl && shift && event.key.key == SDLK_F) {
@@ -1389,6 +1457,48 @@ int aegis_platform_run(int argc, char **argv)
                             break;
                         }
                     }
+                } else if (vi.active) {
+                    ime_key_suppresses_text = true;
+                    if (event.key.key == SDLK_ESCAPE) {
+                        vi.active = false;
+                        vi.selecting = false;
+                    } else if (event.key.key == SDLK_H) {
+                        vi_move(terminal, &vi, &selection, 0, -1, &scroll_offset, &dirty);
+                    } else if (event.key.key == SDLK_L) {
+                        vi_move(terminal, &vi, &selection, 0, 1, &scroll_offset, &dirty);
+                    } else if (event.key.key == SDLK_J) {
+                        vi_move(terminal, &vi, &selection, 1, 0, &scroll_offset, &dirty);
+                    } else if (event.key.key == SDLK_K) {
+                        vi_move(terminal, &vi, &selection, -1, 0, &scroll_offset, &dirty);
+                    } else if (event.key.key == SDLK_HOME) {
+                        vi.row = 0;
+                        vi_scroll_to_row(terminal, &vi, &scroll_offset);
+                    } else if (event.key.key == SDLK_END) {
+                        vi.row = logical_row_count(terminal) - 1u;
+                        vi_scroll_to_row(terminal, &vi, &scroll_offset);
+                    } else if (event.key.key == SDLK_V) {
+                        if (!vi.selecting) {
+                            vi.selecting = true;
+                            selection.active = true;
+                            selection.dragging = false;
+                            selection.anchor_row = vi.row;
+                            selection.anchor_column = vi.column;
+                            selection.current_row = vi.row;
+                            selection.current_column = vi.column;
+                        } else {
+                            vi.selecting = false;
+                        }
+                    } else if (event.key.key == SDLK_Y) {
+                        if (vi.selecting || selection.active) {
+                            selection.current_row = vi.row;
+                            selection.current_column = vi.column;
+                            selection_finish(&selection, terminal, scroll_offset);
+                        }
+                        vi.selecting = false;
+                    } else if (event.key.key == SDLK_SLASH) {
+                        search.active = true;
+                    }
+                    dirty = true;
                 } else if (ctrl && shift && event.key.key == SDLK_Z) {
                     jump_prompt(terminal, &scroll_offset, true, &dirty);
                 } else if (ctrl && shift && event.key.key == SDLK_X) {
@@ -1562,6 +1672,8 @@ int aegis_platform_run(int argc, char **argv)
         }
         if (evictions != 0) {
             (void)adjust_selection_for_eviction(&selection, evictions);
+            if (vi.row < evictions) vi.row = 0;
+            else vi.row -= evictions;
         }
         previous_scrollback_count = current_scrollback_count;
         previous_scrollback_epoch = current_scrollback_epoch;
@@ -1654,7 +1766,7 @@ int aegis_platform_run(int argc, char **argv)
             (void)SDL_SetTextInputArea(window, &input_area, cursor_x);
             char tab_bar[256];
             format_tab_bar(sessions, active_index, tab_bar, sizeof(tab_bar));
-            if (!present(&presenter, renderer, terminal, scroll_offset, &selection, &ime, &search, &hyperlink_prompt, notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0)) {
+            if (!present(&presenter, renderer, terminal, scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &vi, notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0)) {
                 fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());
                 running = false;
             }
@@ -1702,6 +1814,7 @@ int aegis_platform_run(int argc, char **argv)
 #undef selection
 #undef ime
 #undef search
+#undef vi
 #undef ime_key_suppresses_text
 #undef bell_flash_frames
 #undef notification_frames

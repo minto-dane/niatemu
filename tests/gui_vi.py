@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+application = Path(sys.argv[1]).resolve()
+
+def activate_window():
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        found = subprocess.run(
+            ["xdotool", "search", "--class", "aegis-term"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
+        ).stdout.split()
+        if found:
+            window = found[-1]
+            subprocess.run(["xdotool", "windowactivate", "--sync", window],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            return window
+        time.sleep(0.05)
+    raise RuntimeError("aegis-term window did not appear")
+
+def key(window, chord):
+    subprocess.run(["xdotool", "key", "--window", window, chord], check=True)
+
+def type_command(window, command):
+    subprocess.run(["xdotool", "type", "--window", window, "--delay", "10", command], check=True)
+    key(window, "Return")
+
+process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+try:
+    subprocess.run(["xsel", "--primary", "--clear"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    window = activate_window()
+    type_command(window, "echo vilineA")
+    type_command(window, "echo vilineB")
+    key(window, "ctrl+shift+space")
+    key(window, "k")
+    key(window, "v")
+    for _ in range(3):
+        key(window, "l")
+    key(window, "y")
+    deadline = time.time() + 3.0
+    copied = b""
+    while time.time() < deadline:
+        copied = subprocess.run(
+            ["xsel", "--primary", "--output"], stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, check=False,
+        ).stdout
+        if copied:
+            break
+        time.sleep(0.05)
+    if not copied:
+        raise AssertionError("vi selection copy left primary selection empty")
+finally:
+    process.terminate()
+    try:
+        process.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=1.0)
+print("real GUI vi-mode selection passed")
