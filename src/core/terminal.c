@@ -1278,7 +1278,7 @@ static void set_modify_key_mode(TermTerminal *terminal, unsigned category, bool 
         terminal->modify_key_ignore[category] = 0;
         return;
     }
-    uint16_t limit = category == 0u ? 16u : (category == 4u ? 3u : 4u);
+    uint16_t limit = category == 0u ? 16u : (category == 4u ? 4u : 5u);
     if (value < limit) {
         terminal->modify_key_modes[category] = (int8_t)value;
         terminal->modify_key_ignore[category] = category == 0u ? 0 : ignore;

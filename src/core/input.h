@@ -55,6 +55,8 @@ size_t term_encode_modified_key(uint32_t scalar, uint8_t modifiers, unsigned mod
 size_t term_encode_modified_key_options(uint32_t scalar, uint8_t modifiers,
                                         const TermModifiedKeyOptions *options,
                                         uint8_t *destination, size_t capacity);
+size_t term_encode_xterm_keysym(uint32_t keysym, uint8_t modifiers, bool csi_u_format,
+                                uint8_t *destination, size_t capacity);
 typedef struct TermSpecialKeyOptions {
     int modify_cursor_keys;
     int modify_function_keys;

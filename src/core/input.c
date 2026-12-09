@@ -217,6 +217,20 @@ static size_t write_mode_special(uint8_t *destination, size_t capacity,
     return length < 0 ? 0 : write_bytes(destination, capacity, formatted, (size_t)length);
 }
 
+size_t term_encode_xterm_keysym(uint32_t keysym, uint8_t modifiers, bool csi_u_format,
+                                uint8_t *destination, size_t capacity)
+{
+    if ((modifiers & ~(TERM_KEYMOD_SHIFT | TERM_KEYMOD_ALT | TERM_KEYMOD_CTRL)) != 0 ||
+        keysym < 0xfd00u || keysym > 0xffffu) {
+        return 0;
+    }
+    uint32_t scalar = keysym - 0x1d00u;
+    unsigned modifier = xterm_modifier(modifiers);
+    if (modifier == 0) modifier = 1;
+    return write_modified_scalar(scalar, modifier, csi_u_format, destination, capacity);
+}
+
+
 size_t term_encode_key(TermKey key, uint8_t modifiers, bool application_cursor,
                        uint8_t *destination, size_t capacity)
 {

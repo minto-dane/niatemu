@@ -694,6 +694,13 @@ static void test_key_category_modifier_encoding(void)
     length = term_encode_key_options(TERM_KEY_F1, TERM_KEYMOD_CTRL, false, &options, encoded, sizeof(encoded));
     CHECK(length == strlen("\x1b[27;5;58046~"));
     CHECK(memcmp(encoded, "\x1b[27;5;58046~", length) == 0);
+
+    length = term_encode_xterm_keysym(0xffb1u, TERM_KEYMOD_ALT, false, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[27;3;58033~"));
+    CHECK(memcmp(encoded, "\x1b[27;3;58033~", length) == 0);
+    length = term_encode_xterm_keysym(0xff1bu, 0, true, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[57883;1u"));
+    CHECK(memcmp(encoded, "\x1b[57883;1u", length) == 0);
 }
 
 static void test_xtmodkeys_key_categories_are_stateful(void)
@@ -703,11 +710,14 @@ static void test_xtmodkeys_key_categories_are_stateful(void)
     CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_FUNCTION) == 2);
     CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_KEYPAD) == 0);
 
-    write_text(terminal, "\x1b[>1;0m\x1b[>2;3:4m\x1b[>1;1f");
+    write_text(terminal, "\x1b[>1;0m\x1b[>2;3:4m\x1b[>1;1f\x1b[>3;4m\x1b[>6;4m\x1b[>7;4m");
     CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_CURSOR) == 0);
     CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_FUNCTION) == 3);
     CHECK(term_modify_key_ignore(terminal, TERM_KEY_CATEGORY_FUNCTION) == 4);
     CHECK(term_format_key_mode(terminal, TERM_KEY_CATEGORY_CURSOR) == 1);
+    CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_KEYPAD) == 4);
+    CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_MODIFIER) == 4);
+    CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_SPECIAL) == 4);
 
     write_text(terminal, "\x1b[?1m\x1b[?2m\x1b[>1g");
     uint8_t output[128];

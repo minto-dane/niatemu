@@ -155,3 +155,12 @@ if weston_prog.found()
     timeout: 15,
   )
 endif
+python3_prog = find_program('python3', required: false)
+tmux_prog = find_program('tmux', required: false)
+if python3_prog.found() and tmux_prog.found()
+  test('tmux differential terminal behavior',
+    python3_prog,
+    args: [meson.project_source_root() / 'tests/differential_tmux.py'],
+    timeout: 30,
+  )
+endif

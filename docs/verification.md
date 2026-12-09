@@ -23,6 +23,7 @@ The dependency setup script also downloads and hash-checks `tla2tools.jar`. CBMC
 - `Wayland runtime smoke`: starts Weston with its headless backend, starts the real executable through SDL's Wayland driver, and requires it to remain alive without stderr output for a bounded startup window.
 - ASan/UBSan builds run the behavior tests when configured with `-Db_sanitize=address,undefined`.
 - `fuzz-core` consumes arbitrary bytes and checks terminal invariants after input and repeated resizes.
+- `tmux differential terminal behavior`: compares final visible cells, cursor position, and ordinary scrollback count with tmux for unambiguous cursor movement, insertion/deletion, scroll-region, origin-mode, wrapping, alternate-screen, and save/restore cases. tmux is used as a limited oracle only where its semantics match xterm behavior.
 
 Manual GUI evidence on Linux/X11 additionally checked typed shell input/output, colors, cursor visibility, Unicode/emoji rendering, mouse reporting in `tmux`, alternate-screen behavior in `vim`, `less`, `htop`, and `tmux`, resize, and `/proc/<pid>/status` showing `Seccomp: 2` while the application remained functional. It also checked configured light-theme rendering/font sizing and a remapped ANSI color, visible visual-bell flash, OSC 8 underline rendering, ctrl-click explicit confirmation, cancellation with `n`, and confirmed opening through the pre-sandbox URL broker using a test `xdg-open` while the UI remained under `Seccomp: 2`.
 
@@ -50,7 +51,7 @@ The current formal verification is foundational, not complete.
 
 ## Known unverified or incomplete behavior
 
-- Complete xterm/VT compatibility, including every private mode. `modifyOtherKeys` modes, format selection, ignore subparameters, state queries, and cursor/function-key modes -1 through 4 are implemented, but keypad/modifier/special-key platform encoding and some obsolete legacy keyboard interactions remain incomplete.
+- Complete xterm/VT compatibility, including every private mode. `modifyOtherKeys` modes, format selection, ignore subparameters, state queries, cursor/function-key modes -1 through 4, and keypad/modifier/special-key extended mode 4 are implemented, but non-extended keypad/modifier/special-key legacy keyboard interactions and XKB edge cases remain incomplete.
 - End-to-end behavior with a real ibus/fcitx IME daemon.
 - Complex-script shaping correctness beyond smoke-level pixel-change evidence.
 - Selection identity across insert/delete-line operations inside arbitrary scroll regions. Selection now uses logical scrollback/screen positions and survives ordinary scrolling, including scrollback eviction adjustment, but resize still invalidates it and arbitrary scroll-region row motion is not yet tracked.

@@ -98,6 +98,73 @@ static bool keypad_key(uint32_t key, char *normal, char *application)
 }
 
 
+static uint32_t keypad_keysym(uint32_t key)
+{
+    switch (key) {
+    case SDLK_KP_ENTER: return 0xff8du;
+    case SDLK_KP_MULTIPLY: return 0xffaau;
+    case SDLK_KP_PLUS: return 0xffabu;
+    case SDLK_KP_COMMA: return 0xffacu;
+    case SDLK_KP_MINUS: return 0xffadu;
+    case SDLK_KP_PERIOD: return 0xffaeu;
+    case SDLK_KP_DIVIDE: return 0xffafu;
+    case SDLK_KP_0: return 0xffb0u;
+    case SDLK_KP_1: return 0xffb1u;
+    case SDLK_KP_2: return 0xffb2u;
+    case SDLK_KP_3: return 0xffb3u;
+    case SDLK_KP_4: return 0xffb4u;
+    case SDLK_KP_5: return 0xffb5u;
+    case SDLK_KP_6: return 0xffb6u;
+    case SDLK_KP_7: return 0xffb7u;
+    case SDLK_KP_8: return 0xffb8u;
+    case SDLK_KP_9: return 0xffb9u;
+    default: return 0;
+    }
+}
+
+static uint32_t special_key_keysym(uint32_t key)
+{
+    switch (key) {
+    case SDLK_BACKSPACE: return 0xff08u;
+    case SDLK_TAB: return 0xff09u;
+    case SDLK_RETURN:
+    case SDLK_RETURN2: return 0xff0du;
+    case SDLK_ESCAPE: return 0xff1bu;
+    case SDLK_DELETE: return 0xffffu;
+    default: return 0;
+    }
+}
+
+static uint32_t modifier_key_keysym(uint32_t key)
+{
+    switch (key) {
+    case SDLK_LSHIFT: return 0xffe1u;
+    case SDLK_RSHIFT: return 0xffe2u;
+    case SDLK_LCTRL: return 0xffe3u;
+    case SDLK_RCTRL: return 0xffe4u;
+    case SDLK_LALT: return 0xffe9u;
+    case SDLK_RALT: return 0xffeau;
+    default: return 0;
+    }
+}
+
+static bool write_extended_keysym(TermTerminal *terminal, PosixPty *pty, unsigned category,
+                                  uint32_t keysym, uint8_t modifiers, bool *suppress_text_input)
+{
+    if (keysym == 0 || term_modify_key_mode(terminal, category) < 4) {
+        return false;
+    }
+    modifiers = (uint8_t)(modifiers & ~(uint8_t)term_modify_key_ignore(terminal, category));
+    uint8_t encoded[48];
+    size_t length = term_encode_xterm_keysym(keysym, modifiers,
+                                             term_format_key_mode(terminal, category) != 0,
+                                             encoded, sizeof(encoded));
+    if (length == 0) return false;
+    write_bytes(pty, encoded, length);
+    if (suppress_text_input != NULL) *suppress_text_input = true;
+    return true;
+}
+
 static bool ordinary_key_scalar(const SDL_KeyboardEvent *key, uint32_t *scalar_out)
 {
     if ((key->key & (SDLK_EXTENDED_MASK | SDLK_SCANCODE_MASK)) != 0) {
@@ -133,9 +200,28 @@ static bool write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardE
     bool alt = (key->mod & SDL_KMOD_ALT) != 0;
     bool shift = (key->mod & SDL_KMOD_SHIFT) != 0;
 
+    uint8_t key_modifiers = 0;
+    if (shift) key_modifiers |= TERM_KEYMOD_SHIFT;
+    if (alt) key_modifiers |= TERM_KEYMOD_ALT;
+    if (ctrl) key_modifiers |= TERM_KEYMOD_CTRL;
+
     char keypad_normal = 0;
     char keypad_application = 0;
-    if (!ctrl && !alt && !shift && keypad_key(key->key, &keypad_normal, &keypad_application)) {
+    bool is_keypad_key = keypad_key(key->key, &keypad_normal, &keypad_application);
+    if (is_keypad_key && write_extended_keysym(terminal, pty, TERM_KEY_CATEGORY_KEYPAD,
+                                               keypad_keysym(key->key), key_modifiers,
+                                               suppress_text_input)) {
+        return true;
+    }
+    if (write_extended_keysym(terminal, pty, TERM_KEY_CATEGORY_MODIFIER,
+                              modifier_key_keysym(key->key), key_modifiers,
+                              suppress_text_input) ||
+        write_extended_keysym(terminal, pty, TERM_KEY_CATEGORY_SPECIAL,
+                              special_key_keysym(key->key), key_modifiers,
+                              suppress_text_input)) {
+        return true;
+    }
+    if (!ctrl && !alt && !shift && is_keypad_key) {
         if ((term_modes(terminal) & TERM_MODE_APPLICATION_KEYPAD) != 0) {
             char sequence[3] = {0x1b, 'O', keypad_application};
             write_bytes(pty, sequence, sizeof(sequence));
@@ -146,10 +232,6 @@ static bool write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardE
         return true;
     }
 
-    uint8_t key_modifiers = 0;
-    if (shift) key_modifiers |= TERM_KEYMOD_SHIFT;
-    if (alt) key_modifiers |= TERM_KEYMOD_ALT;
-    if (ctrl) key_modifiers |= TERM_KEYMOD_CTRL;
     uint32_t ordinary_scalar = 0;
     if (ordinary_key_scalar(key, &ordinary_scalar)) {
         uint8_t encoded[48];
