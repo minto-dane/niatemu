@@ -144,6 +144,8 @@ void term_free(TermTerminal *terminal)
     if (terminal == NULL) {
         return;
     }
+    free(terminal->image_chunk_buffer);
+    free(terminal->image_event_buffer);
     free(terminal->normal_screen);
     free(terminal->normal_order);
     free(terminal->normal_wrapped);
@@ -3719,49 +3721,111 @@ void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t l
             break;
         }
     }
-    if (!have_separator || separator == 1 || separator + 1u >= length) {
-        return;
-    }
     char action = 0;
     char medium = 0;
     unsigned image_id = 0;
     unsigned columns_span = 0;
     unsigned rows_span = 0;
+    unsigned more_chunks = 0;
     bool quiet = false;
-    size_t key_start = 1;
-    while (key_start < separator) {
-        size_t key_end = key_start;
-        while (key_end < separator && bytes[key_end] != (uint8_t)',') key_end++;
-        if (key_end - key_start >= 3u && bytes[key_start + 1] == (uint8_t)'=') {
-            const uint8_t *value = bytes + key_start + 2;
-            size_t value_length = key_end - key_start - 2u;
-            unsigned numeric = 0;
-            bool numeric_valid = value_length != 0 && value_length <= 9u;
-            for (size_t digit = 0; numeric_valid && digit < value_length; digit++) {
-                if (value[digit] < (uint8_t)'0' || value[digit] > (uint8_t)'9') numeric_valid = false;
-                else numeric = numeric * 10u + (unsigned)(value[digit] - (uint8_t)'0');
+    if (separator > 1) {
+        size_t key_start = 1;
+        while (key_start < separator) {
+            size_t key_end = key_start;
+            while (key_end < separator && bytes[key_end] != (uint8_t)',') key_end++;
+            if (key_end - key_start >= 3u && bytes[key_start + 1] == (uint8_t)'=') {
+                const uint8_t *value = bytes + key_start + 2;
+                size_t value_length = key_end - key_start - 2u;
+                unsigned numeric = 0;
+                bool numeric_valid = value_length != 0 && value_length <= 9u;
+                for (size_t digit = 0; numeric_valid && digit < value_length; digit++) {
+                    if (value[digit] < (uint8_t)'0' || value[digit] > (uint8_t)'9') numeric_valid = false;
+                    else numeric = numeric * 10u + (unsigned)(value[digit] - (uint8_t)'0');
+                }
+                switch ((char)bytes[key_start]) {
+                case 'a': if (value_length == 1) action = (char)value[0]; break;
+                case 't': if (value_length == 1) medium = (char)value[0]; break;
+                case 'i': if (numeric_valid) image_id = numeric; break;
+                case 'c': if (numeric_valid && numeric <= 512u) columns_span = numeric; break;
+                case 'r': if (numeric_valid && numeric <= 512u) rows_span = numeric; break;
+                case 'm': if (numeric_valid) more_chunks = numeric; break;
+                case 'q': quiet = numeric_valid && numeric != 0; break;
+                default: break;
+                }
             }
-            switch ((char)bytes[key_start]) {
-            case 'a': if (value_length == 1) action = (char)value[0]; break;
-            case 't': if (value_length == 1) medium = (char)value[0]; break;
-            case 'i': if (numeric_valid) image_id = numeric; break;
-            case 'c': if (numeric_valid && numeric <= 512u) columns_span = numeric; break;
-            case 'r': if (numeric_valid && numeric <= 512u) rows_span = numeric; break;
-            case 'q': quiet = numeric_valid && numeric != 0; break;
-            default: break;
-            }
+            key_start = key_end + 1u;
         }
-        key_start = key_end + 1u;
     }
     (void)quiet;
-    if ((action != 'T' && action != 't') || (medium != 'f' && medium != 'd' && medium != 0)) {
+
+    size_t chunk_offset = have_separator ? separator + 1u : separator;
+    if (chunk_offset > length) chunk_offset = length;
+    size_t chunk_length = length - chunk_offset;
+
+#define TERM_IMAGE_CHUNK_CAP (1024u * 1024u)
+    if (terminal->image_chunk_active) {
+        if (chunk_length > TERM_IMAGE_CHUNK_CAP - terminal->image_chunk_length) {
+            free(terminal->image_chunk_buffer);
+            terminal->image_chunk_buffer = NULL;
+            terminal->image_chunk_length = 0;
+            terminal->image_chunk_active = false;
+            return;
+        }
+        memcpy(terminal->image_chunk_buffer + terminal->image_chunk_length,
+               bytes + chunk_offset, chunk_length);
+        terminal->image_chunk_length += chunk_length;
+        if (more_chunks != 0) return;
+    } else {
+        if ((action != 'T' && action != 't') || (medium != 'f' && medium != 'd' && medium != 0)) {
+            return;
+        }
+        if (more_chunks != 0) {
+            if (chunk_length > TERM_IMAGE_CHUNK_CAP) return;
+            free(terminal->image_chunk_buffer);
+            terminal->image_chunk_buffer = malloc(TERM_IMAGE_CHUNK_CAP);
+            if (terminal->image_chunk_buffer == NULL) return;
+            memcpy(terminal->image_chunk_buffer, bytes + chunk_offset, chunk_length);
+            terminal->image_chunk_length = chunk_length;
+            terminal->image_chunk_active = true;
+            return;
+        }
+        if (chunk_length == 0) return;
+    }
+    if (!terminal->image_chunk_active && chunk_length == 0) return;
+    if (image_id == 0) image_id = 1u;
+
+    const uint8_t *payload_bytes;
+    size_t payload_length;
+    if (terminal->image_chunk_active) {
+        payload_bytes = terminal->image_chunk_buffer;
+        payload_length = terminal->image_chunk_length;
+    } else {
+        payload_bytes = bytes + chunk_offset;
+        payload_length = chunk_length;
+    }
+    if (payload_length == 0 || payload_length > TERM_STRING_CAPACITY * 512u) {
+        free(terminal->image_chunk_buffer);
+        terminal->image_chunk_buffer = NULL;
+        terminal->image_chunk_length = 0;
+        terminal->image_chunk_active = false;
         return;
     }
-    if (image_id == 0) image_id = 1u;
-    size_t payload_length = length - separator - 1u;
-    if (payload_length > TERM_STRING_CAPACITY) payload_length = TERM_STRING_CAPACITY;
-    memcpy(terminal->image_payload, bytes + separator + 1, payload_length);
-    terminal->image_payload[payload_length] = '\0';
+    free(terminal->image_event_buffer);
+    terminal->image_event_buffer = malloc(payload_length + 1u);
+    if (terminal->image_event_buffer == NULL) {
+        free(terminal->image_chunk_buffer);
+        terminal->image_chunk_buffer = NULL;
+        terminal->image_chunk_length = 0;
+        terminal->image_chunk_active = false;
+        return;
+    }
+    memcpy(terminal->image_event_buffer, payload_bytes, payload_length);
+    terminal->image_event_buffer[payload_length] = '\0';
+    terminal->image_event_length = payload_length;
+    free(terminal->image_chunk_buffer);
+    terminal->image_chunk_buffer = NULL;
+    terminal->image_chunk_length = 0;
+    terminal->image_chunk_active = false;
     terminal->image_event_id = image_id;
     terminal->image_event_direct = medium != 'f';
 
@@ -3845,9 +3909,16 @@ bool term_image_event_direct(const TermTerminal *terminal)
 size_t term_image_copy_payload(const TermTerminal *terminal, char *destination, size_t capacity)
 {
     if (terminal == NULL || destination == NULL || capacity == 0) return 0;
-    size_t length = strlen(terminal->image_payload);
+    size_t length = terminal->image_event_length;
     if (length >= capacity) length = capacity - 1u;
-    memcpy(destination, terminal->image_payload, length);
+    if (terminal->image_event_buffer != NULL && length != 0) {
+        memcpy(destination, terminal->image_event_buffer, length);
+    }
     destination[length] = '\0';
     return length;
+}
+
+size_t term_image_payload_length(const TermTerminal *terminal)
+{
+    return terminal == NULL ? 0 : terminal->image_event_length;
 }

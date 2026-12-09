@@ -174,34 +174,45 @@ static void platform_image_store(uint32_t id, uint8_t *rgba, int width, int heig
 
 static void platform_handle_image_event(TermTerminal *terminal, int cell_width, int cell_height)
 {
-    char payload[2049];
-    size_t payload_length = term_image_copy_payload(terminal, payload, sizeof(payload));
-    if (payload_length == 0) return;
+    size_t payload_capacity = term_image_payload_length(terminal) + 1u;
+    if (payload_capacity == 1u || payload_capacity > 1024u * 1024u + 1u) return;
+    char *payload = malloc(payload_capacity);
+    if (payload == NULL) return;
+    size_t payload_length = term_image_copy_payload(terminal, payload, payload_capacity);
     uint32_t image_id = term_image_event_id(terminal);
     bool direct = term_image_event_direct(terminal);
-    uint8_t decoded_path[1024];
     uint8_t *png_buffer = NULL;
     size_t png_length = 0;
-    static uint8_t direct_buffer[2048];
-    if (direct) {
-        png_length = image_base64_decode(payload, payload_length, direct_buffer, sizeof(direct_buffer));
-        png_buffer = direct_buffer;
-    } else {
+    if (payload_length != 0 && direct) {
+        png_buffer = malloc(768u * 1024u);
+        if (png_buffer != NULL) {
+            png_length = image_base64_decode(payload, payload_length, png_buffer, 768u * 1024u);
+        }
+    } else if (payload_length != 0) {
+        uint8_t decoded_path[1024];
         size_t path_length = image_base64_decode(payload, payload_length, decoded_path, sizeof(decoded_path) - 1u);
-        if (path_length == 0 || path_length >= sizeof(decoded_path) - 1u) return;
-        decoded_path[path_length] = '\0';
-        FILE *file = fopen((const char *)decoded_path, "rb");
-        if (file == NULL) return;
-        static uint8_t file_buffer[PLATFORM_IMAGE_MAX_FILE_BYTES];
-        png_length = fread(file_buffer, 1, sizeof(file_buffer), file);
-        fclose(file);
-        if (png_length == 0 || png_length == sizeof(file_buffer)) return;
-        png_buffer = file_buffer;
+        if (path_length != 0 && path_length < sizeof(decoded_path) - 1u) {
+            decoded_path[path_length] = '\0';
+            FILE *file = fopen((const char *)decoded_path, "rb");
+            if (file != NULL) {
+                png_buffer = malloc(PLATFORM_IMAGE_MAX_FILE_BYTES);
+                if (png_buffer != NULL) {
+                    png_length = fread(png_buffer, 1, PLATFORM_IMAGE_MAX_FILE_BYTES, file);
+                    if (png_length == PLATFORM_IMAGE_MAX_FILE_BYTES) png_length = 0;
+                }
+                fclose(file);
+            }
+        }
     }
-    if (png_length == 0) return;
+    free(payload);
+    if (png_buffer == NULL || png_length == 0) {
+        free(png_buffer);
+        return;
+    }
     int width = 0;
     int height = 0;
     uint8_t *rgba = image_decode_rgba(png_buffer, png_length, &width, &height);
+    free(png_buffer);
     if (rgba == NULL) return;
     platform_image_store(image_id, rgba, width, height);
     if (cell_width > 0 && cell_height > 0) {

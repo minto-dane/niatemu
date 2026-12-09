@@ -14,7 +14,7 @@ Sources reviewed: [WezTerm features](https://wezterm.org/features.html), [WezTer
 | scrollback pager/editor handoff | kitty, Alacritty pipes | plaintext pager handoff in a new tab implemented | done/basic |
 | vi-style keyboard navigation/selection | Alacritty, kitty | bounded navigation/selection/copy subset implemented | done/basic |
 | keyboard-driven URL/text hints | Alacritty, kitty hints | visible OSC8 URL hints implemented, maximum 26 one-key labels | done/basic |
-| image protocols | kitty graphics, iTerm2 images, Sixel in WezTerm/kitty | implemented bounded subset: kitty direct-medium PNG inline, scroll-anchored placement, eviction; no file medium (sandbox), chunking, Sixel | partial |
+| image protocols | kitty graphics, iTerm2 images, Sixel in WezTerm/kitty | implemented bounded subset: kitty direct-medium PNG inline with chunked transmission, scroll-anchored placement, eviction; no file medium (sandbox) or Sixel | partial |
 | ligatures/font features/variable fonts | Ghostty, kitty, WezTerm | partial grapheme/fallback rendering; no correct text-run shaping | critical |
 | font zoom | all mainstream terminals | implemented: runtime zoom via sandboxed font broker passing read-only mmap fds | done-core |
 | configurable keybindings | kitty, Ghostty, Alacritty, WezTerm | configurable bounded action/key subset implemented | done/basic |

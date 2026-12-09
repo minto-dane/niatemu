@@ -215,6 +215,11 @@ struct TermTerminal {
     uint16_t osc52_length;
     uint8_t osc52_targets;
     TermImagePlacement image_placements[TERM_IMAGE_MAX_PLACEMENTS];
+    uint8_t *image_chunk_buffer;
+    size_t image_chunk_length;
+    bool image_chunk_active;
+    uint8_t *image_event_buffer;
+    size_t image_event_length;
     char image_payload[TERM_STRING_CAPACITY + 1u];
     uint32_t image_event_id;
     bool image_event_direct;

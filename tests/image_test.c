@@ -60,6 +60,27 @@ int main(void)
     (void)term_take_events(terminal);
     CHECK(term_image_placement_count(terminal) == 0);
 
+    /* chunked transmission reassembles payload across continuation commands */
+    feed(terminal, "\x1b_Ga=T,t=d,q=2,m=1;AAAACHUNK1\x1b\\");
+    CHECK((term_take_events(terminal) & TERM_EVENT_IMAGE) == 0);
+    CHECK(term_image_placement_count(terminal) == 0);
+    feed(terminal, "\x1b_Gm=1;CHUNK2\x1b\\");
+    CHECK((term_take_events(terminal) & TERM_EVENT_IMAGE) == 0);
+    feed(terminal, "\x1b_Gm=0;CHUNK3\x1b\\");
+    CHECK((term_take_events(terminal) & TERM_EVENT_IMAGE) != 0);
+    CHECK(term_image_placement_count(terminal) == 1);
+    char big_payload[64];
+    size_t copied = term_image_copy_payload(terminal, big_payload, sizeof(big_payload));
+    CHECK(copied == strlen("AAAACHUNK1CHUNK2CHUNK3"));
+    CHECK(memcmp(big_payload, "AAAACHUNK1CHUNK2CHUNK3", copied) == 0);
+    CHECK(term_image_payload_length(terminal) == copied);
+    (void)term_take_events(terminal);
+    for (int line = 0; line < 30; line++) {
+        feed(terminal, "line\r\n");
+    }
+    (void)term_take_events(terminal);
+    CHECK(term_image_placement_count(terminal) == 0);
+
     /* malformed and unsupported commands are ignored */
     feed(terminal, "\x1b_Ga=X,t=d;AAAA\x1b\\");
     feed(terminal, "\x1b_Xnotimage\x1b\\");
