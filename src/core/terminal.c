@@ -1503,7 +1503,10 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
 {
     uint16_t first = param_or(terminal, 0, 1);
     switch (final) {
-    case 'A': cursor_up(terminal, first); break;
+    case 'A':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == ' ') grid_shift_columns(terminal, first, false);
+        else cursor_up(terminal, first);
+        break;
     case 'B': cursor_down(terminal, first); break;
     case 'C': cursor_forward(terminal, first); break;
     case 'D': cursor_back(terminal, first); break;
@@ -1599,7 +1602,10 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
     case 'S': grid_scroll_up(terminal, first); break;
     case 'T': grid_scroll_down(terminal, first); break;
     case 'X': grid_erase_cells(terminal, first); break;
-    case '@': grid_insert_cells(terminal, first); break;
+    case '@':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == ' ') grid_shift_columns(terminal, first, true);
+        else grid_insert_cells(terminal, first);
+        break;
     case 'h':
         if (terminal->parser.private_marker == '?') {
             set_private_mode(terminal, true);

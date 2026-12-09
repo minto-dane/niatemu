@@ -414,6 +414,42 @@ void grid_erase_cells(TermTerminal *terminal, uint16_t amount)
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;
 }
 
+void grid_shift_columns(TermTerminal *terminal, uint16_t amount, bool left)
+{
+    if (terminal->cursor.row < terminal->scroll_top || terminal->cursor.row > terminal->scroll_bottom ||
+        terminal->cursor.column < terminal->left_margin || terminal->cursor.column > terminal->right_margin) {
+        return;
+    }
+    uint16_t first = terminal->left_margin;
+    uint16_t last = terminal->right_margin;
+    uint16_t width = (uint16_t)(last - first + 1u);
+    amount = clamp_amount(amount, width);
+
+    for (uint16_t row = terminal->scroll_top; row <= terminal->scroll_bottom; row++) {
+        TermCell original[1024];
+        memcpy(original, &terminal->screen[terminal_index(terminal, row, 0)],
+               (size_t)terminal->max_columns * sizeof(TermCell));
+        for (uint16_t i = 0; i < terminal->max_columns; i++) {
+            terminal_cell_ref(terminal, original[i]);
+        }
+        for (uint16_t target = first; target <= last; target++) {
+            TermCell cell = terminal_blank_like(terminal);
+            uint32_t source = left ? (uint32_t)target + amount : (uint32_t)target - amount;
+            if ((left && source <= last) || (!left && target >= first + amount && source >= first)) {
+                cell = original[source];
+            }
+            terminal_assign_cell(terminal, row, target, cell);
+            if (target == UINT16_MAX) break;
+        }
+        for (uint16_t i = 0; i < terminal->max_columns; i++) {
+            terminal_cell_unref(terminal, original[i]);
+        }
+        grid_normalize_wide_row(terminal, row);
+        if (row == UINT16_MAX) break;
+    }
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+}
+
 static uint32_t map_dec_special_graphics(uint32_t scalar)
 {
     static const uint32_t map[32] = {

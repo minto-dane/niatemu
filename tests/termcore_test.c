@@ -787,6 +787,28 @@ static void test_left_right_margins(void)
     term_free(terminal);
 }
 
+static void test_horizontal_column_shifting(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "abcdefgh\x1b[2;1HABCDEFGH");
+    write_text(terminal, "\x1b[1;1H\x1b[1 @");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'b');
+    CHECK(term_cell_at(terminal, 0, 6)->scalar == 'h');
+    CHECK(term_cell_at(terminal, 0, 7)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 1, 0)->scalar == 'B');
+    write_text(terminal, "\x1b[1 A");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 0, 1)->scalar == 'b');
+    CHECK(term_cell_at(terminal, 0, 7)->scalar == 'h');
+    term_free(terminal);
+
+    terminal = make_terminal(8, 3);
+    write_text(terminal, "abcdefgh\x1b[2;1HABCDEFGH\x1b[2;3r\x1b[2;1H\x1b[1 @");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'a');
+    CHECK(term_cell_at(terminal, 1, 0)->scalar == 'B');
+    term_free(terminal);
+}
+
 static void test_left_right_margin_partial_scrolling(void)
 {
     TermTerminal *terminal = make_terminal(8, 3);
@@ -1062,6 +1084,7 @@ int main(void)
     test_reverse_wrap_requires_wrapped_previous_line();
     test_wrapped_lines_copy_as_one_logical_line();
     test_left_right_margins();
+    test_horizontal_column_shifting();
     test_left_right_margin_partial_scrolling();
     test_private_mode_save_restore_and_report();
     test_key_category_modifier_encoding();
