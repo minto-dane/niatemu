@@ -1,4 +1,5 @@
 #include "render/render.h"
+#include "core/unicode.h"
 
 #include <fcft/fcft.h>
 #include <pixman.h>
@@ -214,6 +215,91 @@ static void draw_underline(TermRenderer *renderer, const TermCell *cell, int x, 
     }
 }
 
+static void composite_glyph(TermRenderer *renderer, pixman_color_t foreground,
+                            const struct fcft_glyph *glyph, int x, int y)
+{
+    if (glyph == NULL || glyph->pix == NULL) {
+        return;
+    }
+    if (glyph->is_color_glyph) {
+        pixman_image_composite32(
+            PIXMAN_OP_OVER,
+            glyph->pix,
+            NULL,
+            renderer->image,
+            0, 0,
+            0, 0,
+            x + glyph->x,
+            y + renderer->baseline - glyph->y,
+            glyph->width,
+            glyph->height);
+        return;
+    }
+    pixman_image_t *fg = pixman_image_create_solid_fill(&foreground);
+    if (fg == NULL) {
+        return;
+    }
+    pixman_image_composite32(
+        PIXMAN_OP_OVER,
+        fg,
+        glyph->pix,
+        renderer->image,
+        0, 0,
+        0, 0,
+        x + glyph->x,
+        y + renderer->baseline - glyph->y,
+        glyph->width,
+        glyph->height);
+    pixman_image_unref(fg);
+}
+
+static void draw_cell_text(TermRenderer *renderer, const TermTerminal *terminal,
+                           const TermCell *cell, int x, int y, int cell_pixel_width,
+                           pixman_color_t foreground)
+{
+    uint32_t scalars[16];
+    size_t scalar_count = term_cell_grapheme(terminal, cell, scalars, 16);
+    if (scalar_count == 0) {
+        return;
+    }
+    struct fcft_font *font = font_for_attrs(renderer, cell->attrs);
+    if (scalar_count == 1) {
+        composite_glyph(renderer, foreground,
+                        fcft_rasterize_char_utf32(font, scalars[0], FCFT_SUBPIXEL_NONE), x, y);
+        return;
+    }
+
+    const struct fcft_grapheme *grapheme = fcft_rasterize_grapheme_utf32(
+        font, scalar_count, scalars, FCFT_SUBPIXEL_NONE);
+    if (grapheme != NULL && grapheme->count != 0) {
+        int pen_x = x;
+        for (size_t i = 0; i < grapheme->count; i++) {
+            const struct fcft_glyph *glyph = grapheme->glyphs[i];
+            composite_glyph(renderer, foreground, glyph, pen_x, y);
+            int advance = glyph != NULL ? glyph->advance.x : 0;
+            if (advance <= 0 && cell_pixel_width > renderer->cell_width) {
+                advance = renderer->cell_width;
+            }
+            if (pen_x + advance - x > cell_pixel_width) {
+                break;
+            }
+            pen_x += advance;
+        }
+        return;
+    }
+
+    composite_glyph(renderer, foreground,
+                    fcft_rasterize_char_utf32(font, scalars[0], FCFT_SUBPIXEL_NONE), x, y);
+    for (size_t i = 1; i < scalar_count; i++) {
+        if (term_unicode_width(scalars[i]) != 0) {
+            continue;
+        }
+        const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(font, scalars[i], FCFT_SUBPIXEL_NONE);
+        int combining_x = x + (glyph != NULL && glyph->x >= 0 ? renderer->cell_width : 0);
+        composite_glyph(renderer, foreground, glyph, combining_x, y);
+    }
+}
+
 bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset)
 {
     if (renderer == NULL || terminal == NULL ||
@@ -246,25 +332,7 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
 
             if (!cell->continuation && cell->scalar >= 0x20 && cell->scalar != 0x7f &&
                 (cell->attrs & TERM_ATTR_CONCEAL) == 0 && cell->scalar != ' ') {
-                const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(
-                    font_for_attrs(renderer, cell->attrs), cell->scalar, FCFT_SUBPIXEL_NONE);
-                if (glyph != NULL && glyph->pix != NULL) {
-                    pixman_image_t *fg = pixman_image_create_solid_fill(&foreground);
-                    if (fg != NULL) {
-                        pixman_image_composite32(
-                            PIXMAN_OP_OVER,
-                            fg,
-                            glyph->pix,
-                            renderer->image,
-                            0, 0,
-                            0, 0,
-                            x + glyph->x,
-                            y + renderer->baseline - glyph->y,
-                            glyph->width,
-                            glyph->height);
-                        pixman_image_unref(fg);
-                    }
-                }
+                draw_cell_text(renderer, terminal, cell, x, y, cell_pixel_width, foreground);
             }
 
             if ((cell->attrs & (TERM_ATTR_UNDERLINE | TERM_ATTR_UNDERLINE_DOUBLE |

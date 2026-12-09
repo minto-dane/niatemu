@@ -23,3 +23,9 @@ An earlier default SDL build loaded Mesa/libLLVM even when rendering text and re
 - Scrollback insertion necessarily preserves rows; row ownership may be optimized later.
 - Rendering currently redraws every cell when dirty. Damage tracking is intentionally not yet implemented.
 - The UI polls the PTY on a short timeout. This is simple and correct for the vertical slice, but a wakeup-driven design should replace it after measurement.
+
+## 2026-12-09 grapheme-core baseline
+
+After adding bounded reference-counted grapheme storage and utf8proc segmentation, five consecutive `./build/bench-core` runs on the same VM produced a noisy range of about 17.5–28.7 MiB/s. A later 100,000-iteration run wrote 7,300,000 bytes in about 0.24 seconds (about 29 MiB/s) with 99% CPU and maximum RSS 4992 KiB. The large spread is currently machine noise; no stronger performance claim is made. This regression versus the pre-grapheme 44–46 MiB/s baseline is a known optimization target, not accepted as final.
+
+GUI memory after loading color emoji shaping remained low in the same manually measured window: RSS about 16.7 MiB, PSS about 10.5 MiB.

@@ -29,6 +29,7 @@ warning_flags = cc.get_supported_arguments([
 add_project_arguments(warning_flags, language: 'c')
 
 core_inc = include_directories('src')
+utf8proc = dependency('libutf8proc', required: true)
 
 termcore = static_library('termcore',
   [
@@ -38,12 +39,14 @@ termcore = static_library('termcore',
     'src/core/unicode.c',
   ],
   include_directories: core_inc,
+  dependencies: utf8proc,
   install: false,
 )
 
 termcore_dep = declare_dependency(
   link_with: termcore,
   include_directories: core_inc,
+  dependencies: utf8proc,
 )
 
 test_exe = executable('termcore-test',
@@ -69,7 +72,7 @@ bench_core_exe = executable('bench-core',
 )
 
 sdl3 = dependency('sdl3', required: false)
-fcft = dependency('fcft', required: false)
+fcft = dependency('fcft', version: '>=3.1.0', required: false)
 pixman = dependency('pixman-1', required: false)
 
 if sdl3.found() and fcft.found() and pixman.found()

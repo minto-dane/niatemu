@@ -61,6 +61,7 @@ typedef struct TermConfig {
     uint16_t max_columns;
     uint16_t max_rows;
     uint16_t scrollback_lines;
+    bool ambiguous_width_wide;
 } TermConfig;
 
 typedef enum TermError {
@@ -116,6 +117,7 @@ uint16_t term_rows(const TermTerminal *terminal);
 TermCellPoint term_cursor(const TermTerminal *terminal);
 bool term_wrap_pending(const TermTerminal *terminal);
 const TermCell *term_cell_at(const TermTerminal *terminal, uint16_t row, uint16_t column);
+size_t term_cell_grapheme(const TermTerminal *terminal, const TermCell *cell, uint32_t *scalars_out, size_t capacity);
 uint32_t term_take_events(TermTerminal *terminal);
 size_t term_take_output(TermTerminal *terminal, uint8_t *destination, size_t capacity);
 uint16_t term_scrollback_count(const TermTerminal *terminal);

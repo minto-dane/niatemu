@@ -418,6 +418,87 @@ static void test_sgr_underline_styles(void)
     term_free(terminal);
 }
 
+static void test_combining_grapheme_is_one_cell_and_copies_exactly(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "e\xcc\x81x");
+    CHECK(term_cursor(terminal).column == 2);
+    const TermCell *cell = term_cell_at(terminal, 0, 0);
+    CHECK(cell != NULL && cell->width == 1);
+    uint32_t scalars[8];
+    CHECK(term_cell_grapheme(terminal, cell, scalars, 8) == 2);
+    CHECK(scalars[0] == 'e' && scalars[1] == 0x0301);
+    uint8_t copied[32];
+    size_t required = term_view_copy_text(terminal, 0, 0, 0, 0, 1, copied, sizeof(copied));
+    CHECK(required == 4);
+    CHECK(memcmp(copied, "e\xcc\x81x", 4) == 0);
+    CHECK(term_validate_invariants(terminal));
+    term_free(terminal);
+}
+
+static void test_zwj_emoji_grapheme_is_one_wide_cell(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb");
+    CHECK(term_cursor(terminal).column == 2);
+    const TermCell *cell = term_cell_at(terminal, 0, 0);
+    CHECK(cell != NULL && cell->width == 2);
+    CHECK(term_cell_at(terminal, 0, 1)->continuation);
+    uint32_t scalars[8];
+    CHECK(term_cell_grapheme(terminal, cell, scalars, 8) == 3);
+    CHECK(scalars[0] == 0x1f469 && scalars[1] == 0x200d && scalars[2] == 0x1f4bb);
+    CHECK(term_validate_invariants(terminal));
+    term_free(terminal);
+}
+
+static void test_grapheme_references_survive_grid_operations(void)
+{
+    TermTerminal *terminal = make_terminal(8, 3);
+    write_text(terminal, "e\xcc\x81\r\n");
+    write_text(terminal, "x\x1b[1;2H\x1b[1@");
+    CHECK(term_validate_invariants(terminal));
+    write_text(terminal, "\x1b[1;2H\x1b[1P");
+    CHECK(term_validate_invariants(terminal));
+    CHECK(term_resize(terminal, 6, 2));
+    CHECK(term_validate_invariants(terminal));
+    write_text(terminal, "\x1b[2J");
+    CHECK(term_validate_invariants(terminal));
+    term_free(terminal);
+}
+
+static void test_control_sequence_breaks_grapheme_cluster(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "e\x1b[H\xcc\x81");
+    const TermCell *cell = term_cell_at(terminal, 0, 0);
+    uint32_t scalars[8];
+    CHECK(term_cell_grapheme(terminal, cell, scalars, 8) == 1);
+    CHECK(scalars[0] == 'e');
+    CHECK(term_cursor(terminal).column == 0);
+    term_free(terminal);
+}
+
+static void test_ambiguous_width_is_configurable(void)
+{
+    TermConfig config = {
+        .columns = 8,
+        .rows = 2,
+        .max_columns = 160,
+        .max_rows = 80,
+        .scrollback_lines = 100,
+        .ambiguous_width_wide = true,
+    };
+    TermError error = TERM_ERROR_NONE;
+    TermTerminal *terminal = term_new(&config, &error);
+    CHECK(terminal != NULL && error == TERM_ERROR_NONE);
+    write_text(terminal, "\xc2\xa1");
+    CHECK(term_cell_at(terminal, 0, 0)->width == 2);
+    CHECK(term_cell_at(terminal, 0, 1)->continuation);
+    CHECK(term_cursor(terminal).column == 2);
+    CHECK(term_validate_invariants(terminal));
+    term_free(terminal);
+}
+
 int main(void)
 {
     test_plain_text();
@@ -452,6 +533,11 @@ int main(void)
     test_osc_title_is_bounded_and_sanitized();
     test_tab_stops_are_configurable();
     test_sgr_underline_styles();
+    test_combining_grapheme_is_one_cell_and_copies_exactly();
+    test_zwj_emoji_grapheme_is_one_wide_cell();
+    test_grapheme_references_survive_grid_operations();
+    test_control_sequence_breaks_grapheme_cluster();
+    test_ambiguous_width_is_configurable();
     puts("termcore behavior tests passed");
     return 0;
 }

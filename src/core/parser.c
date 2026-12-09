@@ -41,6 +41,7 @@ static void parser_append_string_byte(TermTerminal *terminal, uint8_t byte)
 
 static void parser_finish_string(TermTerminal *terminal)
 {
+    terminal_break_grapheme(terminal);
     if (terminal->parser.string_state == TERM_PARSER_STRING_OSC) {
         terminal_execute_osc(terminal, terminal->parser.string, terminal->parser.string_length,
                              terminal->parser.string_truncated);
@@ -133,6 +134,7 @@ static void parser_intermediate(TermTerminal *terminal, uint8_t byte)
 
 static void parser_execute_csi(TermTerminal *terminal, uint8_t final)
 {
+    terminal_break_grapheme(terminal);
     if (!terminal->parser.malformed) {
         terminal_execute_csi(terminal, final);
     }
@@ -156,6 +158,7 @@ static void fill_screen_with(TermTerminal *terminal, uint32_t scalar)
 
 static void parser_escape_final(TermTerminal *terminal, uint8_t byte)
 {
+    terminal_break_grapheme(terminal);
     if (terminal->parser.intermediate_count == 0) {
         switch (byte) {
         case '[':
@@ -227,6 +230,7 @@ static void parser_escape_final(TermTerminal *terminal, uint8_t byte)
 static void parser_control(TermTerminal *terminal, uint8_t byte)
 {
     term_utf8_reset(&terminal->parser.utf8);
+    terminal_break_grapheme(terminal);
     switch (byte) {
     case 0x00:
         break;
@@ -265,6 +269,7 @@ static void parser_control(TermTerminal *terminal, uint8_t byte)
 static void parser_string_byte(TermTerminal *terminal, uint8_t byte)
 {
     if (byte == 0x18 || byte == 0x1a) {
+        terminal_break_grapheme(terminal);
         terminal->parser.state = TERM_PARSER_GROUND;
         terminal->parser.string_length = 0;
         return;
@@ -366,6 +371,7 @@ void terminal_parser_byte(TermTerminal *terminal, uint8_t byte)
         return;
     }
     if (byte == 0x7f) {
+        terminal_break_grapheme(terminal);
         return;
     }
 

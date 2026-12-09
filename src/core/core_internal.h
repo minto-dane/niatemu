@@ -4,11 +4,16 @@
 #include "core/term.h"
 #include "core/unicode.h"
 
+#include <utf8proc.h>
+
 #define TERM_MAX_PARAMS 16u
 #define TERM_MAX_SUBPARAMS 4u
 #define TERM_STRING_CAPACITY 2048u
 #define TERM_TITLE_CAPACITY 256u
 #define TERM_OUTPUT_CAPACITY 4096u
+#define TERM_COMPOSED_BASE 0x110000u
+#define TERM_COMPOSED_POOL_SIZE 4096u
+#define TERM_COMPOSED_MAX_SCALARS 16u
 
 typedef enum TermParserState {
     TERM_PARSER_GROUND = 0,
@@ -31,10 +36,23 @@ typedef struct TermCsiParam {
     uint8_t sub_count;
 } TermCsiParam;
 
+typedef struct TermGraphemeEntry {
+    uint32_t scalars[TERM_COMPOSED_MAX_SCALARS];
+    uint32_t references;
+    uint8_t length;
+    uint8_t width;
+} TermGraphemeEntry;
+
 typedef struct TermParser {
     TermParserState state;
     TermParserState string_state;
     TermUtf8Decoder utf8;
+    utf8proc_int32_t grapheme_state;
+    uint32_t grapheme_last;
+    bool grapheme_have_last;
+    uint16_t last_glyph_row;
+    uint16_t last_glyph_column;
+    bool last_glyph_valid;
     TermCsiParam params[TERM_MAX_PARAMS];
     uint8_t param_count;
     uint8_t private_marker;
@@ -79,17 +97,48 @@ struct TermTerminal {
     uint8_t g1_charset;
     bool shift_g1;
     uint8_t tab_stops[1024u / 8u];
+    bool ambiguous_width_wide;
     uint16_t scroll_top;
     uint16_t scroll_bottom;
 
     TermCell pen;
     TermParser parser;
+    TermGraphemeEntry graphemes[TERM_COMPOSED_POOL_SIZE];
 
     uint8_t output[TERM_OUTPUT_CAPACITY];
     size_t output_length;
     uint32_t events;
     char title[TERM_TITLE_CAPACITY];
 };
+
+void terminal_assign_cell(TermTerminal *terminal, uint16_t row, uint16_t column, TermCell cell);
+uint32_t terminal_compose_scalars(TermTerminal *terminal, const uint32_t *scalars, size_t length);
+void terminal_break_grapheme(TermTerminal *terminal);
+int terminal_scalar_width(const TermTerminal *terminal, uint32_t scalar);
+
+static inline bool terminal_composed_scalar(TermScalar scalar)
+{
+    return scalar >= TERM_COMPOSED_BASE && scalar < TERM_COMPOSED_BASE + TERM_COMPOSED_POOL_SIZE;
+}
+
+static inline void terminal_grapheme_ref(TermTerminal *terminal, TermScalar scalar)
+{
+    if (!terminal_composed_scalar(scalar)) {
+        return;
+    }
+    terminal->graphemes[scalar - TERM_COMPOSED_BASE].references++;
+}
+
+static inline void terminal_grapheme_unref(TermTerminal *terminal, TermScalar scalar)
+{
+    if (!terminal_composed_scalar(scalar)) {
+        return;
+    }
+    TermGraphemeEntry *entry = &terminal->graphemes[scalar - TERM_COMPOSED_BASE];
+    if (entry->references != 0) {
+        entry->references--;
+    }
+}
 
 size_t terminal_index(const TermTerminal *terminal, uint16_t row, uint16_t column);
 TermCell terminal_blank_like(const TermTerminal *terminal);

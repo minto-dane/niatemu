@@ -2,6 +2,16 @@
 
 #include <string.h>
 
+int terminal_scalar_width(const TermTerminal *terminal, uint32_t scalar)
+{
+    int width = term_unicode_width(scalar);
+    if (width == 1 && terminal != NULL && terminal->ambiguous_width_wide &&
+        term_unicode_ambiguous_width(scalar)) {
+        return 2;
+    }
+    return width;
+}
+
 size_t terminal_index(const TermTerminal *terminal, uint16_t row, uint16_t column)
 {
     return (size_t)terminal->screen_order[row] * terminal->max_columns + column;
@@ -17,19 +27,29 @@ TermCell terminal_blank_like(const TermTerminal *terminal)
 }
 
 
+void terminal_assign_cell(TermTerminal *terminal, uint16_t row, uint16_t column, TermCell cell)
+{
+    size_t index = terminal_index(terminal, row, column);
+    terminal_grapheme_ref(terminal, cell.scalar);
+    TermScalar old_scalar = terminal->screen[index].scalar;
+    terminal->screen[index] = cell;
+    terminal_grapheme_unref(terminal, old_scalar);
+}
+
 void terminal_clear_cell(TermTerminal *terminal, uint16_t row, uint16_t column)
 {
     if (row >= terminal->rows || column >= terminal->columns) {
         return;
     }
 
-    TermCell *cell = &terminal->screen[terminal_index(terminal, row, column)];
-    if (cell->continuation && column > 0) {
-        terminal->screen[terminal_index(terminal, row, (uint16_t)(column - 1))] = terminal_blank_like(terminal);
-    } else if (cell->width == 2 && column + 1 < terminal->columns) {
-        terminal->screen[terminal_index(terminal, row, (uint16_t)(column + 1))] = terminal_blank_like(terminal);
+    TermCell cell = terminal->screen[terminal_index(terminal, row, column)];
+    TermCell blank = terminal_blank_like(terminal);
+    if (cell.continuation && column > 0) {
+        terminal_assign_cell(terminal, row, (uint16_t)(column - 1), blank);
+    } else if (cell.width == 2 && column + 1 < terminal->columns) {
+        terminal_assign_cell(terminal, row, (uint16_t)(column + 1), blank);
     }
-    *cell = terminal_blank_like(terminal);
+    terminal_assign_cell(terminal, row, column, blank);
 }
 
 void terminal_clear_range(TermTerminal *terminal, uint16_t row, uint16_t first, uint16_t last)
@@ -53,7 +73,7 @@ void terminal_clear_range(TermTerminal *terminal, uint16_t row, uint16_t first, 
 
     TermCell blank = terminal_blank_like(terminal);
     for (uint16_t column = first; column <= last; column++) {
-        terminal->screen[terminal_index(terminal, row, column)] = blank;
+        terminal_assign_cell(terminal, row, column, blank);
         if (column == UINT16_MAX) {
             break;
         }
@@ -67,7 +87,7 @@ void terminal_clear_row(TermTerminal *terminal, uint16_t row)
     }
     TermCell blank = terminal_blank_like(terminal);
     for (uint16_t column = 0; column < terminal->max_columns; column++) {
-        terminal->screen[terminal_index(terminal, row, column)] = blank;
+        terminal_assign_cell(terminal, row, column, blank);
     }
 }
 
@@ -100,7 +120,7 @@ void grid_normalize_wide_row(TermTerminal *terminal, uint16_t row)
             }
         }
         if (broken) {
-            *cell = terminal_blank_like(terminal);
+            terminal_assign_cell(terminal, row, column, terminal_blank_like(terminal));
         }
     }
 }
@@ -112,9 +132,18 @@ static uint16_t clamp_amount(uint16_t amount, uint16_t limit)
 
 static void copy_screen_row(TermTerminal *terminal, uint16_t destination, uint16_t source)
 {
-    memcpy(&terminal->screen[terminal_index(terminal, destination, 0)],
-           &terminal->screen[terminal_index(terminal, source, 0)],
-           (size_t)terminal->max_columns * sizeof(TermCell));
+    if (destination == source) {
+        return;
+    }
+    TermCell *destination_row = &terminal->screen[terminal_index(terminal, destination, 0)];
+    TermCell *source_row = &terminal->screen[terminal_index(terminal, source, 0)];
+    for (uint16_t column = 0; column < terminal->max_columns; column++) {
+        terminal_grapheme_ref(terminal, source_row[column].scalar);
+    }
+    for (uint16_t column = 0; column < terminal->max_columns; column++) {
+        terminal_grapheme_unref(terminal, destination_row[column].scalar);
+    }
+    memcpy(destination_row, source_row, (size_t)terminal->max_columns * sizeof(TermCell));
 }
 
 static void push_scrollback_row(TermTerminal *terminal, uint16_t row)
@@ -132,9 +161,15 @@ static void push_scrollback_row(TermTerminal *terminal, uint16_t row)
         terminal->scrollback_start = (uint16_t)((terminal->scrollback_start + 1) % terminal->scrollback_limit);
     }
 
-    memcpy(&terminal->scrollback[(size_t)slot * terminal->max_columns],
-           &terminal->screen[terminal_index(terminal, row, 0)],
-           (size_t)terminal->max_columns * sizeof(TermCell));
+    TermCell *destination = &terminal->scrollback[(size_t)slot * terminal->max_columns];
+    TermCell *source = &terminal->screen[terminal_index(terminal, row, 0)];
+    for (uint16_t column = 0; column < terminal->max_columns; column++) {
+        terminal_grapheme_ref(terminal, source[column].scalar);
+    }
+    for (uint16_t column = 0; column < terminal->max_columns; column++) {
+        terminal_grapheme_unref(terminal, destination[column].scalar);
+    }
+    memcpy(destination, source, (size_t)terminal->max_columns * sizeof(TermCell));
     terminal->scrollback_length[slot] = terminal->columns;
     terminal->events |= TERM_EVENT_SCROLLBACK_CHANGED;
 }
@@ -245,11 +280,21 @@ void grid_insert_cells(TermTerminal *terminal, uint16_t amount)
     uint16_t width = (uint16_t)(terminal->columns - column);
     amount = clamp_amount(amount, width);
 
-    memmove(&terminal->screen[terminal_index(terminal, row, (uint16_t)(column + amount))],
-            &terminal->screen[terminal_index(terminal, row, column)],
-            (size_t)(terminal->columns - column - amount) * sizeof(TermCell));
-    for (uint16_t i = 0; i < amount; i++) {
-        terminal->screen[terminal_index(terminal, row, (uint16_t)(column + i))] = terminal_blank_like(terminal);
+    TermCell original[1024];
+    memcpy(original, &terminal->screen[terminal_index(terminal, row, 0)],
+           (size_t)terminal->max_columns * sizeof(TermCell));
+    for (uint16_t i = 0; i < terminal->max_columns; i++) {
+        terminal_grapheme_ref(terminal, original[i].scalar);
+    }
+    for (uint16_t target = column; target < terminal->columns; target++) {
+        TermCell cell = terminal_blank_like(terminal);
+        if (target >= column + amount) {
+            cell = original[target - amount];
+        }
+        terminal_assign_cell(terminal, row, target, cell);
+    }
+    for (uint16_t i = 0; i < terminal->max_columns; i++) {
+        terminal_grapheme_unref(terminal, original[i].scalar);
     }
     grid_normalize_wide_row(terminal, row);
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;
@@ -262,10 +307,22 @@ void grid_delete_cells(TermTerminal *terminal, uint16_t amount)
     uint16_t width = (uint16_t)(terminal->columns - column);
     amount = clamp_amount(amount, width);
 
-    memmove(&terminal->screen[terminal_index(terminal, row, column)],
-            &terminal->screen[terminal_index(terminal, row, (uint16_t)(column + amount))],
-            (size_t)(terminal->columns - column - amount) * sizeof(TermCell));
-    terminal_clear_range(terminal, row, (uint16_t)(terminal->columns - amount), (uint16_t)(terminal->columns - 1));
+    TermCell original[1024];
+    memcpy(original, &terminal->screen[terminal_index(terminal, row, 0)],
+           (size_t)terminal->max_columns * sizeof(TermCell));
+    for (uint16_t i = 0; i < terminal->max_columns; i++) {
+        terminal_grapheme_ref(terminal, original[i].scalar);
+    }
+    for (uint16_t target = column; target < terminal->columns; target++) {
+        TermCell cell = terminal_blank_like(terminal);
+        if ((uint32_t)target + amount < terminal->columns) {
+            cell = original[target + amount];
+        }
+        terminal_assign_cell(terminal, row, target, cell);
+    }
+    for (uint16_t i = 0; i < terminal->max_columns; i++) {
+        terminal_grapheme_unref(terminal, original[i].scalar);
+    }
     grid_normalize_wide_row(terminal, row);
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;
 }
@@ -291,6 +348,38 @@ static uint32_t map_dec_special_graphics(uint32_t scalar)
         return scalar;
     }
     return map[scalar - 0x5f];
+}
+
+static bool terminal_append_grapheme_scalar(TermTerminal *terminal, uint32_t scalar)
+{
+    if (!terminal->parser.last_glyph_valid ||
+        terminal->parser.last_glyph_row >= terminal->rows ||
+        terminal->parser.last_glyph_column >= terminal->columns) {
+        return false;
+    }
+    uint16_t row = terminal->parser.last_glyph_row;
+    uint16_t column = terminal->parser.last_glyph_column;
+    const TermCell *base = term_cell_at(terminal, row, column);
+    if (base == NULL || base->continuation || base->width == 0) {
+        return false;
+    }
+
+    uint32_t scalars[TERM_COMPOSED_MAX_SCALARS];
+    size_t length = term_cell_grapheme(terminal, base, scalars, TERM_COMPOSED_MAX_SCALARS);
+    if (length == 0 || length >= TERM_COMPOSED_MAX_SCALARS) {
+        return false;
+    }
+    scalars[length++] = scalar;
+    uint32_t composed = terminal_compose_scalars(terminal, scalars, length);
+    if (composed == UINT32_MAX) {
+        return false;
+    }
+
+    TermCell replacement = *base;
+    replacement.scalar = composed;
+    terminal_assign_cell(terminal, row, column, replacement);
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+    return true;
 }
 
 void terminal_line_feed(TermTerminal *terminal)
@@ -351,8 +440,23 @@ void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar)
     if (charset == '0') {
         scalar = map_dec_special_graphics(scalar);
     }
-    int width = term_unicode_width(scalar);
+    bool boundary = true;
+    if (terminal->parser.grapheme_have_last &&
+        (scalar >= 0x80u || terminal->parser.grapheme_last >= 0x80u)) {
+        boundary = utf8proc_grapheme_break_stateful((utf8proc_int32_t)terminal->parser.grapheme_last,
+                                                    (utf8proc_int32_t)scalar,
+                                                    &terminal->parser.grapheme_state) != 0;
+    }
+    terminal->parser.grapheme_last = scalar;
+    terminal->parser.grapheme_have_last = true;
+    if (!boundary) {
+        (void)terminal_append_grapheme_scalar(terminal, scalar);
+        return;
+    }
+
+    int width = terminal_scalar_width(terminal, scalar);
     if (width == 0) {
+        terminal->parser.last_glyph_valid = false;
         return;
     }
     if (terminal->columns == 0 || terminal->rows == 0) {
@@ -384,14 +488,18 @@ void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar)
     cell.scalar = scalar;
     cell.width = (uint8_t)width;
     cell.continuation = false;
-    terminal->screen[terminal_index(terminal, row, column)] = cell;
+    terminal_assign_cell(terminal, row, column, cell);
 
     if (width == 2) {
         TermCell continuation = terminal_blank_like(terminal);
         continuation.width = 0;
         continuation.continuation = true;
-        terminal->screen[terminal_index(terminal, row, (uint16_t)(column + 1))] = continuation;
+        terminal_assign_cell(terminal, row, (uint16_t)(column + 1), continuation);
     }
+
+    terminal->parser.last_glyph_row = row;
+    terminal->parser.last_glyph_column = column;
+    terminal->parser.last_glyph_valid = true;
 
     if (column + (uint16_t)width >= terminal->columns) {
         terminal->cursor.column = (uint16_t)(terminal->columns - 1);

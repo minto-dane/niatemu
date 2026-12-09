@@ -67,3 +67,9 @@ Mode state is explicit. Initially autowrap and cursor visibility are enabled. Pr
 The parser consumes CSI/OSC/DCS/APC/PM/SOS sequences as bounded strings or parameter/intermediate sequences. Malformed CSI sequences are ignored without discarding unrelated later printable input. Empty and colon-separated CSI subparameters retain distinct meanings where terminal semantics require them.
 
 Implemented mode-sensitive behavior includes autowrap, insert mode, origin mode, application cursor keys, cursor visibility/style, focus reporting, bracketed paste, mouse reporting, configurable tab stops, and DEC special graphics. OSC title changes are bounded and sanitized; clipboard-writing OSC sequences are not implicitly trusted.
+
+## Unicode grapheme semantics
+
+Input is segmented with utf8proc grapheme-break state. A combining/ZWJ grapheme cluster occupies the cell of its base glyph rather than advancing the cursor independently. Composed clusters are interned in a bounded per-terminal table and referenced by wide-cell copies; the invariant checker compares exact reference counts across normal screen, alternate screen, and scrollback. Resource exhaustion is explicit and bounded: clusters longer than 16 scalars or beyond the 4096-entry table cannot be represented as composed clusters and must not cause unbounded allocation.
+
+East Asian Ambiguous width defaults to narrow and can be configured wide through `TermConfig`. Wide clusters occupy exactly two cells with a continuation cell; copy/paste reconstructs the original scalar sequence rather than a rendering approximation.

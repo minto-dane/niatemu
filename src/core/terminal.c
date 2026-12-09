@@ -38,6 +38,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     terminal->max_columns = config->max_columns;
     terminal->max_rows = config->max_rows;
     terminal->scrollback_limit = config->scrollback_lines;
+    terminal->ambiguous_width_wide = config->ambiguous_width_wide;
     terminal->scroll_bottom = (uint16_t)(config->rows - 1);
 
     size_t screen_count = (size_t)terminal->max_columns * terminal->max_rows;
@@ -132,11 +133,15 @@ static void resize_grid_storage(TermTerminal *terminal, TermCell *buffer, uint16
     uint16_t common_columns = columns < terminal->columns ? columns : terminal->columns;
     for (uint16_t row = 0; row < common_rows; row++) {
         for (uint16_t column = 0; column < common_columns; column++) {
-            copy[(size_t)row * terminal->max_columns + column] =
-                buffer[(size_t)order[row] * terminal->max_columns + column];
+            TermCell copied = buffer[(size_t)order[row] * terminal->max_columns + column];
+            terminal_grapheme_ref(terminal, copied.scalar);
+            copy[(size_t)row * terminal->max_columns + column] = copied;
         }
     }
 
+    for (size_t i = 0; i < capacity; i++) {
+        terminal_grapheme_unref(terminal, buffer[i].scalar);
+    }
     memcpy(buffer, copy, capacity * sizeof(TermCell));
     free(copy);
     for (uint16_t row = 0; row < terminal->max_rows; row++) {
@@ -307,12 +312,16 @@ size_t term_view_copy_text(const TermTerminal *terminal, uint16_t scroll_offset,
                 if (column == UINT16_MAX) break;
                 continue;
             }
-            uint8_t encoded[4];
-            size_t length = term_utf8_encode(cell->scalar, encoded);
-            if (destination != NULL && required + length < capacity) {
-                memcpy(destination + required, encoded, length);
+            uint32_t scalars[TERM_COMPOSED_MAX_SCALARS];
+            size_t scalar_count = term_cell_grapheme(terminal, cell, scalars, TERM_COMPOSED_MAX_SCALARS);
+            for (size_t scalar_index = 0; scalar_index < scalar_count; scalar_index++) {
+                uint8_t encoded[4];
+                size_t length = term_utf8_encode(scalars[scalar_index], encoded);
+                if (destination != NULL && required + length < capacity) {
+                    memcpy(destination + required, encoded, length);
+                }
+                required += length;
             }
-            required += length;
             if (column == UINT16_MAX) break;
         }
         if (row != end_row) {
@@ -358,6 +367,25 @@ bool term_validate_invariants(const TermTerminal *terminal)
         terminal->scroll_top > terminal->scroll_bottom || terminal->scroll_bottom >= terminal->rows ||
         terminal->output_length > TERM_OUTPUT_CAPACITY) {
         return false;
+    }
+
+    uint32_t observed[TERM_COMPOSED_POOL_SIZE] = {0};
+    size_t screen_capacity = (size_t)terminal->max_columns * terminal->max_rows;
+    for (size_t i = 0; i < screen_capacity; i++) {
+        TermScalar scalar = terminal->normal_screen[i].scalar;
+        if (scalar >= TERM_COMPOSED_BASE && scalar < TERM_COMPOSED_BASE + TERM_COMPOSED_POOL_SIZE) observed[scalar - TERM_COMPOSED_BASE]++;
+        scalar = terminal->alternate_screen[i].scalar;
+        if (scalar >= TERM_COMPOSED_BASE && scalar < TERM_COMPOSED_BASE + TERM_COMPOSED_POOL_SIZE) observed[scalar - TERM_COMPOSED_BASE]++;
+    }
+    size_t scrollback_capacity = (size_t)terminal->scrollback_limit * terminal->max_columns;
+    for (size_t i = 0; i < scrollback_capacity; i++) {
+        TermScalar scalar = terminal->scrollback[i].scalar;
+        if (scalar >= TERM_COMPOSED_BASE && scalar < TERM_COMPOSED_BASE + TERM_COMPOSED_POOL_SIZE) observed[scalar - TERM_COMPOSED_BASE]++;
+    }
+    for (size_t i = 0; i < TERM_COMPOSED_POOL_SIZE; i++) {
+        if (terminal->graphemes[i].references != observed[i]) {
+            return false;
+        }
     }
 
     for (uint16_t row = 0; row < terminal->rows; row++) {
@@ -415,6 +443,91 @@ void terminal_tab_stop_set(TermTerminal *terminal, uint16_t column, bool enabled
     uint8_t mask = (uint8_t)(1u << (column % 8u));
     if (enabled) terminal->tab_stops[column / 8u] |= mask;
     else terminal->tab_stops[column / 8u] &= (uint8_t)~mask;
+}
+
+static uint8_t grapheme_width(const TermTerminal *terminal, const uint32_t *scalars, size_t length)
+{
+    int width = 0;
+    for (size_t i = 0; i < length; i++) {
+        int scalar_width = terminal_scalar_width(terminal, scalars[i]);
+        if (scalar_width > width) {
+            width = scalar_width;
+        }
+    }
+    bool regional_pair = false;
+    bool keycap = false;
+    unsigned regional_count = 0;
+    for (size_t i = 0; i < length; i++) {
+        if (scalars[i] >= 0x1f1e6u && scalars[i] <= 0x1f1ffu) regional_count++;
+        if (scalars[i] == 0x20e3u) keycap = true;
+    }
+    regional_pair = regional_count >= 2;
+    if (regional_pair || keycap) width = 2;
+    if (width < 1) width = 1;
+    if (width > 2) width = 2;
+    return (uint8_t)width;
+}
+
+uint32_t terminal_compose_scalars(TermTerminal *terminal, const uint32_t *scalars, size_t length)
+{
+    if (length == 0) {
+        return UINT32_MAX;
+    }
+    if (length == 1) {
+        return scalars[0];
+    }
+    if (length > TERM_COMPOSED_MAX_SCALARS) {
+        return UINT32_MAX;
+    }
+
+    for (size_t i = 0; i < TERM_COMPOSED_POOL_SIZE; i++) {
+        TermGraphemeEntry *entry = &terminal->graphemes[i];
+        if (entry->references != 0 && entry->length == length &&
+            memcmp(entry->scalars, scalars, length * sizeof(uint32_t)) == 0) {
+            return TERM_COMPOSED_BASE + (uint32_t)i;
+        }
+    }
+    for (size_t i = 0; i < TERM_COMPOSED_POOL_SIZE; i++) {
+        TermGraphemeEntry *entry = &terminal->graphemes[i];
+        if (entry->references == 0) {
+            memcpy(entry->scalars, scalars, length * sizeof(uint32_t));
+            entry->length = (uint8_t)length;
+            entry->width = grapheme_width(terminal, scalars, length);
+            entry->references = 0;
+            return TERM_COMPOSED_BASE + (uint32_t)i;
+        }
+    }
+    return UINT32_MAX;
+}
+
+size_t term_cell_grapheme(const TermTerminal *terminal, const TermCell *cell, uint32_t *scalars_out, size_t capacity)
+{
+    if (terminal == NULL || cell == NULL) {
+        return 0;
+    }
+    if (terminal_composed_scalar(cell->scalar)) {
+        const TermGraphemeEntry *entry = &terminal->graphemes[cell->scalar - TERM_COMPOSED_BASE];
+        if (entry->references == 0) {
+            return 0;
+        }
+        if (scalars_out != NULL) {
+            size_t amount = entry->length < capacity ? entry->length : capacity;
+            memcpy(scalars_out, entry->scalars, amount * sizeof(uint32_t));
+        }
+        return entry->length;
+    }
+    if (scalars_out != NULL && capacity != 0) {
+        scalars_out[0] = cell->scalar;
+    }
+    return 1;
+}
+
+void terminal_break_grapheme(TermTerminal *terminal)
+{
+    terminal->parser.grapheme_state = 0;
+    terminal->parser.grapheme_last = 0;
+    terminal->parser.grapheme_have_last = false;
+    terminal->parser.last_glyph_valid = false;
 }
 
 static void tab_stops_reset(TermTerminal *terminal)
