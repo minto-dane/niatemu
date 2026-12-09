@@ -142,6 +142,7 @@ typedef enum TermMode {
     TERM_MODE_SCROLL_ON_OUTPUT = 1u << 24,
     TERM_MODE_SCROLL_ON_KEYPRESS = 1u << 25,
     TERM_MODE_SYNCHRONIZED_OUTPUT = 1u << 26,
+    TERM_MODE_CURSOR_BLINK_CONTROL = 1u << 27,
 } TermMode;
 
 typedef enum TermOsc52Target {

@@ -109,7 +109,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
         terminal->grapheme_free[i] = i;
     }
 
-    terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE;
+    terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE | TERM_MODE_CURSOR_BLINK_CONTROL;
     terminal->cursor_blink = true;
     for (unsigned category = 0; category < 8u; category++) {
         terminal->modify_key_modes[category] = category == 1u || category == 2u ? 2 : 0;
@@ -948,7 +948,8 @@ TermCursorStyle term_cursor_style(const TermTerminal *terminal)
 
 bool term_cursor_blink(const TermTerminal *terminal)
 {
-    return terminal == NULL || terminal->cursor_blink;
+    if (terminal == NULL) return true;
+    return terminal->cursor_blink && (terminal->modes & TERM_MODE_CURSOR_BLINK_CONTROL) != 0;
 }
 
 const char *term_title(const TermTerminal *terminal)
@@ -1293,7 +1294,7 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal->pen.attrs = TERM_ATTR_NONE;
     terminal->pen.foreground = 0;
     terminal->pen.background = 0;
-    terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE;
+    terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE | TERM_MODE_CURSOR_BLINK_CONTROL;
     terminal->decsace = 0;
     reset_key_modifier_state(terminal);
     terminal->cursor_style = TERM_CURSOR_BLOCK;
@@ -1848,6 +1849,10 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
             if (enabled) terminal_save_cursor(terminal);
             else terminal_restore_cursor(terminal);
             break;
+        case 12:
+            change_mode(terminal, TERM_MODE_CURSOR_BLINK_CONTROL, enabled);
+            terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+            break;
         case 40:
             change_mode(terminal, TERM_MODE_ALLOW_80_132, enabled);
             break;
@@ -1883,7 +1888,7 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
 }
 
 static const uint16_t xtsave_mode_table[TERM_XTSAVE_SLOTS] = {
-    1, 3, 5, 6, 7, 9, 25, 45, 47, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1007, 1010, 1011, 1015, 1016, 1047, 1049, 2004, 2026
+    1, 3, 5, 6, 7, 9, 12, 25, 45, 47, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1007, 1010, 1011, 1015, 1016, 1047, 1049, 2004, 2026
 };
 
 static int private_mode_slot(uint16_t mode)
@@ -1904,6 +1909,7 @@ static bool private_mode_state(const TermTerminal *terminal, uint16_t mode, bool
     case 6: mask = (uint32_t)TERM_MODE_ORIGIN; break;
     case 7: mask = (uint32_t)TERM_MODE_AUTOWRAP; break;
     case 9: mask = (uint32_t)TERM_MODE_MOUSE_X10; break;
+    case 12: mask = (uint32_t)TERM_MODE_CURSOR_BLINK_CONTROL; break;
     case 25: mask = (uint32_t)TERM_MODE_CURSOR_VISIBLE; break;
     case 45: mask = (uint32_t)TERM_MODE_REVERSE_WRAP; break;
     case 69: mask = (uint32_t)TERM_MODE_LEFT_RIGHT_MARGINS; break;

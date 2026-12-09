@@ -735,6 +735,13 @@ static void test_decscusr_cursor_style(void)
     CHECK(!term_cursor_blink(terminal));
     write_text(terminal, "\x1b[1 q");
     CHECK(term_cursor_blink(terminal));
+    write_text(terminal, "\x1b[?12l");
+    CHECK(!term_cursor_blink(terminal));
+    write_text(terminal, "\x1b[?12h\x1b[?12$p");
+    uint8_t mode_output[64];
+    size_t mode_length = term_take_output(terminal, mode_output, sizeof(mode_output));
+    CHECK(mode_length == sizeof("\x1b[?12;1$y") - 1);
+    CHECK(memcmp(mode_output, "\x1b[?12;1$y", mode_length) == 0);
     term_free(terminal);
 }
 
