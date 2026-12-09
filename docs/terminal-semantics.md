@@ -175,3 +175,7 @@ Private mode 2026 implements synchronized output as a presentation boundary rath
 ## Faint, blink, and cursor-blink control semantics
 
 Faint text is rendered by scaling the resolved foreground intensity to nine sixteenths. Blinking text and blinking DECSCUSR cursor styles use a 500 millisecond visibility phase in the SDL UI; steady DECSCUSR styles do not blink. Private mode 12 is the xterm cursor-blink control and gates blinking DECSCUSR styles without changing the selected shape.
+
+## Alternate-screen switching permission
+
+Private mode 1046 is the xterm alternate-screen switching permission and is enabled by default. Resetting it switches back to the normal screen if needed and causes modes 47, 1047, 1048, and 1049 to be ignored until it is set again.

@@ -109,7 +109,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
         terminal->grapheme_free[i] = i;
     }
 
-    terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE | TERM_MODE_CURSOR_BLINK_CONTROL;
+    terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE | TERM_MODE_CURSOR_BLINK_CONTROL | TERM_MODE_ALTERNATE_SCREEN_SWITCH;
     terminal->cursor_blink = true;
     for (unsigned category = 0; category < 8u; category++) {
         terminal->modify_key_modes[category] = category == 1u || category == 2u ? 2 : 0;
@@ -1294,7 +1294,7 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal->pen.attrs = TERM_ATTR_NONE;
     terminal->pen.foreground = 0;
     terminal->pen.background = 0;
-    terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE | TERM_MODE_CURSOR_BLINK_CONTROL;
+    terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE | TERM_MODE_CURSOR_BLINK_CONTROL | TERM_MODE_ALTERNATE_SCREEN_SWITCH;
     terminal->decsace = 0;
     reset_key_modifier_state(terminal);
     terminal->cursor_style = TERM_CURSOR_BLOCK;
@@ -1792,8 +1792,10 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
             change_mode(terminal, TERM_MODE_REVERSE_WRAP, enabled);
             break;
         case 47:
-            if (enabled) switch_screen(terminal, TERM_SCREEN_ALTERNATE, false);
-            else switch_screen(terminal, TERM_SCREEN_NORMAL, false);
+            if ((terminal->modes & TERM_MODE_ALTERNATE_SCREEN_SWITCH) != 0) {
+                if (enabled) switch_screen(terminal, TERM_SCREEN_ALTERNATE, false);
+                else switch_screen(terminal, TERM_SCREEN_NORMAL, false);
+            }
             break;
         case 9:
             change_mode(terminal, TERM_MODE_MOUSE_X10, enabled);
@@ -1834,19 +1836,27 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
         case 1045:
             change_mode(terminal, TERM_MODE_REVERSE_WRAP_EXTENDED, enabled);
             break;
+        case 1046:
+            change_mode(terminal, TERM_MODE_ALTERNATE_SCREEN_SWITCH, enabled);
+            if (!enabled) switch_screen(terminal, TERM_SCREEN_NORMAL, false);
+            break;
         case 1047:
-            if (enabled) {
-                switch_screen(terminal, TERM_SCREEN_ALTERNATE, false);
-            } else {
-                if (terminal->active_screen == TERM_SCREEN_ALTERNATE) {
-                    clear_visible_screen(terminal);
+            if ((terminal->modes & TERM_MODE_ALTERNATE_SCREEN_SWITCH) != 0) {
+                if (enabled) {
+                    switch_screen(terminal, TERM_SCREEN_ALTERNATE, false);
+                } else {
+                    if (terminal->active_screen == TERM_SCREEN_ALTERNATE) {
+                        clear_visible_screen(terminal);
+                    }
+                    switch_screen(terminal, TERM_SCREEN_NORMAL, false);
                 }
-                switch_screen(terminal, TERM_SCREEN_NORMAL, false);
             }
             break;
         case 1048:
-            if (enabled) terminal_save_cursor(terminal);
-            else terminal_restore_cursor(terminal);
+            if ((terminal->modes & TERM_MODE_ALTERNATE_SCREEN_SWITCH) != 0) {
+                if (enabled) terminal_save_cursor(terminal);
+                else terminal_restore_cursor(terminal);
+            }
             break;
         case 12:
             change_mode(terminal, TERM_MODE_CURSOR_BLINK_CONTROL, enabled);
@@ -1866,12 +1876,14 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
             }
             break;
         case 1049:
-            if (enabled) {
-                terminal_save_cursor(terminal);
-                switch_screen(terminal, TERM_SCREEN_ALTERNATE, true);
-            } else {
-                switch_screen(terminal, TERM_SCREEN_NORMAL, false);
-                terminal_restore_cursor(terminal);
+            if ((terminal->modes & TERM_MODE_ALTERNATE_SCREEN_SWITCH) != 0) {
+                if (enabled) {
+                    terminal_save_cursor(terminal);
+                    switch_screen(terminal, TERM_SCREEN_ALTERNATE, true);
+                } else {
+                    switch_screen(terminal, TERM_SCREEN_NORMAL, false);
+                    terminal_restore_cursor(terminal);
+                }
             }
             break;
         case 2004:
@@ -1887,7 +1899,7 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
 }
 
 static const uint16_t xtsave_mode_table[TERM_XTSAVE_SLOTS] = {
-    1, 3, 5, 6, 7, 9, 12, 25, 45, 47, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1007, 1010, 1011, 1015, 1016, 1047, 1049, 2004, 2026
+    1, 3, 5, 6, 7, 9, 12, 25, 45, 47, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1007, 1010, 1011, 1015, 1016, 1046, 1047, 1049, 2004, 2026
 };
 
 static int private_mode_slot(uint16_t mode)
@@ -1929,6 +1941,7 @@ static bool private_mode_state(const TermTerminal *terminal, uint16_t mode, bool
     case 1015: mask = (uint32_t)TERM_MODE_MOUSE_URXVT; break;
     case 1016: mask = (uint32_t)TERM_MODE_MOUSE_PIXELS; break;
     case 1045: mask = (uint32_t)TERM_MODE_REVERSE_WRAP_EXTENDED; break;
+    case 1046: mask = (uint32_t)TERM_MODE_ALTERNATE_SCREEN_SWITCH; break;
     case 2004: mask = (uint32_t)TERM_MODE_BRACKETED_PASTE; break;
     case 2026: mask = (uint32_t)TERM_MODE_SYNCHRONIZED_OUTPUT; break;
     default: return false;

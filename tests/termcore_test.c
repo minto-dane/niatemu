@@ -273,6 +273,25 @@ static void test_overline_sgr_attribute(void)
     term_free(terminal);
 }
 
+static void test_mode1046_gates_alternate_screen_switching(void)
+{
+    TermTerminal *terminal = make_terminal(10, 3);
+    write_text(terminal, "\x1b[?1049h");
+    CHECK(term_screen(terminal) == TERM_SCREEN_ALTERNATE);
+    write_text(terminal, "\x1b[?1046l");
+    CHECK(term_screen(terminal) == TERM_SCREEN_NORMAL);
+    write_text(terminal, "\x1b[?1049h");
+    CHECK(term_screen(terminal) == TERM_SCREEN_NORMAL);
+    write_text(terminal, "\x1b[?1046h\x1b[?1046$p");
+    uint8_t output[64];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    CHECK(length == sizeof("\x1b[?1046;1$y") - 1);
+    CHECK(memcmp(output, "\x1b[?1046;1$y", length) == 0);
+    write_text(terminal, "\x1b[?1049h");
+    CHECK(term_screen(terminal) == TERM_SCREEN_ALTERNATE);
+    term_free(terminal);
+}
+
 static void test_synchronized_output_mode_state_and_completion_event(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -1555,6 +1574,7 @@ int main(void)
     test_device_attributes_response();
     test_sgr21_double_underline();
     test_overline_sgr_attribute();
+    test_mode1046_gates_alternate_screen_switching();
     test_synchronized_output_mode_state_and_completion_event();
     test_repeated_horizontal_reflow_preserves_text_order();
     test_deccolm_requires_permission_and_reports_size_change();
