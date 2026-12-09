@@ -88,23 +88,26 @@ def wait_file(path: Path, minimum: int, deadline: float) -> bytes:
     return path.read_bytes() if path.exists() else b""
 
 
-def activate_window() -> str:
+def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
         found = subprocess.run(
             ["xdotool", "search", "--class", "aegis-term"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            check=False,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
         ).stdout.split()
-        if found:
-            window = found[-1]
-            subprocess.run(["wmctrl", "-i", "-a", hex(int(window))],
+        for candidate in found:
+            owner = subprocess.run(
+                ["xprop", "-id", candidate, "_NET_WM_PID"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
+            ).stdout
+            if str(owner_pid) not in owner:
+                continue
+            subprocess.run(["wmctrl", "-i", "-a", hex(int(candidate))],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            subprocess.run(["xdotool", "windowactivate", "--sync", window],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            return window
+            activated = subprocess.run(["xdotool", "windowactivate", "--sync", candidate],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            if activated.returncode == 0:
+                return candidate
         time.sleep(0.05)
     raise RuntimeError("aegis-term window did not appear")
 
@@ -128,7 +131,7 @@ def run_case(application: Path, name: str, setup: bytes, chord: str, expected: b
             stderr=subprocess.DEVNULL,
         )
         try:
-            window = activate_window()
+            window = activate_window(process.pid)
             if chord == "manual:ctrl+a":
                 for action, keyname in [("keydown", "ctrl"), ("keydown", "a"), ("keyup", "a"), ("keyup", "ctrl")]:
                     subprocess.run(["xdotool", action, "--window", window, keyname],
@@ -236,7 +239,7 @@ def run_dynamic_color_case(application: Path) -> None:
             stderr=subprocess.DEVNULL,
         )
         try:
-            window = activate_window()
+            window = activate_window(process.pid)
             subprocess.run(["wmctrl", "-i", "-a", hex(int(window))],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             subprocess.run(["xdotool", "windowactivate", "--sync", window],
@@ -285,7 +288,7 @@ def run_deccolm_case(application: Path) -> None:
             stderr=subprocess.DEVNULL,
         )
         try:
-            window = activate_window()
+            window = activate_window(process.pid)
             initial = window_geometry(window)
             deadline = time.time() + 3.0
             final = initial
@@ -323,7 +326,7 @@ def run_alternate_scroll_case(application: Path) -> None:
             stderr=subprocess.DEVNULL,
         )
         try:
-            window = activate_window()
+            window = activate_window(process.pid)
             subprocess.run(["xdotool", "mousemove", "--window", window, "100", "100", "click", "4"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             data = wait_file(output, 3, time.time() + 3.0)
@@ -355,7 +358,7 @@ def run_blink_case(application: Path) -> None:
             stderr=subprocess.DEVNULL,
         )
         try:
-            window = activate_window()
+            window = activate_window(process.pid)
             screenshots = []
             for index in range(3):
                 screenshot = root / f"window-{index}.png"

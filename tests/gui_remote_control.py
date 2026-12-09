@@ -30,6 +30,7 @@ try:
     if (path.stat().st_mode & 0o777) != 0o600:
         raise AssertionError(f"insecure socket mode: {oct(path.stat().st_mode & 0o777)}")
     command = f"printf remote-control-ok > {output}\n".encode().hex().encode()
+    time.sleep(0.5)
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.connect(str(path))
     client.sendall(b"T" + command + b"\n")

@@ -30,8 +30,10 @@ void ui_config_defaults(UiConfig *config)
         .scrollback_lines = 1000,
         .bell_mode = UI_BELL_VISUAL,
         .osc52_mode = UI_OSC52_DISABLED,
+        .paste_multiline_mode = UI_PASTE_MULTILINE_CONFIRM,
         .copy_on_select = false,
         .remote_control = false,
+        .opacity = 1.0f,
     };
     default_keybinding(config, 0, ' ', UI_ACTION_VI_TOGGLE);
     default_keybinding(config, 1, 'f', UI_ACTION_SEARCH_TOGGLE);
@@ -47,7 +49,8 @@ void ui_config_defaults(UiConfig *config)
     default_keybinding(config, 11, 0x10000005u, UI_ACTION_MOVE_TAB_RIGHT);
     config->keybindings[12] = (UiKeyBinding){.key = 0x10000006u, .modifiers = 0, .action = UI_ACTION_FULLSCREEN_TOGGLE};
     default_keybinding(config, 13, 'g', UI_ACTION_COPY_LAST_COMMAND_OUTPUT);
-    config->keybinding_count = 14;
+    default_keybinding(config, 14, 'e', UI_ACTION_EXPORT_SCROLLBACK);
+    config->keybinding_count = 15;
 }
 
 static char *trim(char *text)
@@ -117,6 +120,7 @@ static bool parse_action(const char *text, UiAction *action)
         {"move_tab_right", UI_ACTION_MOVE_TAB_RIGHT},
         {"fullscreen_toggle", UI_ACTION_FULLSCREEN_TOGGLE},
         {"copy_last_command_output", UI_ACTION_COPY_LAST_COMMAND_OUTPUT},
+        {"export_scrollback", UI_ACTION_EXPORT_SCROLLBACK},
     };
     for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
         if (strcmp(text, names[index].name) == 0) {
@@ -243,8 +247,13 @@ bool ui_config_load_file(UiConfig *config, const char *path)
             if (valid) {
                 memcpy(parsed.session_file, value, strlen(value) + 1u);
             }
+        } else if (strcmp(key, "scrollback_export_file") == 0) {
+            valid = strlen(value) < sizeof(parsed.scrollback_export_file);
+            if (valid) {
+                memcpy(parsed.scrollback_export_file, value, strlen(value) + 1u);
+            }
         } else if (strcmp(key, "keybind") == 0) {
-            static const unsigned first_custom_marker = 14u;
+            static const unsigned first_custom_marker = 15u;
             if (parsed.keybinding_count == first_custom_marker &&
                 parsed.keybindings[0].action == UI_ACTION_VI_TOGGLE) {
                 parsed.keybinding_count = 0;
@@ -263,6 +272,11 @@ bool ui_config_load_file(UiConfig *config, const char *path)
             if (strcmp(value, "enabled") == 0) parsed.remote_control = true;
             else if (strcmp(value, "disabled") == 0) parsed.remote_control = false;
             else valid = false;
+        } else if (strcmp(key, "opacity") == 0) {
+            char *end = NULL;
+            float opacity = strtof(value, &end);
+            if (end != value && *end == '\0' && opacity >= 0.2f && opacity <= 1.0f) parsed.opacity = opacity;
+            else valid = false;
         } else if (strcmp(key, "bell") == 0) {
             if (strcmp(value, "visual") == 0) parsed.bell_mode = UI_BELL_VISUAL;
             else if (strcmp(value, "none") == 0) parsed.bell_mode = UI_BELL_NONE;
@@ -270,6 +284,10 @@ bool ui_config_load_file(UiConfig *config, const char *path)
         } else if (strcmp(key, "osc52") == 0) {
             if (strcmp(value, "disabled") == 0) parsed.osc52_mode = UI_OSC52_DISABLED;
             else if (strcmp(value, "enabled") == 0) parsed.osc52_mode = UI_OSC52_ENABLED;
+            else valid = false;
+        } else if (strcmp(key, "paste_multiline") == 0) {
+            if (strcmp(value, "confirm") == 0) parsed.paste_multiline_mode = UI_PASTE_MULTILINE_CONFIRM;
+            else if (strcmp(value, "allow") == 0) parsed.paste_multiline_mode = UI_PASTE_MULTILINE_ALLOW;
             else valid = false;
         } else {
             valid = false;

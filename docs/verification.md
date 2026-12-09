@@ -61,3 +61,7 @@ The current formal verification is foundational, not complete.
 Regression coverage also verifies that resetting low-numbered modes preserves high-numbered 64-bit mode state, preventing integer-width truncation from erasing unrelated keyboard/window modes.
 
 Remote control is verified through a real GUI integration test: the test enables the opt-in config, observes the Unix socket and its 0600 mode, sends hex-encoded input through the socket, and proves the bytes reached the shell by having the shell write a sentinel file. This verifies the end-to-end control path rather than only socket creation.
+
+GUI integration tests select windows by `_NET_WM_PID` matching the exact spawned process rather than choosing an arbitrary same-class window. This removes cross-test contamination and makes a wrong-window failure evidence of application behavior rather than test harness ambiguity.
+
+Workspace autosave handles shell-initiated shutdown before tab teardown and does not overwrite that snapshot with empty state during final cleanup. The real GUI test injects EOF through the remote-control channel rather than using a closing-window keyboard chord, avoiding a harness artifact where modifier release events can be lost while the window disappears.

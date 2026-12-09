@@ -8,18 +8,26 @@ from PIL import Image, ImageChops
 
 application = Path(sys.argv[1]).resolve()
 
-def activate_window():
+def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
-        found = subprocess.run(["xdotool", "search", "--class", "aegis-term"], stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, text=True, check=False).stdout.split()
-        if found:
-            window = found[-1]
-            subprocess.run(["wmctrl", "-i", "-a", hex(int(window))], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, check=False)
-            subprocess.run(["xdotool", "windowactivate", "--sync", window], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, check=False)
-            return window
+        found = subprocess.run(
+            ["xdotool", "search", "--class", "aegis-term"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
+        ).stdout.split()
+        for candidate in found:
+            owner = subprocess.run(
+                ["xprop", "-id", candidate, "_NET_WM_PID"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
+            ).stdout
+            if str(owner_pid) not in owner:
+                continue
+            subprocess.run(["wmctrl", "-i", "-a", hex(int(candidate))],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            activated = subprocess.run(["xdotool", "windowactivate", "--sync", candidate],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            if activated.returncode == 0:
+                return candidate
         time.sleep(0.05)
     raise RuntimeError("aegis-term window did not appear")
 
@@ -47,10 +55,10 @@ with tempfile.TemporaryDirectory(prefix="aegis-searchnav-") as directory:
     second = root / "second.png"
     process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        window = activate_window()
-        type_command(window, "printf 'alpha-old\\n'")
+        window = activate_window(process.pid)
+        type_command(window, "printf 'Alpha-old\\n'")
         type_command(window, "printf 'filler-line\\n%.0s' 1 2 3 4 5 6 7 8")
-        type_command(window, "printf 'alpha-new\\n'")
+        type_command(window, "printf 'Alpha-new\\n'")
         time.sleep(0.3)
         key(window, "ctrl+shift+f")
         type_text(window, "alpha")

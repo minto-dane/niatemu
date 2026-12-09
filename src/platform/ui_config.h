@@ -14,6 +14,11 @@ typedef enum UiOsc52Mode {
     UI_OSC52_ENABLED,
 } UiOsc52Mode;
 
+typedef enum UiPasteMultilineMode {
+    UI_PASTE_MULTILINE_CONFIRM = 0,
+    UI_PASTE_MULTILINE_ALLOW,
+} UiPasteMultilineMode;
+
 typedef enum UiAction {
     UI_ACTION_NONE = 0,
     UI_ACTION_VI_TOGGLE,
@@ -32,6 +37,7 @@ typedef enum UiAction {
     UI_ACTION_MOVE_TAB_RIGHT,
     UI_ACTION_FULLSCREEN_TOGGLE,
     UI_ACTION_COPY_LAST_COMMAND_OUTPUT,
+    UI_ACTION_EXPORT_SCROLLBACK,
 } UiAction;
 
 typedef struct UiKeyBinding {
@@ -55,10 +61,13 @@ typedef struct UiConfig {
     unsigned scrollback_lines;
     char history_file[512];
     char session_file[512];
+    char scrollback_export_file[512];
     UiBellMode bell_mode;
     UiOsc52Mode osc52_mode;
+    UiPasteMultilineMode paste_multiline_mode;
     bool copy_on_select;
     bool remote_control;
+    float opacity;
     UiKeyBinding keybindings[UI_MAX_KEYBINDINGS];
     unsigned keybinding_count;
 } UiConfig;

@@ -8,20 +8,26 @@ from pathlib import Path
 
 application = Path(sys.argv[1]).resolve()
 
-def activate_window():
+def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
         found = subprocess.run(
             ["xdotool", "search", "--class", "aegis-term"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
         ).stdout.split()
-        if found:
-            window = found[-1]
-            subprocess.run(["wmctrl", "-i", "-a", hex(int(window))],
+        for candidate in found:
+            owner = subprocess.run(
+                ["xprop", "-id", candidate, "_NET_WM_PID"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
+            ).stdout
+            if str(owner_pid) not in owner:
+                continue
+            subprocess.run(["wmctrl", "-i", "-a", hex(int(candidate))],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            subprocess.run(["xdotool", "windowactivate", "--sync", window],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            return window
+            activated = subprocess.run(["xdotool", "windowactivate", "--sync", candidate],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            if activated.returncode == 0:
+                return candidate
         time.sleep(0.05)
     raise RuntimeError("aegis-term window did not appear")
 
@@ -69,7 +75,7 @@ with tempfile.TemporaryDirectory(prefix="aegis-sessiontest-") as directory:
 
     process = launch(env)
     try:
-        window = activate_window()
+        window = activate_window(process.pid)
         type_command(window, "printf '\\033]0;first-tab\\007'")
         wait_title(window, "first-tab")
         type_command(window, "printf 'session-marker-123\n'")
@@ -89,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix="aegis-sessiontest-") as directory:
 
     process = launch(env)
     try:
-        window = activate_window()
+        window = activate_window(process.pid)
         wait_title(window, "second-tab")
         key(window, "ctrl+shift+Left")
         wait_title(window, "first-tab")

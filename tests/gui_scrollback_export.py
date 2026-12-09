@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+application = Path(sys.argv[1]).resolve()
+
+def activate_window(owner_pid):
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        found = subprocess.run(["xdotool", "search", "--class", "aegis-term"], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True, check=False).stdout.split()
+        for candidate in found:
+            owner = subprocess.run(["xprop", "-id", candidate, "_NET_WM_PID"], stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, text=True, check=False).stdout
+            if str(owner_pid) in owner:
+                subprocess.run(["wmctrl", "-i", "-a", hex(int(candidate))], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, check=False)
+                if subprocess.run(["xdotool", "windowactivate", "--sync", candidate], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, check=False).returncode == 0:
+                    return candidate
+        time.sleep(0.05)
+    raise RuntimeError("aegis-term window did not appear")
+
+with tempfile.TemporaryDirectory(prefix="aegis-export-") as directory:
+    export = Path(directory) / "scrollback.txt"
+    config = Path(directory) / "config.ini"
+    config.write_text(f"scrollback_export_file={export}\n")
+    env = os.environ.copy()
+    env["AEGIS_CONFIG"] = str(config)
+    process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, env=env)
+    try:
+        window = activate_window(process.pid)
+        subprocess.run(["xdotool", "type", "--window", window, "--delay", "10", "echo export-marker-789"], check=True)
+        subprocess.run(["xdotool", "key", "--window", window, "Return"], check=True)
+        time.sleep(0.25)
+        subprocess.run(["xdotool", "key", "--window", window, "ctrl+shift+e"], check=True)
+        deadline = time.time() + 2.0
+        data = b""
+        while time.time() < deadline:
+            data = export.read_bytes() if export.exists() else b""
+            if b"export-marker-789" in data:
+                break
+            time.sleep(0.05)
+        if b"export-marker-789" not in data:
+            raise AssertionError(f"export missing marker: {data!r}")
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=1.0)
+print("real GUI scrollback export passed")

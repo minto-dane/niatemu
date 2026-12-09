@@ -4,30 +4,30 @@ Sources reviewed: [WezTerm features](https://wezterm.org/features.html), [WezTer
 
 | Feature area | Modern competitors | aegis-term status | Priority |
 |---|---|---|---|
-| tabs | WezTerm, kitty, Ghostty | absent | critical |
+| tabs | WezTerm, kitty, Ghostty | implemented with broker-created sandboxed PTYs | done/basic |
 | splits/panes/layouts | WezTerm, kitty, Ghostty | absent | critical |
 | multiple OS windows | WezTerm, kitty, Ghostty | absent | high |
-| session files/startup layouts | kitty sessions, WezTerm multiplexing domains | absent | critical |
-| session/tab state save and restore | partial platform-specific support in competitors; tmux-like persistence in WezTerm | absent | critical |
-| persistent scrollback/history export | kitty scrollback pager, WezTerm searchable scrollback | volatile scrollback and search only | high |
+| session files/startup layouts | kitty sessions, WezTerm multiplexing domains | bounded workspace save/restore and autosave implemented | done/basic |
+| session/tab state save and restore | partial platform-specific support in competitors; tmux-like persistence in WezTerm | bounded titles/cwd/active-tab/scrollback restore implemented | done/basic |
+| persistent scrollback/history export | kitty scrollback pager, WezTerm searchable scrollback | bounded plaintext scrollback snapshots and persistent history file; no pager handoff | partial |
 | scrollback search | all serious competitors | implemented | done |
 | scrollback pager/editor handoff | kitty, Alacritty pipes | absent | high |
-| vi-style keyboard navigation/selection | Alacritty, kitty | absent | high |
-| keyboard-driven URL/text hints | Alacritty, kitty hints | mouse hyperlink confirmation only | high |
+| vi-style keyboard navigation/selection | Alacritty, kitty | bounded navigation/selection/copy subset implemented | done/basic |
+| keyboard-driven URL/text hints | Alacritty, kitty hints | visible OSC8 URL hints implemented, maximum 26 one-key labels | done/basic |
 | image protocols | kitty graphics, iTerm2 images, Sixel in WezTerm/kitty | absent | high, but security isolation required |
 | ligatures/font features/variable fonts | Ghostty, kitty, WezTerm | partial grapheme/fallback rendering; no correct text-run shaping | critical |
 | font zoom | all mainstream terminals | absent because sandboxed font loading needs redesign | critical |
-| configurable keybindings | kitty, Ghostty, Alacritty, WezTerm | fixed bindings only | high |
-| shell integration/prompt marks | kitty, Ghostty, WezTerm, modern OSC 133 ecosystem | absent | high |
-| notification protocols | OSC 9/777 in modern terminals; bell urgency in xterm | bell flash/urgency only | medium |
-| light/dark mode notification | Ghostty and modern mode-2031 ecosystems | absent | medium |
-| kitty keyboard protocol | kitty, Ghostty, WezTerm | xterm modifyOtherKeys only | high |
+| configurable keybindings | kitty, Ghostty, Alacritty, WezTerm | configurable bounded action/key subset implemented | done/basic |
+| shell integration/prompt marks | kitty, Ghostty, WezTerm, modern OSC 133 ecosystem | OSC 133 prompt navigation and command-output copy implemented | done/basic |
+| notification protocols | OSC 9/777 in modern terminals; bell urgency in xterm | OSC 9/777 overlay notifications plus bell flash implemented | done/basic |
+| light/dark mode notification | Ghostty and modern mode-2031 ecosystems | mode 2031 query/report/update implemented | done/basic |
+| kitty keyboard protocol | kitty, Ghostty, WezTerm | bounded stack/query/ASCII-key subset implemented; functional keys incomplete | partial |
 | synchronized output | Ghostty/modern xterm ecosystem | implemented | done |
 | true color/unicode/grapheme/emoji | all modern competitors | substantially implemented; complex shaping incomplete | partial |
 | hyperlinks | all modern competitors | OSC 8 plus confirmed opening implemented | done/basic |
 | mouse reporting | all modern competitors | xterm modes implemented | done/basic |
 | IME | expected in modern desktop terminals | SDL IME pipeline implemented, daemon end-to-end unverified | partial |
-| remote SSH/serial/multiplexer domains | WezTerm, kitty remote-control ecosystem | absent | low for this project initially |
+| remote SSH/serial/multiplexer domains | WezTerm, kitty remote-control ecosystem | opt-in local Unix-socket remote control implemented; no SSH/serial/multiplexer domains | partial |
 | GPU rendering | Ghostty, kitty, Alacritty, WezTerm | deliberately absent: CPU pixman chosen for memory/security | intentional non-goal initially |
 
 ## Architectural consequence

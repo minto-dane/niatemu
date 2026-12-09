@@ -161,7 +161,10 @@ bool workspace_snapshot_write_fd(int fd, const WorkspaceSnapshot *snapshot)
         free(serialized);
         return false;
     }
-    if (ftruncate(fd, 0) != 0) return false;
+    if (ftruncate(fd, 0) != 0) {
+        free(serialized);
+        return false;
+    }
     size_t written = 0;
     while (written < length) {
         ssize_t result = pwrite(fd, serialized + written, length - written, (off_t)written);

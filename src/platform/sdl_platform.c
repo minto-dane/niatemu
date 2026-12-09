@@ -95,6 +95,12 @@ typedef struct HyperlinkPrompt {
     char uri[256];
 } HyperlinkPrompt;
 
+typedef struct PastePrompt {
+    bool active;
+    char *text;
+    unsigned lines;
+} PastePrompt;
+
 typedef struct SessionUiState {
     uint16_t scroll_offset;
     uint16_t previous_scrollback_count;
@@ -108,6 +114,7 @@ typedef struct SessionUiState {
     unsigned notification_frames;
     char notification[256];
     HyperlinkPrompt hyperlink_prompt;
+    PastePrompt paste_prompt;
     UrlHintState url_hints;
 } SessionUiState;
 
@@ -668,10 +675,37 @@ static void paste_text(TermTerminal *terminal, PosixPty *pty, const char *text)
     }
 }
 
-static void paste_clipboard(TermTerminal *terminal, PosixPty *pty)
+static void paste_prompt_clear(PastePrompt *prompt)
+{
+    free(prompt->text);
+    prompt->text = NULL;
+    prompt->lines = 0;
+    prompt->active = false;
+}
+
+static bool paste_text_is_multiline(const char *text)
+{
+    return text != NULL && (strchr(text, '\n') != NULL || strchr(text, '\r') != NULL);
+}
+
+static void paste_clipboard(TerminalSession *session, PosixPty *pty, UiPasteMultilineMode mode)
 {
     char *clipboard = SDL_GetClipboardText();
-    paste_text(terminal, pty, clipboard);
+    if (mode == UI_PASTE_MULTILINE_CONFIRM && paste_text_is_multiline(clipboard)) {
+        if (strlen(clipboard) > 1024u * 1024u) {
+            SDL_free(clipboard);
+            return;
+        }
+        paste_prompt_clear(&session->ui.paste_prompt);
+        session->ui.paste_prompt.text = clipboard;
+        session->ui.paste_prompt.lines = 1;
+        for (const char *cursor = clipboard; *cursor != '\0'; cursor++) {
+            if (*cursor == '\n' || *cursor == '\r') session->ui.paste_prompt.lines++;
+        }
+        session->ui.paste_prompt.active = true;
+        return;
+    }
+    paste_text(session->terminal, pty, clipboard);
     SDL_free(clipboard);
 }
 
@@ -680,6 +714,35 @@ static void paste_primary_selection(TermTerminal *terminal, PosixPty *pty)
     char *selection = SDL_GetPrimarySelectionText();
     paste_text(terminal, pty, selection);
     SDL_free(selection);
+}
+
+static bool write_export_bytes(int fd, const uint8_t *bytes, size_t length)
+{
+    while (length != 0) {
+        ssize_t written = write(fd, bytes, length);
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        bytes += (size_t)written;
+        length -= (size_t)written;
+    }
+    return true;
+}
+
+static bool export_scrollback_lines(TermTerminal *terminal, int fd)
+{
+    if (fd < 0) return false;
+    if (lseek(fd, 0, SEEK_SET) < 0 || ftruncate(fd, 0) != 0) return false;
+    enum { LINE_CAPACITY = 160 * 16 * 4 + 2 };
+    uint8_t line[LINE_CAPACITY];
+    uint32_t rows = term_scrollback_count(terminal) + term_rows(terminal);
+    for (uint32_t row = 0; row < rows; row++) {
+        size_t length = term_line_copy_text(terminal, row, line, LINE_CAPACITY - 1u);
+        if (!write_export_bytes(fd, line, length)) return false;
+        if (!term_logical_row_wrapped(terminal, row) && !write_export_bytes(fd, (const uint8_t *)"\n", 1)) return false;
+    }
+    return true;
 }
 
 static void forward_terminal_responses(TermTerminal *terminal, PosixPty *pty)
@@ -759,6 +822,7 @@ static bool terminal_session_create(TerminalSession *session, const TermConfig *
 static void terminal_session_close(TerminalSession *session, PtyHub *hub)
 {
     if (!session->active) return;
+    paste_prompt_clear(&session->ui.paste_prompt);
     session->active = false;
     if (session->hub_slot >= 0) {
         pty_hub_deactivate(hub, (unsigned)session->hub_slot);
@@ -932,6 +996,34 @@ static void search_scroll_to_match(TermTerminal *terminal, SearchState *search,
     *scroll_offset = (uint16_t)offset;
 }
 
+static uint8_t ascii_lower_byte(uint8_t byte)
+{
+    return byte >= 'A' && byte <= 'Z' ? (uint8_t)(byte + ('a' - 'A')) : byte;
+}
+
+static const char *search_smart_strstr(const char *line, const char *query)
+{
+    bool query_has_uppercase = false;
+    for (const uint8_t *byte = (const uint8_t *)query; *byte != 0; byte++) {
+        if (*byte >= 'A' && *byte <= 'Z') {
+            query_has_uppercase = true;
+            break;
+        }
+    }
+    if (query_has_uppercase) return strstr(line, query);
+    size_t query_length = strlen(query);
+    if (query_length == 0) return line;
+    for (const char *position = line; *position != '\0'; position++) {
+        size_t index = 0;
+        while (index < query_length && position[index] != '\0' &&
+               ascii_lower_byte((uint8_t)position[index]) == ascii_lower_byte((uint8_t)query[index])) {
+            index++;
+        }
+        if (index == query_length) return position;
+    }
+    return NULL;
+}
+
 static void update_search_direction(TermTerminal *terminal, SearchState *search,
                                     uint16_t *scroll_offset, bool advance, bool older)
 {
@@ -951,7 +1043,7 @@ static void update_search_direction(TermTerminal *terminal, SearchState *search,
                         advance && previous_match == 0 ? -1 : (int64_t)total - 1;
         for (int64_t line_index = start; line_index >= 0; line_index--) {
             (void)term_line_copy_text(terminal, (uint32_t)line_index, (uint8_t *)line, sizeof(line));
-            if (strstr(line, search->query) != NULL) {
+            if (search_smart_strstr(line, search->query) != NULL) {
                 search_scroll_to_match(terminal, search, scroll_offset, (uint32_t)line_index);
                 return;
             }
@@ -960,7 +1052,7 @@ static void update_search_direction(TermTerminal *terminal, SearchState *search,
         uint32_t start = advance ? previous_match + 1u : 0u;
         for (uint32_t line_index = start; line_index < total; line_index++) {
             (void)term_line_copy_text(terminal, line_index, (uint8_t *)line, sizeof(line));
-            if (strstr(line, search->query) != NULL) {
+            if (search_smart_strstr(line, search->query) != NULL) {
                 search_scroll_to_match(terminal, search, scroll_offset, (uint32_t)line_index);
                 return;
             }
@@ -1205,7 +1297,7 @@ static void url_hints_scan(TermTerminal *terminal, uint16_t scroll_offset, UrlHi
     if (state->count == 0) state->active = false;
 }
 
-static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search, const HyperlinkPrompt *hyperlink_prompt, const UrlHintState *url_hints, const ViState *vi, const char *notification, const char *tab_bar, bool bell_flash)
+static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search, const HyperlinkPrompt *hyperlink_prompt, const PastePrompt *paste_prompt, const UrlHintState *url_hints, const ViState *vi, const char *notification, const char *tab_bar, bool bell_flash)
 {
     if (!term_renderer_draw_scrolled(renderer, terminal, scroll_offset)) {
         return false;
@@ -1253,6 +1345,17 @@ static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *
                                  term_renderer_pixel_width(renderer), term_renderer_cell_height(renderer),
                                  22, 22, 28, 255);
         term_renderer_draw_preedit(renderer, 0, row, tab_bar);
+    }
+    if (paste_prompt != NULL && paste_prompt->active) {
+        char line[128];
+        int length = snprintf(line, sizeof(line), "Paste %u lines? [y/N]", paste_prompt->lines);
+        if (length > 0) {
+            int row = (int)(term_rows(terminal) - 1u) * term_renderer_cell_height(renderer);
+            term_renderer_blend_rect(renderer, 0, row,
+                                     term_renderer_pixel_width(renderer), term_renderer_cell_height(renderer),
+                                     40, 48, 80, 220);
+            term_renderer_draw_preedit(renderer, 0, row, line);
+        }
     }
     if (url_hints != NULL && url_hints->active) {
         for (unsigned index = 0; index < url_hints->count; index++) {
@@ -1390,6 +1493,13 @@ int aegis_platform_run(int argc, char **argv)
         }
     }
 
+    int scrollback_export_fd = -1;
+    if (ui_config.scrollback_export_file[0] != '\0') {
+        scrollback_export_fd = open(ui_config.scrollback_export_file, O_RDWR | O_CREAT | O_TRUNC, 0600);
+        if (scrollback_export_fd >= 0) (void)fcntl(scrollback_export_fd, F_SETFD, FD_CLOEXEC);
+        else fprintf(stderr, "failed to open scrollback export file '%s'; export disabled\n", ui_config.scrollback_export_file);
+    }
+
     int session_fd = -1;
     WorkspaceSnapshot restore_snapshot;
     workspace_snapshot_init(&restore_snapshot);
@@ -1498,6 +1608,9 @@ int aegis_platform_run(int argc, char **argv)
         term_renderer_free(renderer);
         term_free(terminal);
         return 1;
+    }
+    if (ui_config.opacity < 1.0f && !SDL_SetWindowOpacity(window, ui_config.opacity)) {
+        fprintf(stderr, "failed to set window opacity: %s\n", SDL_GetError());
     }
     (void)SDL_StartTextInput(window);
 
@@ -1608,6 +1721,7 @@ int aegis_platform_run(int argc, char **argv)
 #define notification_frames ui.notification_frames
 #define notification ui.notification
 #define hyperlink_prompt ui.hyperlink_prompt
+#define paste_prompt ui.paste_prompt
 #define url_hints ui.url_hints
     while (running) {
         terminal = sessions[active_index].terminal;
@@ -1744,7 +1858,15 @@ int aegis_platform_run(int argc, char **argv)
                     scroll_offset = 0;
                     dirty = true;
                 }
-                if (hyperlink_prompt.active) {
+                if (paste_prompt.active) {
+                    if (event.key.key == SDLK_Y) {
+                        paste_text(terminal, &pty, paste_prompt.text);
+                        paste_prompt_clear(&paste_prompt);
+                    } else if (event.key.key == SDLK_N || event.key.key == SDLK_ESCAPE) {
+                        paste_prompt_clear(&paste_prompt);
+                    }
+                    dirty = true;
+                } else if (hyperlink_prompt.active) {
                     ime_key_suppresses_text = true;
                     if (event.key.key == SDLK_Y) {
                         if (!url_broker_open(&url_broker, hyperlink_prompt.uri)) {
@@ -1947,7 +2069,11 @@ int aegis_platform_run(int argc, char **argv)
                 } else if (key_action == UI_ACTION_COPY) {
                     if (selection.text != NULL) (void)SDL_SetClipboardText(selection.text);
                 } else if (key_action == UI_ACTION_PASTE) {
-                    paste_clipboard(terminal, &pty);
+                    paste_clipboard(&sessions[active_index], &pty, ui_config.paste_multiline_mode);
+                } else if (key_action == UI_ACTION_EXPORT_SCROLLBACK) {
+                    if (!export_scrollback_lines(terminal, scrollback_export_fd)) {
+                        fprintf(stderr, "failed to export scrollback\n");
+                    }
                 } else if (shift && event.key.key == SDLK_PAGEUP && term_screen(terminal) == TERM_SCREEN_NORMAL) {
                     uint16_t maximum = term_scrollback_count(terminal);
                     scroll_offset = (uint16_t)(scroll_offset + page > maximum ? maximum : scroll_offset + page);
@@ -2240,7 +2366,7 @@ int aegis_platform_run(int argc, char **argv)
             (void)SDL_SetTextInputArea(window, &input_area, cursor_x);
             char tab_bar[256];
             format_tab_bar(sessions, active_index, tab_bar, sizeof(tab_bar));
-            if (!present(&presenter, renderer, terminal, scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &url_hints, &vi, notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0)) {
+            if (!present(&presenter, renderer, terminal, scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &paste_prompt, &url_hints, &vi, notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0)) {
                 fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());
                 running = false;
             }
@@ -2257,6 +2383,17 @@ int aegis_platform_run(int argc, char **argv)
 
         sessions[active_index].ui = ui;
         if (pending_close) {
+            unsigned active_count = 0;
+            for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
+                if (sessions[session_index].active) active_count++;
+            }
+            if (active_count == 1u && session_fd >= 0) {
+                WorkspaceSnapshot snapshot;
+                build_workspace_snapshot(sessions, active_index, &snapshot);
+                if (!workspace_snapshot_write_fd(session_fd, &snapshot)) {
+                    fprintf(stderr, "failed to autosave workspace session\n");
+                }
+            }
             terminal_session_close(&sessions[active_index], &pty_hub);
             pending_close = false;
             int replacement = -1;
@@ -2294,9 +2431,17 @@ int aegis_platform_run(int argc, char **argv)
 #undef notification_frames
 #undef notification
 #undef hyperlink_prompt
+#undef paste_prompt
 #undef url_hints
 
-    if (session_fd >= 0) {
+    bool any_active_session = false;
+    for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
+        if (sessions[session_index].active) {
+            any_active_session = true;
+            break;
+        }
+    }
+    if (any_active_session && session_fd >= 0) {
         WorkspaceSnapshot snapshot;
         build_workspace_snapshot(sessions, active_index, &snapshot);
         if (!workspace_snapshot_write_fd(session_fd, &snapshot)) {
@@ -2317,5 +2462,6 @@ int aegis_platform_run(int argc, char **argv)
     session_broker_stop(&session_broker);
     if (history_file != NULL) fclose(history_file);
     if (session_fd >= 0) close(session_fd);
+    if (scrollback_export_fd >= 0) close(scrollback_export_fd);
     return 0;
 }
