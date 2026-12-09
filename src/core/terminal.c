@@ -3239,9 +3239,83 @@ static void queue_dcsqss_reply(TermTerminal *terminal, bool valid, const char *p
     }
 }
 
+static size_t hex_decode_name(const uint8_t *bytes, size_t length, char *output, size_t capacity)
+{
+    size_t out = 0;
+    for (size_t i = 0; i + 1 < length && out + 1 < capacity; i += 2) {
+        unsigned hi = 0, lo = 0;
+        uint8_t a = bytes[i], b = bytes[i + 1];
+        if (a >= '0' && a <= '9') hi = (unsigned)(a - '0');
+        else if (a >= 'a' && a <= 'f') hi = (unsigned)(a - 'a') + 10u;
+        else if (a >= 'A' && a <= 'F') hi = (unsigned)(a - 'A') + 10u;
+        else break;
+        if (b >= '0' && b <= '9') lo = (unsigned)(b - '0');
+        else if (b >= 'a' && b <= 'f') lo = (unsigned)(b - 'a') + 10u;
+        else if (b >= 'A' && b <= 'F') lo = (unsigned)(b - 'A') + 10u;
+        else break;
+        output[out++] = (char)((hi << 4) | lo);
+    }
+    output[out] = '\0';
+    return out;
+}
+
+static void hex_encode_text(const char *text, char *output, size_t capacity)
+{
+    size_t out = 0;
+    for (size_t i = 0; text[i] != '\0' && out + 2 < capacity; i++) {
+        snprintf(output + out, capacity - out, "%02x", (unsigned)(uint8_t)text[i]);
+        out += 2;
+    }
+    output[out] = '\0';
+}
+
+/* XTGETTCAP: DCS + q hexname ST queries a terminfo-style capability.
+   Replies DCS 1 + r hexname=hexvalue ST for known capabilities,
+   DCS 0 + r hexname ST for unknown ones. */
+static void terminal_execute_gettcap(TermTerminal *terminal, const uint8_t *bytes, size_t length)
+{
+    char name[64];
+    hex_decode_name(bytes, length, name, sizeof(name));
+    const char *value = NULL;
+    if (strcmp(name, "TN") == 0) {
+        value = "aegis-term";
+    } else if (strcmp(name, "Co") == 0 || strcmp(name, "colors") == 0) {
+        value = "16777216";
+    } else if (strcmp(name, "RGB") == 0) {
+        value = "8/8/8";
+    } else if (strcmp(name, "name") == 0) {
+        value = "aegis-term";
+    } else if (strcmp(name, "TS") == 0) {
+        value = "";
+    } else if (strcmp(name, "Su") == 0) {
+        value = "1";
+    }
+    char encoded_name[128];
+    hex_encode_text(name, encoded_name, sizeof(encoded_name));
+    char response[512];
+    if (value != NULL) {
+        char encoded_value[256];
+        hex_encode_text(value, encoded_value, sizeof(encoded_value));
+        int len = snprintf(response, sizeof(response), "\x1bP1+r%s=%s\x1b\\", encoded_name, encoded_value);
+        if (len > 0 && (size_t)len < sizeof(response)) {
+            terminal_queue_output(terminal, response);
+        }
+    } else {
+        int len = snprintf(response, sizeof(response), "\x1bP0+r%s\x1b\\", encoded_name);
+        if (len > 0 && (size_t)len < sizeof(response)) {
+            terminal_queue_output(terminal, response);
+        }
+    }
+}
+
 void terminal_execute_dcs(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated)
 {
-    if (terminal == NULL || bytes == NULL || truncated || length < 2 || bytes[0] != '$' || bytes[1] != 'q') {
+    if (terminal == NULL || bytes == NULL || truncated || length < 2 || bytes[1] != 'q' ||
+        (bytes[0] != '$' && bytes[0] != '+')) {
+        return;
+    }
+    if (bytes[0] == '+') {
+        terminal_execute_gettcap(terminal, bytes + 2, length - 2);
         return;
     }
     const uint8_t *query = bytes + 2;

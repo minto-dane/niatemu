@@ -1467,6 +1467,38 @@ static void test_save_restore_restores_rendition_and_origin_mode(void)
     term_free(terminal);
 }
 
+static void test_xtgettcap_reports_capabilities(void)
+{
+    TermTerminal *terminal = make_terminal(10, 3);
+    uint8_t output[512];
+    /* query "TN" (hex 544e) */
+    write_text(terminal, "\033P+q544e\033\\");
+    size_t length = term_take_output(terminal, output, sizeof(output) - 1);
+    output[length] = 0;
+    /* expect DCS 1 + r <hexname>=<hexvalue of "aegis-term"> */
+    CHECK(strstr((char *)output, "\033P1+r544e=") != NULL);
+    CHECK(strstr((char *)output, "61656769732d7465726d") != NULL); /* aegis-term */
+    CHECK(strstr((char *)output, "\033\\") != NULL);
+    term_free(terminal);
+
+    /* colors capability reports truecolor count */
+    terminal = make_terminal(10, 3);
+    write_text(terminal, "\033P+q436f\033\\"); /* "Co" */
+    length = term_take_output(terminal, output, sizeof(output) - 1);
+    output[length] = 0;
+    CHECK(strstr((char *)output, "\033P1+r436f=") != NULL);
+    CHECK(strstr((char *)output, "3136373737323136") != NULL); /* "16777216" */
+    term_free(terminal);
+
+    /* unknown capability yields failure response echoing only the name */
+    terminal = make_terminal(10, 3);
+    write_text(terminal, "\033P+q5858585858\033\\"); /* "XXXXX" */
+    length = term_take_output(terminal, output, sizeof(output) - 1);
+    output[length] = 0;
+    CHECK(strstr((char *)output, "\033P0+r5858585858\033\\") != NULL);
+    term_free(terminal);
+}
+
 static void test_sgr58_underline_color_is_consumed_without_attribute_leak(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -2077,6 +2109,7 @@ int main(void)
     test_charset_locking_and_single_shifts();
     test_save_restore_restores_rendition_and_origin_mode();
     test_reverse_wrap_requires_wrapped_previous_line();
+    test_xtgettcap_reports_capabilities();
     test_sgr58_underline_color_is_consumed_without_attribute_leak();
     test_rectangular_copy();
     test_wrapped_lines_copy_as_one_logical_line();
