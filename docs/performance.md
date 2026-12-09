@@ -79,3 +79,7 @@ After the initial packed-color change, an uncontrolled first run appeared slower
 ## 2026-12-09 ligature renderer measurement
 
 Benchmark: five consecutive `./build/bench-render` runs on this VM, 1000 iterations each. Unchanged-frame cost was 5.97–6.29 us (median 6.01), one-cell update cost 206.68–219.04 us (median 213.63), and full-frame cost 2685.48–2792.80 us (median 2783.36). The workload executed fully because iteration counts were emitted by the benchmark itself. These are current-development-machine measurements after ASCII text-run shaping, not a regression comparison; no claim is made that complex-script shaping has equal cost.
+
+## Current measurements (post image/multi-window feature set, this VM)
+
+Core throughput (printable benchmark): median 55.6 MiB/s across 5 runs (range 53.7-56.8), maxrss 4608 KiB — no regression after adding image placements, chunked reassembly and all run shaping changes. GUI idle RSS: 18.3 MiB (PSS 9.6 MiB) with one shell, no images loaded. The 3.5 MiB growth versus the earliest SDL measurement reflects accumulated feature code and font broker mappings; it remains an order of magnitude below mainstream GPU terminals. Per-image cost is bounded: decoded pixels are kept only while referenced placements exist (16 placements max per terminal, 4096x4096 max each) and reassembly buffers are freed after each transmission completes.
