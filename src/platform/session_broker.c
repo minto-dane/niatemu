@@ -3,6 +3,7 @@
 #include "platform/session_broker.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stddef.h>
 #include <string.h>
@@ -139,7 +140,13 @@ void session_broker_init(SessionBroker *broker)
 bool session_broker_start(SessionBroker *broker, const char *shell)
 {
     int pair[2];
+#ifdef SOCK_CLOEXEC
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) return false;
+#else
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) return false;
+#endif
+    (void)fcntl(pair[0], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(pair[1], F_SETFD, FD_CLOEXEC);
     pid_t child = fork();
     if (child < 0) {
         close(pair[0]);

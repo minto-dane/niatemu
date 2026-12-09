@@ -545,7 +545,7 @@ static void cache_row(TermRenderer *renderer, const TermTerminal *terminal,
 bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset)
 {
     if (renderer == NULL || terminal == NULL ||
-        term_columns(terminal) != renderer->columns || term_rows(terminal) != renderer->rows) {
+        term_columns(terminal) != renderer->columns || term_rows(terminal) > renderer->rows) {
         return false;
     }
 

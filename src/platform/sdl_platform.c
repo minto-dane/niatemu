@@ -4,6 +4,8 @@
 #include "platform/platform.h"
 #include "platform/pty_posix.h"
 #include "platform/pty_stream.h"
+#include "platform/pty_hub.h"
+#include "platform/session_broker.h"
 #include "platform/sandbox.h"
 #include "platform/ui_config.h"
 #include "platform/url_broker.h"
@@ -66,6 +68,28 @@ typedef struct HyperlinkPrompt {
     bool active;
     char uri[256];
 } HyperlinkPrompt;
+
+typedef struct SessionUiState {
+    uint16_t scroll_offset;
+    uint16_t previous_scrollback_count;
+    uint32_t previous_scrollback_epoch;
+    SelectionState selection;
+    ImeState ime;
+    SearchState search;
+    bool ime_key_suppresses_text;
+    unsigned bell_flash_frames;
+    unsigned notification_frames;
+    char notification[256];
+    HyperlinkPrompt hyperlink_prompt;
+} SessionUiState;
+
+typedef struct TerminalSession {
+    bool active;
+    TermTerminal *terminal;
+    PosixPty pty;
+    int hub_slot;
+    SessionUiState ui;
+} TerminalSession;
 
 
 static void write_bytes(PosixPty *pty, const void *bytes, size_t length)
@@ -486,14 +510,58 @@ static void export_scrollback_history(TermTerminal *terminal, FILE *history_file
     (void)fflush(history_file);
 }
 
-static void read_pty_stream(TermTerminal *terminal, PosixPty *pty, PtyStream *stream)
+static void read_hub_stream(TerminalSession *session, PtyHub *hub)
 {
+    if (!session->active || session->hub_slot < 0) return;
     uint8_t input[8192];
     size_t length;
-    while ((length = pty_stream_read(stream, input, sizeof(input))) != 0) {
-        term_write(terminal, input, length);
-        forward_terminal_responses(terminal, pty);
+    while ((length = pty_hub_read(hub, (unsigned)session->hub_slot, input, sizeof(input))) != 0) {
+        term_write(session->terminal, input, length);
+        forward_terminal_responses(session->terminal, &session->pty);
     }
+}
+
+static bool terminal_session_create(TerminalSession *session, const TermConfig *config,
+                                    const UiConfig *ui_config, SessionBroker *broker,
+                                    PtyHub *hub, uint16_t columns, uint16_t rows)
+{
+    TermError error = TERM_ERROR_NONE;
+    session->terminal = term_new(config, &error);
+    if (session->terminal == NULL) return false;
+    term_set_initial_colors(session->terminal, ui_config->foreground, ui_config->background,
+                            (const uint8_t (*)[3])ui_config->palette);
+    session->pty = (PosixPty){.master = -1, .child = -1};
+    if (!session_broker_spawn(broker, &session->pty, columns, rows)) {
+        term_free(session->terminal);
+        session->terminal = NULL;
+        return false;
+    }
+    session->hub_slot = pty_hub_attach(hub, session->pty.master);
+    if (session->hub_slot < 0) {
+        posix_pty_close(&session->pty);
+        term_free(session->terminal);
+        session->terminal = NULL;
+        return false;
+    }
+    session->active = true;
+    session->ui.previous_scrollback_count = term_scrollback_count(session->terminal);
+    session->ui.previous_scrollback_epoch = term_scrollback_epoch(session->terminal);
+    return true;
+}
+
+static void terminal_session_close(TerminalSession *session, PtyHub *hub)
+{
+    if (!session->active) return;
+    session->active = false;
+    if (session->hub_slot >= 0) {
+        pty_hub_deactivate(hub, (unsigned)session->hub_slot);
+        session->hub_slot = -1;
+    }
+    posix_pty_close(&session->pty);
+    free(session->ui.selection.text);
+    session->ui.selection.text = NULL;
+    term_free(session->terminal);
+    session->terminal = NULL;
 }
 
 static uint16_t mouse_cell_coordinate(float position, int cell_size, uint16_t limit)
@@ -728,7 +796,52 @@ static SDL_Texture *presenter_create_texture(Presenter *presenter, TermRenderer 
                              term_renderer_pixel_height(renderer));
 }
 
-static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search, const HyperlinkPrompt *hyperlink_prompt, const char *notification, bool bell_flash)
+static void sync_session_presentation(Presenter *presenter, SDL_Window *window,
+                                      TermRenderer *renderer, TermTerminal *terminal)
+{
+    uint8_t palette[256][3];
+    uint8_t foreground[3];
+    uint8_t background[3];
+    uint8_t cursor[3];
+    term_copy_palette(terminal, palette);
+    term_default_color_rgb(terminal, true, foreground);
+    term_default_color_rgb(terminal, false, background);
+    term_cursor_color_rgb(terminal, cursor);
+    term_renderer_set_color_state(renderer, foreground, background, cursor, (const uint8_t (*)[3])palette);
+    uint16_t columns = term_columns(terminal);
+    uint16_t rows = term_rows(terminal);
+    if (columns * (uint16_t)term_renderer_cell_width(renderer) != (uint16_t)term_renderer_pixel_width(renderer) ||
+        (uint16_t)(rows + 1u) * (uint16_t)term_renderer_cell_height(renderer) != (uint16_t)term_renderer_pixel_height(renderer)) {
+        if (term_renderer_resize(renderer, columns, (uint16_t)(rows + 1u)) && !presenter->use_window_surface) {
+            SDL_DestroyTexture(presenter->texture);
+            presenter->texture = presenter_create_texture(presenter, renderer);
+        }
+    }
+    (void)SDL_SetWindowTitle(window, term_title(terminal));
+}
+
+static void format_tab_bar(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS], unsigned active_index,
+                           char *destination, size_t capacity)
+{
+    if (capacity == 0) return;
+    size_t used = 0;
+    destination[0] = '\0';
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        if (!sessions[index].active) continue;
+        char item[72];
+        const char *title = term_title(sessions[index].terminal);
+        int length = snprintf(item, sizeof(item), "%c%u:%.48s ", index == active_index ? '*' : ' ',
+                              index + 1u, title[0] != '\0' ? title : "shell");
+        if (length <= 0) continue;
+        size_t item_length = (size_t)length < sizeof(item) ? (size_t)length : sizeof(item) - 1u;
+        if (used + item_length >= capacity) break;
+        memcpy(destination + used, item, item_length);
+        used += item_length;
+        destination[used] = '\0';
+    }
+}
+
+static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search, const HyperlinkPrompt *hyperlink_prompt, const char *notification, const char *tab_bar, bool bell_flash)
 {
     if (!term_renderer_draw_scrolled(renderer, terminal, scroll_offset)) {
         return false;
@@ -769,6 +882,13 @@ static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *
         if (length > 0) {
             term_renderer_draw_preedit(renderer, 0, row, line);
         }
+    }
+    if (tab_bar != NULL && tab_bar[0] != '\0') {
+        int row = (int)term_rows(terminal) * term_renderer_cell_height(renderer);
+        term_renderer_blend_rect(renderer, 0, row,
+                                 term_renderer_pixel_width(renderer), term_renderer_cell_height(renderer),
+                                 22, 22, 28, 255);
+        term_renderer_draw_preedit(renderer, 0, row, tab_bar);
     }
     if (notification != NULL && notification[0] != '\0') {
         int row = (int)(term_rows(terminal) - 1u) * term_renderer_cell_height(renderer);
@@ -857,6 +977,10 @@ int aegis_platform_run(int argc, char **argv)
         shell = "/bin/sh";
     }
 
+    SessionBroker session_broker;
+    session_broker_init(&session_broker);
+    bool session_broker_available = session_broker_start(&session_broker, shell);
+
     UiConfig ui_config;
     ui_config_defaults(&ui_config);
     const char *explicit_config = getenv("AEGIS_CONFIG");
@@ -893,7 +1017,7 @@ int aegis_platform_run(int argc, char **argv)
         .background = {ui_config.background[0], ui_config.background[1], ui_config.background[2]},
     };
     memcpy(renderer_config.palette, ui_config.palette, sizeof(renderer_config.palette));
-    TermRenderer *renderer = term_renderer_new_configured(INITIAL_COLUMNS, INITIAL_ROWS, &renderer_config);
+    TermRenderer *renderer = term_renderer_new_configured(INITIAL_COLUMNS, INITIAL_ROWS + 1u, &renderer_config);
     if (renderer == NULL) {
         fprintf(stderr, "failed to create renderer\n");
         term_free(terminal);
@@ -952,11 +1076,9 @@ int aegis_platform_run(int argc, char **argv)
     uint32_t registered_event_base = SDL_RegisterEvents(2);
     uint32_t pty_event_type = registered_event_base;
     blink_event_type = registered_event_base == (uint32_t)-1 ? 0 : registered_event_base + 1u;
-    PtyStream *stream = calloc(1, sizeof(*stream));
-    PtyReader reader = {0};
-    if (pty_event_type == (uint32_t)-1 || stream == NULL) {
-        fprintf(stderr, "failed to initialize PTY stream\n");
-        free(stream);
+    PtyHub pty_hub = {0};
+    if (pty_event_type == (uint32_t)-1 || !pty_hub_start(&pty_hub, wake_sdl_event_loop, &pty_event_type)) {
+        fprintf(stderr, "failed to initialize PTY hub\n");
         presenter_destroy(&presenter);
         SDL_DestroyWindow(window);
         SDL_Quit();
@@ -965,10 +1087,10 @@ int aegis_platform_run(int argc, char **argv)
         term_free(terminal);
         return 1;
     }
-    pty_stream_init(stream);
-    if (!pty_reader_start(&reader, &pty, stream, wake_sdl_event_loop, &pty_event_type)) {
-        fprintf(stderr, "failed to start PTY reader\n");
-        free(stream);
+    int initial_hub_slot = pty_hub_attach(&pty_hub, pty.master);
+    if (initial_hub_slot < 0) {
+        fprintf(stderr, "failed to attach initial PTY\n");
+        pty_hub_stop(&pty_hub);
         presenter_destroy(&presenter);
         SDL_DestroyWindow(window);
         SDL_Quit();
@@ -983,8 +1105,7 @@ int aegis_platform_run(int argc, char **argv)
     if (sandbox_result == SANDBOX_FAILED) {
         fprintf(stderr, "required platform sandbox could not be enabled\n");
         if (blink_timer != 0) (void)SDL_RemoveTimer(blink_timer);
-        pty_reader_stop(&reader);
-        free(stream);
+        pty_hub_stop(&pty_hub);
         presenter_destroy(&presenter);
         SDL_DestroyWindow(window);
         SDL_Quit();
@@ -993,24 +1114,37 @@ int aegis_platform_run(int argc, char **argv)
         term_free(terminal);
         return 1;
     }
-    pty_reader_allow_input(&reader);
+    TerminalSession sessions[PTY_HUB_MAX_SESSIONS] = {0};
+    sessions[0].active = true;
+    sessions[0].terminal = terminal;
+    sessions[0].pty = pty;
+    sessions[0].hub_slot = initial_hub_slot;
+    sessions[0].ui.previous_scrollback_count = term_scrollback_count(terminal);
+    sessions[0].ui.previous_scrollback_epoch = term_scrollback_epoch(terminal);
+    unsigned active_index = 0;
+    int pending_switch = -1;
+    bool pending_close = false;
 
     bool running = true;
     bool dirty = true;
-    uint16_t scroll_offset = 0;
-    uint16_t previous_scrollback_count = term_scrollback_count(terminal);
-    uint32_t previous_scrollback_epoch = term_scrollback_epoch(terminal);
     uint32_t mouse_buttons = 0;
-    SelectionState selection = {0};
-    ImeState ime = {0};
-    SearchState search = {0};
-    bool ime_key_suppresses_text = false;
-    unsigned bell_flash_frames = 0;
-    unsigned notification_frames = 0;
-    char notification[256] = {0};
     bool blink_visible = true;
-    HyperlinkPrompt hyperlink_prompt = {0};
+    SessionUiState ui = sessions[0].ui;
+#define scroll_offset ui.scroll_offset
+#define previous_scrollback_count ui.previous_scrollback_count
+#define previous_scrollback_epoch ui.previous_scrollback_epoch
+#define selection ui.selection
+#define ime ui.ime
+#define search ui.search
+#define ime_key_suppresses_text ui.ime_key_suppresses_text
+#define bell_flash_frames ui.bell_flash_frames
+#define notification_frames ui.notification_frames
+#define notification ui.notification
+#define hyperlink_prompt ui.hyperlink_prompt
     while (running) {
+        terminal = sessions[active_index].terminal;
+        pty = sessions[active_index].pty;
+        ui = sessions[active_index].ui;
         SDL_Event event;
         bool have_event = dirty ? SDL_PollEvent(&event) : SDL_WaitEvent(&event);
         do {
@@ -1107,6 +1241,50 @@ int aegis_platform_run(int argc, char **argv)
                         update_search(terminal, &search, &scroll_offset);
                     }
                     dirty = true;
+                } else if (ctrl && shift && event.key.key == SDLK_T) {
+                    if (!session_broker_available) {
+                        fprintf(stderr, "session broker unavailable; cannot create tab\n");
+                    } else {
+                        unsigned slot = PTY_HUB_MAX_SESSIONS;
+                        for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
+                            if (!sessions[session_index].active) {
+                                slot = session_index;
+                                break;
+                            }
+                        }
+                        if (slot == PTY_HUB_MAX_SESSIONS) {
+                            fprintf(stderr, "maximum tab count reached\n");
+                        } else {
+                            TermConfig tab_config = config;
+                            tab_config.columns = term_columns(terminal);
+                            tab_config.rows = term_rows(terminal);
+                            if (terminal_session_create(&sessions[slot], &tab_config, &ui_config,
+                                                        &session_broker, &pty_hub,
+                                                        tab_config.columns, tab_config.rows)) {
+                                pending_switch = (int)slot;
+                            } else {
+                                fprintf(stderr, "failed to create terminal tab\n");
+                            }
+                        }
+                    }
+                } else if (ctrl && shift && event.key.key == SDLK_W) {
+                    pending_close = true;
+                } else if (ctrl && shift && event.key.key >= SDLK_1 && event.key.key <= SDLK_8) {
+                    unsigned candidate = (unsigned)(event.key.key - SDLK_1);
+                    if (candidate < PTY_HUB_MAX_SESSIONS && sessions[candidate].active) {
+                        pending_switch = (int)candidate;
+                    }
+                } else if (ctrl && shift && (event.key.key == SDLK_RIGHT || event.key.key == SDLK_LEFT)) {
+                    bool forward = event.key.key == SDLK_RIGHT;
+                    for (unsigned step = 1; step <= PTY_HUB_MAX_SESSIONS; step++) {
+                        unsigned candidate = forward
+                            ? (active_index + step) % PTY_HUB_MAX_SESSIONS
+                            : (active_index + PTY_HUB_MAX_SESSIONS - step) % PTY_HUB_MAX_SESSIONS;
+                        if (sessions[candidate].active) {
+                            pending_switch = (int)candidate;
+                            break;
+                        }
+                    }
                 } else if (ctrl && shift && event.key.key == SDLK_Z) {
                     jump_prompt(terminal, &scroll_offset, true, &dirty);
                 } else if (ctrl && shift && event.key.key == SDLK_X) {
@@ -1230,30 +1408,40 @@ int aegis_platform_run(int argc, char **argv)
                 int pixel_height = 0;
                 if (SDL_GetWindowSizeInPixels(window, &pixel_width, &pixel_height)) {
                     uint16_t columns = (uint16_t)(pixel_width / term_renderer_cell_width(renderer));
-                    uint16_t rows = (uint16_t)(pixel_height / term_renderer_cell_height(renderer));
+                    uint16_t total_rows = (uint16_t)(pixel_height / term_renderer_cell_height(renderer));
+                    uint16_t rows = total_rows > 1 ? (uint16_t)(total_rows - 1u) : 1;
                     if (columns < 4) columns = 4;
-                    if (rows < 2) rows = 2;
+                    if (rows < 1) rows = 1;
                     if (columns > MAX_COLUMNS) columns = MAX_COLUMNS;
-                    if (rows > MAX_ROWS) rows = MAX_ROWS;
-                    if ((columns != term_columns(terminal) || rows != term_rows(terminal)) &&
-                        term_resize(terminal, columns, rows) &&
-                        term_renderer_resize(renderer, columns, rows)) {
-                        posix_pty_resize(&pty, columns, rows);
-                        selection.active = false;
-                        selection.dragging = false;
-                        if (!presenter.use_window_surface) {
-                            SDL_DestroyTexture(presenter.texture);
-                            presenter.texture = presenter_create_texture(&presenter, renderer);
+                    if (rows >= MAX_ROWS) rows = (uint16_t)(MAX_ROWS - 1u);
+                    if (columns != term_columns(terminal) || rows != term_rows(terminal)) {
+                        for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
+                            if (!sessions[session_index].active) continue;
+                            if (term_resize(sessions[session_index].terminal, columns, rows)) {
+                                posix_pty_resize(&sessions[session_index].pty, columns, rows);
+                            }
                         }
-                        dirty = true;
+                        if (term_renderer_resize(renderer, columns, (uint16_t)(rows + 1u))) {
+                            selection.active = false;
+                            selection.dragging = false;
+                            if (!presenter.use_window_surface) {
+                                SDL_DestroyTexture(presenter.texture);
+                                presenter.texture = presenter_create_texture(&presenter, renderer);
+                            }
+                            dirty = true;
+                        }
                     }
                 }
             }
             have_event = SDL_PollEvent(&event);
         } while (have_event);
 
-        pty_reader_clear_notification(&reader);
-        read_pty_stream(terminal, &pty, stream);
+        for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
+            if (sessions[session_index].active && sessions[session_index].hub_slot >= 0) {
+                pty_hub_clear_notification(&pty_hub, (unsigned)sessions[session_index].hub_slot);
+                read_hub_stream(&sessions[session_index], &pty_hub);
+            }
+        }
         uint32_t events = term_take_events(terminal);
         uint16_t current_scrollback_count = term_scrollback_count(terminal);
         uint32_t current_scrollback_epoch = term_scrollback_epoch(terminal);
@@ -1321,7 +1509,7 @@ int aegis_platform_run(int argc, char **argv)
             uint16_t rows = term_rows(terminal);
             if (columns * (uint16_t)term_renderer_cell_width(renderer) != (uint16_t)term_renderer_pixel_width(renderer) ||
                 rows * (uint16_t)term_renderer_cell_height(renderer) != (uint16_t)term_renderer_pixel_height(renderer)) {
-                if (term_renderer_resize(renderer, columns, rows) && !presenter.use_window_surface) {
+                if (term_renderer_resize(renderer, columns, (uint16_t)(rows + 1u)) && !presenter.use_window_surface) {
                     SDL_DestroyTexture(presenter.texture);
                     presenter.texture = presenter_create_texture(&presenter, renderer);
                 }
@@ -1342,8 +1530,9 @@ int aegis_platform_run(int argc, char **argv)
         if ((events & (TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCROLLBACK_CHANGED)) != 0) {
             dirty = true;
         }
-        if (posix_pty_child_exited(&pty)) {
-            running = false;
+        if (sessions[active_index].hub_slot >= 0 &&
+            pty_hub_input_closed(&pty_hub, (unsigned)sessions[active_index].hub_slot)) {
+            pending_close = true;
         }
         if (dirty && term_synchronized_output(terminal)) {
             dirty = false;
@@ -1359,7 +1548,9 @@ int aegis_platform_run(int argc, char **argv)
                 .h = term_renderer_cell_height(renderer),
             };
             (void)SDL_SetTextInputArea(window, &input_area, cursor_x);
-            if (!present(&presenter, renderer, terminal, scroll_offset, &selection, &ime, &search, &hyperlink_prompt, notification_frames != 0 ? notification : NULL, bell_flash_frames != 0)) {
+            char tab_bar[256];
+            format_tab_bar(sessions, active_index, tab_bar, sizeof(tab_bar));
+            if (!present(&presenter, renderer, terminal, scroll_offset, &selection, &ime, &search, &hyperlink_prompt, notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0)) {
                 fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());
                 running = false;
             }
@@ -1373,19 +1564,57 @@ int aegis_platform_run(int argc, char **argv)
                 dirty = true;
             }
         }
+
+        sessions[active_index].ui = ui;
+        if (pending_close) {
+            terminal_session_close(&sessions[active_index], &pty_hub);
+            pending_close = false;
+            int replacement = -1;
+            for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
+                if (sessions[session_index].active) {
+                    replacement = (int)session_index;
+                    break;
+                }
+            }
+            if (replacement < 0) {
+                running = false;
+            } else {
+                active_index = (unsigned)replacement;
+                sync_session_presentation(&presenter, window, renderer, sessions[active_index].terminal);
+                dirty = true;
+            }
+        } else if (pending_switch >= 0 && pending_switch < (int)PTY_HUB_MAX_SESSIONS &&
+                   sessions[pending_switch].active) {
+            active_index = (unsigned)pending_switch;
+            sync_session_presentation(&presenter, window, renderer, sessions[active_index].terminal);
+            dirty = true;
+        }
+        pending_switch = -1;
     }
 
+#undef scroll_offset
+#undef previous_scrollback_count
+#undef previous_scrollback_epoch
+#undef selection
+#undef ime
+#undef search
+#undef ime_key_suppresses_text
+#undef bell_flash_frames
+#undef notification_frames
+#undef notification
+#undef hyperlink_prompt
+
     if (blink_timer != 0) (void)SDL_RemoveTimer(blink_timer);
-    pty_reader_stop(&reader);
-    free(stream);
+    for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
+        terminal_session_close(&sessions[session_index], &pty_hub);
+    }
+    pty_hub_stop(&pty_hub);
     presenter_destroy(&presenter);
     SDL_DestroyWindow(window);
     SDL_Quit();
-    posix_pty_close(&pty);
-    selection_clear_text(&selection);
     term_renderer_free(renderer);
-    term_free(terminal);
     url_broker_stop(&url_broker);
+    session_broker_stop(&session_broker);
     if (history_file != NULL) fclose(history_file);
     return 0;
 }

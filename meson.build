@@ -85,6 +85,7 @@ if sdl3.found() and fcft.found() and pixman.found()
     'src/platform/sdl_platform.c',
     'src/platform/pty_posix.c',
     'src/platform/pty_stream.c',
+    'src/platform/pty_hub.c',
     'src/platform/sandbox.c',
     'src/platform/session_broker.c',
     'src/platform/ui_config.c',
@@ -141,11 +142,19 @@ if sdl3.found() and fcft.found() and pixman.found()
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_key_encoding.py', aegis_term_exe.full_path()],
       timeout: 15,
+      is_parallel: false,
     )
     test('real GUI persistent scrollback history',
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_history.py', aegis_term_exe.full_path()],
       timeout: 10,
+      is_parallel: false,
+    )
+    test('real GUI tab creation switching and close',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_tabs.py', aegis_term_exe.full_path()],
+      timeout: 15,
+      is_parallel: false,
     )
   endif
 

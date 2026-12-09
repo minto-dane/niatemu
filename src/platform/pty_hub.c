@@ -1,0 +1,217 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "platform/pty_hub.h"
+
+#include <errno.h>
+#include <poll.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+static void hub_notify_slot(PtyHub *hub, PtyHubSlot *slot)
+{
+    if (!atomic_exchange_explicit(&slot->notification_pending, true, memory_order_acq_rel)) {
+        hub->wake(hub->wake_userdata);
+    }
+}
+
+static void wake_hub_thread(PtyHub *hub)
+{
+    if (hub->wake_pipe[1] >= 0) {
+        ssize_t result = write(hub->wake_pipe[1], "x", 1);
+        (void)result;
+    }
+}
+
+static void drain_pipe(int fd)
+{
+    uint8_t bytes[64];
+    ssize_t result = read(fd, bytes, sizeof(bytes));
+    (void)result;
+}
+
+static void *pty_hub_main(void *argument)
+{
+    PtyHub *hub = argument;
+    uint8_t input[8192];
+    while (atomic_load_explicit(&hub->running, memory_order_acquire)) {
+        struct pollfd descriptors[PTY_HUB_MAX_SESSIONS + 1u];
+        unsigned slots[PTY_HUB_MAX_SESSIONS + 1u];
+        size_t count = 0;
+        for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+            PtyHubSlot *slot = &hub->slots[index];
+            if (!atomic_load_explicit(&slot->active, memory_order_acquire) ||
+                atomic_load_explicit(&slot->input_closed, memory_order_acquire)) continue;
+            int fd = atomic_load_explicit(&slot->fd, memory_order_acquire);
+            if (fd < 0) continue;
+            descriptors[count] = (struct pollfd){.fd = fd, .events = POLLIN, .revents = 0};
+            slots[count] = index;
+            count++;
+        }
+        descriptors[count] = (struct pollfd){.fd = hub->wake_pipe[0], .events = POLLIN, .revents = 0};
+        slots[count] = UINT32_MAX;
+        count++;
+
+        int result = poll(descriptors, (nfds_t)count, -1);
+        if (result < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if ((descriptors[count - 1u].revents & POLLIN) != 0) {
+            drain_pipe(hub->wake_pipe[0]);
+            uint32_t epoch = atomic_load_explicit(&hub->deactivate_epoch, memory_order_acquire);
+            ssize_t ack = write(hub->ack_pipe[1], &epoch, sizeof(epoch));
+            (void)ack;
+            continue;
+        }
+        for (size_t descriptor_index = 0; descriptor_index + 1u < count; descriptor_index++) {
+            if ((descriptors[descriptor_index].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) == 0) continue;
+            unsigned slot_index = slots[descriptor_index];
+            PtyHubSlot *slot = &hub->slots[slot_index];
+            size_t head = atomic_load_explicit(&slot->stream.head, memory_order_acquire);
+            size_t tail = atomic_load_explicit(&slot->stream.tail, memory_order_acquire);
+            size_t free_space = PTY_STREAM_CAPACITY - (tail - head);
+            if (free_space == 0) {
+                struct timespec pause_time = {.tv_sec = 0, .tv_nsec = 1000000};
+                (void)nanosleep(&pause_time, NULL);
+                continue;
+            }
+            size_t capacity = free_space < sizeof(input) ? free_space : sizeof(input);
+            ssize_t length = read(descriptors[descriptor_index].fd, input, capacity);
+            if (length > 0) {
+                size_t position = tail % PTY_STREAM_CAPACITY;
+                size_t first = PTY_STREAM_CAPACITY - position;
+                size_t write_length = (size_t)length;
+                if (first > write_length) first = write_length;
+                memcpy(slot->stream.bytes + position, input, first);
+                if (first < write_length) memcpy(slot->stream.bytes, input + first, write_length - first);
+                atomic_store_explicit(&slot->stream.tail, tail + write_length, memory_order_release);
+                hub_notify_slot(hub, slot);
+                continue;
+            }
+            if (length == 0 ||
+                (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) ||
+                (descriptors[descriptor_index].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
+                atomic_store_explicit(&slot->input_closed, true, memory_order_release);
+                hub_notify_slot(hub, slot);
+            }
+        }
+    }
+    return NULL;
+}
+
+bool pty_hub_start(PtyHub *hub, PtyHubWake wake, void *wake_userdata)
+{
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        PtyHubSlot *slot = &hub->slots[index];
+        atomic_init(&slot->active, false);
+        atomic_init(&slot->input_closed, false);
+        atomic_init(&slot->notification_pending, false);
+        atomic_init(&slot->fd, -1);
+        pty_stream_init(&slot->stream);
+    }
+    hub->wake_pipe[0] = -1;
+    hub->wake_pipe[1] = -1;
+    hub->ack_pipe[0] = -1;
+    hub->ack_pipe[1] = -1;
+    hub->wake = wake;
+    hub->wake_userdata = wake_userdata;
+    atomic_init(&hub->running, true);
+    atomic_init(&hub->deactivate_epoch, 0);
+    if (pipe(hub->wake_pipe) != 0 || pipe(hub->ack_pipe) != 0) {
+        atomic_store(&hub->running, false);
+        if (hub->wake_pipe[0] >= 0) close(hub->wake_pipe[0]);
+        if (hub->wake_pipe[1] >= 0) close(hub->wake_pipe[1]);
+        return false;
+    }
+    if (pthread_create(&hub->thread, NULL, pty_hub_main, hub) != 0) {
+        atomic_store(&hub->running, false);
+        close(hub->wake_pipe[0]);
+        close(hub->wake_pipe[1]);
+        hub->wake_pipe[0] = -1;
+        hub->wake_pipe[1] = -1;
+        return false;
+    }
+    return true;
+}
+
+int pty_hub_attach(PtyHub *hub, int fd)
+{
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        PtyHubSlot *slot = &hub->slots[index];
+        bool expected = false;
+        if (atomic_compare_exchange_strong_explicit(&slot->active, &expected, true,
+                                                  memory_order_acq_rel, memory_order_acquire)) {
+            pty_stream_init(&slot->stream);
+            atomic_store_explicit(&slot->input_closed, false, memory_order_release);
+            atomic_store_explicit(&slot->notification_pending, false, memory_order_release);
+            atomic_store_explicit(&slot->fd, fd, memory_order_release);
+            wake_hub_thread(hub);
+            return (int)index;
+        }
+    }
+    return -1;
+}
+
+size_t pty_hub_read(PtyHub *hub, unsigned slot_index, uint8_t *destination, size_t capacity)
+{
+    if (slot_index >= PTY_HUB_MAX_SESSIONS) return 0;
+    return pty_stream_read(&hub->slots[slot_index].stream, destination, capacity);
+}
+
+void pty_hub_clear_notification(PtyHub *hub, unsigned slot_index)
+{
+    if (slot_index < PTY_HUB_MAX_SESSIONS) {
+        atomic_store_explicit(&hub->slots[slot_index].notification_pending, false, memory_order_release);
+    }
+}
+
+bool pty_hub_input_closed(PtyHub *hub, unsigned slot_index)
+{
+    return slot_index < PTY_HUB_MAX_SESSIONS &&
+           atomic_load_explicit(&hub->slots[slot_index].input_closed, memory_order_acquire);
+}
+
+void pty_hub_deactivate(PtyHub *hub, unsigned slot_index)
+{
+    if (slot_index >= PTY_HUB_MAX_SESSIONS) return;
+    PtyHubSlot *slot = &hub->slots[slot_index];
+    atomic_store_explicit(&slot->fd, -1, memory_order_release);
+    atomic_store_explicit(&slot->active, false, memory_order_release);
+    uint32_t epoch = atomic_fetch_add_explicit(&hub->deactivate_epoch, 1, memory_order_acq_rel) + 1u;
+    wake_hub_thread(hub);
+    if (hub->ack_pipe[0] >= 0) {
+        for (;;) {
+            uint32_t acknowledged = 0;
+            uint8_t *position = (uint8_t *)&acknowledged;
+            size_t remaining = sizeof(acknowledged);
+            bool complete = true;
+            while (remaining != 0) {
+                ssize_t result = read(hub->ack_pipe[0], position, remaining);
+                if (result < 0 && errno == EINTR) continue;
+                if (result <= 0) {
+                    complete = false;
+                    break;
+                }
+                position += (size_t)result;
+                remaining -= (size_t)result;
+            }
+            if (!complete || acknowledged == epoch) break;
+        }
+    }
+}
+
+void pty_hub_stop(PtyHub *hub)
+{
+    atomic_store_explicit(&hub->running, false, memory_order_release);
+    wake_hub_thread(hub);
+    (void)pthread_join(hub->thread, NULL);
+    if (hub->wake_pipe[0] >= 0) close(hub->wake_pipe[0]);
+    if (hub->wake_pipe[1] >= 0) close(hub->wake_pipe[1]);
+    if (hub->ack_pipe[0] >= 0) close(hub->ack_pipe[0]);
+    if (hub->ack_pipe[1] >= 0) close(hub->ack_pipe[1]);
+    hub->wake_pipe[0] = -1;
+    hub->wake_pipe[1] = -1;
+    hub->ack_pipe[0] = -1;
+    hub->ack_pipe[1] = -1;
+}

@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+application = Path(sys.argv[1]).resolve()
+
+def activate_window():
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        found = subprocess.run(
+            ["xdotool", "search", "--class", "aegis-term"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
+        ).stdout.split()
+        if found:
+            window = found[-1]
+            subprocess.run(["xdotool", "windowactivate", "--sync", window],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            return window
+        time.sleep(0.05)
+    raise RuntimeError("aegis-term window did not appear")
+
+def key(window, chord):
+    subprocess.run(["xdotool", "key", "--window", window, chord], check=True)
+
+def type_command(window, command):
+    subprocess.run(["xdotool", "type", "--window", window, "--delay", "12", command], check=True)
+    key(window, "Return")
+
+def title(window):
+    return subprocess.check_output(["xdotool", "getwindowname", window], text=True).strip()
+
+def wait_title(window, expected):
+    deadline = time.time() + 3.0
+    actual = ""
+    while time.time() < deadline:
+        actual = title(window)
+        if actual == expected:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"expected window title {expected!r}, got {actual!r}")
+
+process = subprocess.Popen(
+    [str(application), "/bin/sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+try:
+    window = activate_window()
+    type_command(window, "printf '\\033]0;first-tab\\007'")
+    wait_title(window, "first-tab")
+    key(window, "ctrl+shift+t")
+    time.sleep(0.4)
+    type_command(window, "printf '\\033]0;second-tab\\007'")
+    wait_title(window, "second-tab")
+    key(window, "ctrl+shift+Left")
+    wait_title(window, "first-tab")
+    key(window, "ctrl+shift+Right")
+    wait_title(window, "second-tab")
+    key(window, "ctrl+shift+w")
+    wait_title(window, "first-tab")
+finally:
+    process.terminate()
+    try:
+        process.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=1.0)
+print("real GUI tabs passed")
