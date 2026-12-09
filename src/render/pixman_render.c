@@ -846,3 +846,38 @@ int term_renderer_cell_height(const TermRenderer *renderer)
 {
     return renderer->cell_height;
 }
+
+void term_renderer_draw_image(TermRenderer *renderer, const uint8_t *rgba, int width, int height,
+                              int dest_x, int dest_y, int dest_width, int dest_height)
+{
+    if (renderer == NULL || rgba == NULL || width <= 0 || height <= 0 ||
+        dest_width <= 0 || dest_height <= 0) {
+        return;
+    }
+    pixman_image_t *source = pixman_image_create_bits(
+        PIXMAN_a8r8g8b8, width, height, (uint32_t *)(uintptr_t)rgba, width * 4);
+    if (source == NULL) {
+        return;
+    }
+    struct pixman_transform transform;
+    pixman_transform_init_identity(&transform);
+    double scale_x = (double)width / (double)dest_width;
+    double scale_y = (double)height / (double)dest_height;
+    (void)pixman_transform_scale(&transform, NULL,
+                                 pixman_double_to_fixed(scale_x),
+                                 pixman_double_to_fixed(scale_y));
+    (void)pixman_image_set_transform(source, &transform);
+    pixman_image_set_repeat(source, PIXMAN_REPEAT_NONE);
+    pixman_image_composite32(
+        PIXMAN_OP_OVER,
+        source,
+        NULL,
+        renderer->image,
+        0, 0,
+        0, 0,
+        dest_x + renderer->origin_x,
+        dest_y + renderer->origin_y,
+        (uint16_t)dest_width,
+        (uint16_t)dest_height);
+    pixman_image_unref(source);
+}

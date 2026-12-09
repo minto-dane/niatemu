@@ -171,6 +171,12 @@ static void grid_adjust_marks_for_eviction(TermTerminal *terminal)
             index--;
         }
     }
+    for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
+        TermImagePlacement *placement = &terminal->image_placements[index];
+        if (placement->used && !adjust_logical_row(&placement->logical_row)) {
+            memset(placement, 0, sizeof(*placement));
+        }
+    }
     for (uint8_t index = 0; index < terminal->command_record_count; index++) {
         unsigned position = (unsigned)((terminal->command_record_start + index) % 64u);
         TermCommandRecord *record = &terminal->command_records[position];

@@ -31,6 +31,8 @@ bool term_renderer_draw(TermRenderer *renderer, const TermTerminal *terminal);
 bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset);
 bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset, int origin_x, int origin_y);
 
+void term_renderer_draw_image(TermRenderer *renderer, const uint8_t *rgba, int width, int height,
+                              int dest_x, int dest_y, int dest_width, int dest_height);
 void term_renderer_blend_rect(TermRenderer *renderer, int x, int y, int width, int height,
                                  uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha);
 void term_renderer_draw_preedit(TermRenderer *renderer, int x, int y, const char *text);

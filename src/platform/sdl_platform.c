@@ -1,3 +1,4 @@
+#include "render/image_decode.h"
 #include "core/input.h"
 #include "core/term.h"
 #include "core/unicode.h"
@@ -122,6 +123,95 @@ typedef struct SessionUiState {
     PastePrompt paste_prompt;
     UrlHintState url_hints;
 } SessionUiState;
+
+#define PLATFORM_IMAGE_CACHE_SIZE 16u
+#define PLATFORM_IMAGE_MAX_FILE_BYTES (8u * 1024u * 1024u)
+
+typedef struct PlatformImage {
+    bool used;
+    uint32_t id;
+    uint8_t *rgba;
+    int width;
+    int height;
+} PlatformImage;
+
+static PlatformImage platform_images[PLATFORM_IMAGE_CACHE_SIZE];
+
+static PlatformImage *platform_image_find(uint32_t id)
+{
+    for (size_t index = 0; index < PLATFORM_IMAGE_CACHE_SIZE; index++) {
+        if (platform_images[index].used && platform_images[index].id == id) {
+            return &platform_images[index];
+        }
+    }
+    return NULL;
+}
+
+static void platform_image_store(uint32_t id, uint8_t *rgba, int width, int height)
+{
+    PlatformImage *slot = platform_image_find(id);
+    if (slot == NULL) {
+        for (size_t index = 0; index < PLATFORM_IMAGE_CACHE_SIZE; index++) {
+            if (!platform_images[index].used) {
+                slot = &platform_images[index];
+                break;
+            }
+        }
+    }
+    if (slot == NULL) {
+        slot = &platform_images[0];
+        image_decode_free(slot->rgba);
+    }
+    if (slot->used && slot->rgba != NULL && slot->rgba != rgba) {
+        image_decode_free(slot->rgba);
+    }
+    slot->used = true;
+    slot->id = id;
+    slot->rgba = rgba;
+    slot->width = width;
+    slot->height = height;
+}
+
+static void platform_handle_image_event(TermTerminal *terminal, int cell_width, int cell_height)
+{
+    char payload[2049];
+    size_t payload_length = term_image_copy_payload(terminal, payload, sizeof(payload));
+    if (payload_length == 0) return;
+    uint32_t image_id = term_image_event_id(terminal);
+    bool direct = term_image_event_direct(terminal);
+    uint8_t decoded_path[1024];
+    uint8_t *png_buffer = NULL;
+    size_t png_length = 0;
+    static uint8_t direct_buffer[2048];
+    if (direct) {
+        png_length = image_base64_decode(payload, payload_length, direct_buffer, sizeof(direct_buffer));
+        png_buffer = direct_buffer;
+    } else {
+        size_t path_length = image_base64_decode(payload, payload_length, decoded_path, sizeof(decoded_path) - 1u);
+        if (path_length == 0 || path_length >= sizeof(decoded_path) - 1u) return;
+        decoded_path[path_length] = '\0';
+        FILE *file = fopen((const char *)decoded_path, "rb");
+        if (file == NULL) return;
+        static uint8_t file_buffer[PLATFORM_IMAGE_MAX_FILE_BYTES];
+        png_length = fread(file_buffer, 1, sizeof(file_buffer), file);
+        fclose(file);
+        if (png_length == 0 || png_length == sizeof(file_buffer)) return;
+        png_buffer = file_buffer;
+    }
+    if (png_length == 0) return;
+    int width = 0;
+    int height = 0;
+    uint8_t *rgba = image_decode_rgba(png_buffer, png_length, &width, &height);
+    if (rgba == NULL) return;
+    platform_image_store(image_id, rgba, width, height);
+    if (cell_width > 0 && cell_height > 0) {
+        unsigned rows_span = ((unsigned)height + (unsigned)cell_height - 1u) / (unsigned)cell_height;
+        unsigned cols_span = ((unsigned)width + (unsigned)cell_width - 1u) / (unsigned)cell_width;
+        if (rows_span > 512u) rows_span = 512u;
+        if (cols_span > 512u) cols_span = 512u;
+        (void)term_image_set_span(terminal, image_id, (uint16_t)rows_span, (uint16_t)cols_span);
+    }
+}
 
 typedef struct TerminalSession {
     bool active;
@@ -1891,6 +1981,27 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                         is_active ? notification : NULL,
                         is_active ? tab_bar : NULL,
                         origin_x, origin_y, content_rows, is_active);
+        TermTerminal *pane_terminal = sessions[pane].terminal;
+        if (term_screen(pane_terminal) == TERM_SCREEN_NORMAL) {
+            uint16_t pane_scroll = is_active ? scroll_offset : 0;
+            size_t image_count = term_image_placement_count(pane_terminal);
+            for (size_t image_index = 0; image_index < image_count; image_index++) {
+                TermImagePlacementInfo info;
+                if (!term_image_placement_at(pane_terminal, image_index, &info) || info.span_pending) continue;
+                PlatformImage *image = platform_image_find(info.image_id);
+                if (image == NULL || image->rgba == NULL) continue;
+                int32_t base = (int32_t)term_scrollback_count(pane_terminal) - (int32_t)pane_scroll;
+                int32_t screen_row = (int32_t)info.logical_row - base;
+                int32_t end_row = screen_row + (int32_t)info.rows_span;
+                if (end_row <= 0 || screen_row >= (int32_t)term_rows(pane_terminal)) continue;
+                int dest_x = (int)info.column * cell_width;
+                int dest_y = (int)screen_row * cell_height;
+                term_renderer_draw_image(renderer, image->rgba, image->width, image->height,
+                                         dest_x, dest_y,
+                                         (int)info.cols_span * cell_width,
+                                         (int)info.rows_span * cell_height);
+            }
+        }
         if (is_active) {
             draw_pane_selection_overlays(renderer, sessions[pane].terminal, selection, search, scroll_offset,
                                          origin_x, origin_y);
@@ -3043,6 +3154,12 @@ int aegis_platform_run(int argc, char **argv)
                 pty_hub_clear_notification(&pty_hub, (unsigned)sessions[session_index].hub_slot);
                 read_hub_stream(&sessions[session_index], &pty_hub);
                 uint32_t taken_events = term_take_events(sessions[session_index].terminal);
+                if ((taken_events & TERM_EVENT_IMAGE) != 0) {
+                    platform_handle_image_event(sessions[session_index].terminal,
+                                                term_renderer_cell_width(renderer),
+                                                term_renderer_cell_height(renderer));
+                    dirty = true;
+                }
                 if (session_index == active_index) {
                     ui.pending_events |= taken_events;
                 } else {

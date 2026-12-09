@@ -131,6 +131,18 @@ typedef struct TermPaletteStack {
     uint8_t last;
 } TermPaletteStack;
 
+#define TERM_IMAGE_MAX_PLACEMENTS 16u
+
+typedef struct TermImagePlacement {
+    bool used;
+    uint32_t logical_row;
+    uint16_t column;
+    uint16_t rows_span;
+    uint16_t cols_span;
+    uint32_t image_id;
+    bool span_pending;
+} TermImagePlacement;
+
 struct TermTerminal {
     uint16_t columns;
     uint16_t rows;
@@ -202,6 +214,10 @@ struct TermTerminal {
     char osc52_text[TERM_OSC52_CAPACITY + 1u];
     uint16_t osc52_length;
     uint8_t osc52_targets;
+    TermImagePlacement image_placements[TERM_IMAGE_MAX_PLACEMENTS];
+    char image_payload[TERM_STRING_CAPACITY + 1u];
+    uint32_t image_event_id;
+    bool image_event_direct;
     char notification_text[256];
     char working_directory[1024];
     uint32_t events;
@@ -361,6 +377,7 @@ void terminal_restore_cursor(TermTerminal *terminal);
 void terminal_soft_reset(TermTerminal *terminal);
 void terminal_execute_csi(TermTerminal *terminal, uint8_t final);
 void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated);
+void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated);
 void terminal_execute_dcs(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated);
 void terminal_queue_output(TermTerminal *terminal, const char *bytes);
 void terminal_parser_byte(TermTerminal *terminal, uint8_t byte);

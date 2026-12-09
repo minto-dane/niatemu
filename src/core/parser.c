@@ -49,6 +49,9 @@ static void parser_finish_string(TermTerminal *terminal)
     } else if (terminal->parser.string_state == TERM_PARSER_STRING_DCS) {
         terminal_execute_dcs(terminal, terminal->parser.string, terminal->parser.string_length,
                              terminal->parser.string_truncated);
+    } else if (terminal->parser.string_state == TERM_PARSER_STRING_APC) {
+        terminal_execute_apc(terminal, terminal->parser.string, terminal->parser.string_length,
+                             terminal->parser.string_truncated);
     }
     terminal->parser.string_length = 0;
     terminal->parser.string_truncated = false;

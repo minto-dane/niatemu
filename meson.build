@@ -57,6 +57,8 @@ test_exe = executable('termcore-test',
 )
 
 test('termcore behavior', test_exe)
+image_test = executable('image-test', 'tests/image_test.c', dependencies: termcore_dep)
+test('image placement semantics', image_test)
 
 transcript_exe = executable('term-transcript',
   'tools/transcript.c',
@@ -79,6 +81,7 @@ pixman = dependency('pixman-1', required: false)
 
 if sdl3.found() and fcft.found() and pixman.found()
   threads_dep = dependency('threads')
+m_dep = cc.find_library('m', required: false)
   util_lib = cc.find_library('util', required: false)
   aegis_term_exe = executable('aegis-term',
     'src/platform/main.c',
@@ -94,8 +97,9 @@ if sdl3.found() and fcft.found() and pixman.found()
     'src/platform/ui_config.c',
     'src/platform/url_broker.c',
     'src/platform/workspace.c',
+    'src/render/image_decode.c',
     'src/render/pixman_render.c',
-    dependencies: [termcore_dep, sdl3, fcft, pixman, util_lib, threads_dep],
+    dependencies: [termcore_dep, sdl3, fcft, pixman, util_lib, threads_dep, m_dep],
     install: true,
   )
   render_smoke = executable('render-smoke',
@@ -300,6 +304,12 @@ if sdl3.found() and fcft.found() and pixman.found()
     test('real GUI split workspace restore',
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_split_workspace.py', aegis_term_exe.full_path()],
+      timeout: 30,
+      is_parallel: false,
+    )
+    test('real GUI image protocol',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_image_protocol.py', aegis_term_exe.full_path()],
       timeout: 30,
       is_parallel: false,
     )

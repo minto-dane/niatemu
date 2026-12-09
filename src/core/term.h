@@ -113,6 +113,7 @@ typedef enum TermEvent {
     TERM_EVENT_COLOR_CHANGED = 1u << 7,
     TERM_EVENT_SIZE_CHANGED = 1u << 8,
     TERM_EVENT_NOTIFICATION = 1u << 9,
+    TERM_EVENT_IMAGE = 1u << 10,
 } TermEvent;
 
 typedef uint64_t TermMode;
@@ -199,6 +200,22 @@ const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t l
 const TermCell *term_view_cell_at(const TermTerminal *terminal, uint16_t row, uint16_t column, uint16_t scroll_offset);
 size_t term_line_copy_text(const TermTerminal *terminal, uint32_t line_index,
                             uint8_t *destination, size_t capacity);
+typedef struct TermImagePlacementInfo {
+    uint32_t logical_row;
+    uint16_t column;
+    uint16_t rows_span;
+    uint16_t cols_span;
+    uint32_t image_id;
+    bool span_pending;
+} TermImagePlacementInfo;
+
+size_t term_image_placement_count(const TermTerminal *terminal);
+bool term_image_placement_at(const TermTerminal *terminal, size_t index, TermImagePlacementInfo *out);
+bool term_image_set_span(TermTerminal *terminal, uint32_t image_id, uint16_t rows_span, uint16_t cols_span);
+uint32_t term_image_event_id(const TermTerminal *terminal);
+bool term_image_event_direct(const TermTerminal *terminal);
+size_t term_image_copy_payload(const TermTerminal *terminal, char *destination, size_t capacity);
+
 bool term_logical_row_wrapped(const TermTerminal *terminal, uint32_t row);
 size_t term_logical_copy_text(const TermTerminal *terminal,
                                uint32_t start_row, uint16_t start_column,

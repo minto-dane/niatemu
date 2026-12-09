@@ -3704,3 +3704,150 @@ void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t l
         }
     }
 }
+
+void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated)
+{
+    if (terminal == NULL || bytes == NULL || length < 2u || truncated || bytes[0] != (uint8_t)'G') {
+        return;
+    }
+    size_t separator = 0;
+    bool have_separator = false;
+    for (size_t index = 1; index < length; index++) {
+        if (bytes[index] == (uint8_t)';') {
+            separator = index;
+            have_separator = true;
+            break;
+        }
+    }
+    if (!have_separator || separator == 1 || separator + 1u >= length) {
+        return;
+    }
+    char action = 0;
+    char medium = 0;
+    unsigned image_id = 0;
+    unsigned columns_span = 0;
+    unsigned rows_span = 0;
+    bool quiet = false;
+    size_t key_start = 1;
+    while (key_start < separator) {
+        size_t key_end = key_start;
+        while (key_end < separator && bytes[key_end] != (uint8_t)',') key_end++;
+        if (key_end - key_start >= 3u && bytes[key_start + 1] == (uint8_t)'=') {
+            const uint8_t *value = bytes + key_start + 2;
+            size_t value_length = key_end - key_start - 2u;
+            unsigned numeric = 0;
+            bool numeric_valid = value_length != 0 && value_length <= 9u;
+            for (size_t digit = 0; numeric_valid && digit < value_length; digit++) {
+                if (value[digit] < (uint8_t)'0' || value[digit] > (uint8_t)'9') numeric_valid = false;
+                else numeric = numeric * 10u + (unsigned)(value[digit] - (uint8_t)'0');
+            }
+            switch ((char)bytes[key_start]) {
+            case 'a': if (value_length == 1) action = (char)value[0]; break;
+            case 't': if (value_length == 1) medium = (char)value[0]; break;
+            case 'i': if (numeric_valid) image_id = numeric; break;
+            case 'c': if (numeric_valid && numeric <= 512u) columns_span = numeric; break;
+            case 'r': if (numeric_valid && numeric <= 512u) rows_span = numeric; break;
+            case 'q': quiet = numeric_valid && numeric != 0; break;
+            default: break;
+            }
+        }
+        key_start = key_end + 1u;
+    }
+    (void)quiet;
+    if ((action != 'T' && action != 't') || (medium != 'f' && medium != 'd' && medium != 0)) {
+        return;
+    }
+    if (image_id == 0) image_id = 1u;
+    size_t payload_length = length - separator - 1u;
+    if (payload_length > TERM_STRING_CAPACITY) payload_length = TERM_STRING_CAPACITY;
+    memcpy(terminal->image_payload, bytes + separator + 1, payload_length);
+    terminal->image_payload[payload_length] = '\0';
+    terminal->image_event_id = image_id;
+    terminal->image_event_direct = medium != 'f';
+
+    TermImagePlacement *slot = NULL;
+    for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
+        if (!terminal->image_placements[index].used) {
+            slot = &terminal->image_placements[index];
+            break;
+        }
+    }
+    if (slot == NULL) {
+        slot = &terminal->image_placements[0];
+    }
+    memset(slot, 0, sizeof(*slot));
+    slot->used = true;
+    slot->logical_row = term_scrollback_count(terminal) + terminal->cursor.row;
+    slot->column = terminal->cursor.column;
+    slot->image_id = image_id;
+    slot->rows_span = (uint16_t)rows_span;
+    slot->cols_span = (uint16_t)columns_span;
+    slot->span_pending = rows_span == 0 || columns_span == 0;
+    terminal->events |= TERM_EVENT_IMAGE;
+}
+
+size_t term_image_placement_count(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return 0;
+    size_t count = 0;
+    for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
+        if (terminal->image_placements[index].used) count++;
+    }
+    return count;
+}
+
+bool term_image_placement_at(const TermTerminal *terminal, size_t index, TermImagePlacementInfo *out)
+{
+    if (terminal == NULL || out == NULL) return false;
+    size_t seen = 0;
+    for (size_t slot = 0; slot < TERM_IMAGE_MAX_PLACEMENTS; slot++) {
+        const TermImagePlacement *placement = &terminal->image_placements[slot];
+        if (!placement->used) continue;
+        if (seen == index) {
+            out->logical_row = placement->logical_row;
+            out->column = placement->column;
+            out->rows_span = placement->rows_span;
+            out->cols_span = placement->cols_span;
+            out->image_id = placement->image_id;
+            out->span_pending = placement->span_pending;
+            return true;
+        }
+        seen++;
+    }
+    return false;
+}
+
+bool term_image_set_span(TermTerminal *terminal, uint32_t image_id, uint16_t rows_span, uint16_t cols_span)
+{
+    if (terminal == NULL || rows_span == 0 || cols_span == 0) return false;
+    for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
+        TermImagePlacement *placement = &terminal->image_placements[index];
+        if (placement->used && placement->image_id == image_id) {
+            placement->rows_span = rows_span;
+            placement->cols_span = cols_span;
+            placement->span_pending = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t term_image_event_id(const TermTerminal *terminal)
+{
+    return terminal == NULL ? 0 : terminal->image_event_id;
+}
+
+bool term_image_event_direct(const TermTerminal *terminal)
+{
+    return terminal != NULL && terminal->image_event_direct;
+}
+
+size_t term_image_copy_payload(const TermTerminal *terminal, char *destination, size_t capacity)
+{
+    if (terminal == NULL || destination == NULL || capacity == 0) return 0;
+    size_t length = strlen(terminal->image_payload);
+    if (length >= capacity) length = capacity - 1u;
+    memcpy(destination, terminal->image_payload, length);
+    destination[length] = '\0';
+    return length;
+}
