@@ -11,6 +11,7 @@ typedef struct PosixPty {
 } PosixPty;
 
 bool posix_pty_spawn(PosixPty *pty, const char *shell, uint16_t columns, uint16_t rows);
+bool posix_pty_spawn_cwd(PosixPty *pty, const char *shell, uint16_t columns, uint16_t rows, const char *working_directory);
 ssize_t posix_pty_read(PosixPty *pty, uint8_t *buffer, size_t capacity);
 ssize_t posix_pty_write(PosixPty *pty, const uint8_t *buffer, size_t length);
 void posix_pty_resize(PosixPty *pty, uint16_t columns, uint16_t rows);

@@ -185,6 +185,7 @@ struct TermTerminal {
     uint16_t osc52_length;
     uint8_t osc52_targets;
     char notification_text[256];
+    char working_directory[1024];
     uint32_t events;
     uint8_t palette[256][3];
     uint8_t base_palette[256][3];

@@ -186,6 +186,7 @@ size_t term_cell_grapheme(const TermTerminal *terminal, const TermCell *cell, ui
 uint32_t term_take_events(TermTerminal *terminal);
 uint8_t term_osc52_targets(const TermTerminal *terminal);
 size_t term_notification_copy_text(const TermTerminal *terminal, char *destination, size_t capacity);
+size_t term_working_directory_copy(const TermTerminal *terminal, char *destination, size_t capacity);
 size_t term_osc52_copy_text(const TermTerminal *terminal, char *destination, size_t capacity);
 size_t term_take_output(TermTerminal *terminal, uint8_t *destination, size_t capacity);
 uint16_t term_scrollback_count(const TermTerminal *terminal);

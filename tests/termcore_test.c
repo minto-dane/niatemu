@@ -305,6 +305,19 @@ static void test_desktop_notifications(void)
     term_free(terminal);
 }
 
+static void test_osc7_working_directory(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\x1b]7;file://localhost/home/user/my%20project\x07");
+    char directory[1024];
+    (void)term_working_directory_copy(terminal, directory, sizeof(directory));
+    CHECK(strcmp(directory, "/home/user/my project") == 0);
+    write_text(terminal, "\x1b]7;file://hostile.example/etc/passwd\x07");
+    (void)term_working_directory_copy(terminal, directory, sizeof(directory));
+    CHECK(strcmp(directory, "/home/user/my project") == 0);
+    term_free(terminal);
+}
+
 static void test_palette_color_stack(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -1870,6 +1883,7 @@ int main(void)
     test_overline_sgr_attribute();
     test_shell_integration_prompt_marks();
     test_desktop_notifications();
+    test_osc7_working_directory();
     test_palette_color_stack();
     test_rectangle_sgr_report();
     test_decscpp_column_selection();

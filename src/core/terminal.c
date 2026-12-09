@@ -3224,6 +3224,16 @@ static void terminal_store_osc52(TermTerminal *terminal, const uint8_t *payload,
     terminal->events |= TERM_EVENT_OSC52;
 }
 
+size_t term_working_directory_copy(const TermTerminal *terminal, char *destination, size_t capacity)
+{
+    if (terminal == NULL || destination == NULL || capacity == 0) return 0;
+    size_t length = strlen(terminal->working_directory);
+    if (length >= capacity) length = capacity - 1u;
+    memcpy(destination, terminal->working_directory, length);
+    destination[length] = '\0';
+    return length;
+}
+
 size_t term_notification_copy_text(const TermTerminal *terminal, char *destination, size_t capacity)
 {
     if (terminal == NULL || destination == NULL || capacity == 0) return 0;
@@ -3415,6 +3425,50 @@ static void terminal_reset_palette_entries(TermTerminal *terminal, const uint8_t
     if (changed) terminal->events |= TERM_EVENT_COLOR_CHANGED;
 }
 
+static void terminal_store_osc7_directory(TermTerminal *terminal, const uint8_t *payload, size_t length)
+{
+    const char prefix[] = "file://";
+    if (length <= sizeof(prefix) - 1u || memcmp(payload, prefix, sizeof(prefix) - 1u) != 0) return;
+    size_t position = sizeof(prefix) - 1u;
+    size_t host_start = position;
+    while (position < length && payload[position] != '/') position++;
+    size_t host_length = position - host_start;
+    if (host_length != 0 &&
+        (host_length != 9 || memcmp(payload + host_start, "localhost", 9) != 0)) return;
+    if (position >= length) return;
+    char decoded[1024];
+    size_t used = 0;
+    while (position < length && used + 1u < sizeof(decoded)) {
+        uint8_t byte = payload[position++];
+        if (byte == '%' && position + 1u < length) {
+            unsigned value = 0;
+            bool valid = true;
+            for (unsigned digit_index = 0; digit_index < 2; digit_index++) {
+                uint8_t digit = payload[position + digit_index];
+                unsigned nibble;
+                if (digit >= '0' && digit <= '9') nibble = (unsigned)(digit - '0');
+                else if (digit >= 'a' && digit <= 'f') nibble = (unsigned)(digit - 'a' + 10);
+                else if (digit >= 'A' && digit <= 'F') nibble = (unsigned)(digit - 'A' + 10);
+                else {
+                    valid = false;
+                    break;
+                }
+                value = value * 16u + nibble;
+            }
+            if (!valid) {
+                decoded[used++] = (char)byte;
+                continue;
+            }
+            position += 2;
+            byte = (uint8_t)value;
+        }
+        if (byte < 0x20 || byte == 0x7f) continue;
+        decoded[used++] = (char)byte;
+    }
+    decoded[used] = '\0';
+    memcpy(terminal->working_directory, decoded, used + 1u);
+}
+
 void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated)
 {
     if (truncated || length == 0) {
@@ -3471,6 +3525,8 @@ void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t l
                 terminal->prompt_marks[terminal->prompt_mark_count++] = logical_row;
             }
         }
+    } else if (command == 7) {
+        terminal_store_osc7_directory(terminal, bytes + separator + 1, length - separator - 1);
     } else if (command == 9) {
         sanitize_osc_text(bytes + separator + 1, length - separator - 1, terminal->notification_text);
         terminal->events |= TERM_EVENT_NOTIFICATION;

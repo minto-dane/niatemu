@@ -90,6 +90,7 @@ if sdl3.found() and fcft.found() and pixman.found()
     'src/platform/session_broker.c',
     'src/platform/ui_config.c',
     'src/platform/url_broker.c',
+    'src/platform/workspace.c',
     'src/render/pixman_render.c',
     dependencies: [termcore_dep, sdl3, fcft, pixman, util_lib, threads_dep],
     install: true,
@@ -100,6 +101,12 @@ if sdl3.found() and fcft.found() and pixman.found()
     dependencies: [termcore_dep, fcft, pixman],
   )
   test('renderer observable output', render_smoke)
+  ligature_test = executable('ligature-test',
+    'tests/ligature_test.c',
+    'src/render/pixman_render.c',
+    dependencies: [termcore_dep, fcft, pixman],
+  )
+  test('JetBrains Mono ligature shaping changes only ligature pixels', ligature_test)
   sandbox_violation = executable('sandbox-violation',
     'tools/sandbox_violation.c',
     'src/platform/sandbox.c',
@@ -123,6 +130,13 @@ if sdl3.found() and fcft.found() and pixman.found()
     include_directories: core_inc,
   )
   test('URL broker accepts only strict HTTP(S) URIs', url_broker_test)
+
+  workspace_test = executable('workspace-test',
+    'tests/workspace_test.c',
+    'src/platform/workspace.c',
+    include_directories: core_inc,
+  )
+  test('workspace session snapshot serialization', workspace_test)
 
   session_broker_test = executable('session-broker-test',
     'tests/session_broker_test.c',
@@ -154,6 +168,12 @@ if sdl3.found() and fcft.found() and pixman.found()
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_tabs.py', aegis_term_exe.full_path()],
       timeout: 15,
+      is_parallel: false,
+    )
+    test('real GUI workspace session save and restore',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_session.py', aegis_term_exe.full_path()],
+      timeout: 20,
       is_parallel: false,
     )
   endif

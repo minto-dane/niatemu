@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+application = Path(sys.argv[1]).resolve()
+
+def activate_window():
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        found = subprocess.run(
+            ["xdotool", "search", "--class", "aegis-term"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
+        ).stdout.split()
+        if found:
+            window = found[-1]
+            subprocess.run(["xdotool", "windowactivate", "--sync", window],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            return window
+        time.sleep(0.05)
+    raise RuntimeError("aegis-term window did not appear")
+
+def key(window, chord):
+    subprocess.run(["xdotool", "key", "--window", window, chord], check=True)
+
+def type_command(window, command):
+    subprocess.run(["xdotool", "type", "--window", window, "--delay", "10", command], check=True)
+    key(window, "Return")
+
+def title(window):
+    return subprocess.check_output(["xdotool", "getwindowname", window], text=True).strip()
+
+def wait_title(window, expected):
+    deadline = time.time() + 3.0
+    actual = ""
+    while time.time() < deadline:
+        actual = title(window)
+        if actual == expected:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"expected window title {expected!r}, got {actual!r}")
+
+def launch(env):
+    return subprocess.Popen(
+        [str(application), "/bin/sh"], env=env,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+def stop(process):
+    process.terminate()
+    try:
+        process.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=1.0)
+
+with tempfile.TemporaryDirectory(prefix="aegis-sessiontest-") as directory:
+    root = Path(directory)
+    session_file = root / "workspace.session"
+    config = root / "config.ini"
+    config.write_text(f"session_file={session_file}\n")
+    env = os.environ.copy()
+    env["AEGIS_CONFIG"] = str(config)
+
+    process = launch(env)
+    try:
+        window = activate_window()
+        type_command(window, "printf '\\033]0;first-tab\\007'")
+        wait_title(window, "first-tab")
+        key(window, "ctrl+shift+t")
+        time.sleep(0.4)
+        type_command(window, "printf '\\033]7;file://localhost/tmp\\007'")
+        type_command(window, "printf '\\033]0;second-tab\\007'")
+        wait_title(window, "second-tab")
+        key(window, "ctrl+shift+s")
+        time.sleep(0.3)
+    finally:
+        stop(process)
+
+    data = session_file.read_text() if session_file.exists() else ""
+    if "tab=0\tfirst-tab\t" not in data or "tab=1\tsecond-tab\t/tmp" not in data or "active=1" not in data:
+        raise AssertionError(f"workspace save missing expected state: {data!r}")
+
+    process = launch(env)
+    try:
+        window = activate_window()
+        wait_title(window, "second-tab")
+        type_command(window, "printf '\\033]0;%s\\007' \"$PWD\"")
+        wait_title(window, "/tmp")
+    finally:
+        stop(process)
+print("real GUI workspace save/restore passed")

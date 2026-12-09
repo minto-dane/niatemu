@@ -8,6 +8,7 @@
 #include "platform/session_broker.h"
 #include "platform/sandbox.h"
 #include "platform/ui_config.h"
+#include "platform/workspace.h"
 #include "platform/url_broker.h"
 #include "render/render.h"
 
@@ -17,6 +18,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <string.h>
 
 #define INITIAL_COLUMNS 80u
@@ -88,6 +91,7 @@ typedef struct TerminalSession {
     TermTerminal *terminal;
     PosixPty pty;
     int hub_slot;
+    char fallback_working_directory[1024];
     SessionUiState ui;
 } TerminalSession;
 
@@ -523,7 +527,8 @@ static void read_hub_stream(TerminalSession *session, PtyHub *hub)
 
 static bool terminal_session_create(TerminalSession *session, const TermConfig *config,
                                     const UiConfig *ui_config, SessionBroker *broker,
-                                    PtyHub *hub, uint16_t columns, uint16_t rows)
+                                    PtyHub *hub, uint16_t columns, uint16_t rows,
+                                    const char *working_directory)
 {
     TermError error = TERM_ERROR_NONE;
     session->terminal = term_new(config, &error);
@@ -531,7 +536,7 @@ static bool terminal_session_create(TerminalSession *session, const TermConfig *
     term_set_initial_colors(session->terminal, ui_config->foreground, ui_config->background,
                             (const uint8_t (*)[3])ui_config->palette);
     session->pty = (PosixPty){.master = -1, .child = -1};
-    if (!session_broker_spawn(broker, &session->pty, columns, rows)) {
+    if (!session_broker_spawn_cwd(broker, &session->pty, columns, rows, working_directory)) {
         term_free(session->terminal);
         session->terminal = NULL;
         return false;
@@ -542,6 +547,12 @@ static bool terminal_session_create(TerminalSession *session, const TermConfig *
         term_free(session->terminal);
         session->terminal = NULL;
         return false;
+    }
+    if (working_directory != NULL) {
+        size_t length = strlen(working_directory);
+        if (length < sizeof(session->fallback_working_directory)) {
+            memcpy(session->fallback_working_directory, working_directory, length + 1u);
+        }
     }
     session->active = true;
     session->ui.previous_scrollback_count = term_scrollback_count(session->terminal);
@@ -796,6 +807,38 @@ static SDL_Texture *presenter_create_texture(Presenter *presenter, TermRenderer 
                              term_renderer_pixel_height(renderer));
 }
 
+static void session_restore_title(TerminalSession *session, const char *title)
+{
+    if (title == NULL || title[0] == '\0') return;
+    char sequence[320];
+    int length = snprintf(sequence, sizeof(sequence), "\x1b]0;%.255s\x07", title);
+    if (length > 0) term_write(session->terminal, (const uint8_t *)sequence, (size_t)length);
+}
+
+static void build_workspace_snapshot(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                                     unsigned active_index, WorkspaceSnapshot *snapshot)
+{
+    workspace_snapshot_init(snapshot);
+    unsigned output_slot = 0;
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        if (!sessions[index].active) continue;
+        WorkspaceTabSnapshot *tab = &snapshot->tabs[output_slot];
+        tab->present = true;
+        tab->slot = output_slot;
+        const char *title = term_title(sessions[index].terminal);
+        snprintf(tab->title, sizeof(tab->title), "%s", title);
+        char osc7_directory[1024];
+        if (term_working_directory_copy(sessions[index].terminal, osc7_directory, sizeof(osc7_directory)) != 0) {
+            snprintf(tab->working_directory, sizeof(tab->working_directory), "%s", osc7_directory);
+        } else {
+            snprintf(tab->working_directory, sizeof(tab->working_directory), "%s", sessions[index].fallback_working_directory);
+        }
+        if (index == active_index) snapshot->active_slot = output_slot;
+        output_slot++;
+    }
+    snapshot->tab_count = output_slot;
+}
+
 static void sync_session_presentation(Presenter *presenter, SDL_Window *window,
                                       TermRenderer *renderer, TermTerminal *terminal)
 {
@@ -996,6 +1039,28 @@ int aegis_platform_run(int argc, char **argv)
         }
     }
 
+    int session_fd = -1;
+    WorkspaceSnapshot restore_snapshot;
+    workspace_snapshot_init(&restore_snapshot);
+    bool has_restore_snapshot = false;
+    if (ui_config.session_file[0] != '\0') {
+        session_fd = open(ui_config.session_file, O_RDWR | O_CREAT, 0600);
+        if (session_fd >= 0) (void)fcntl(session_fd, F_SETFD, FD_CLOEXEC);
+        if (session_fd < 0) {
+            fprintf(stderr, "failed to open session file '%s'; session persistence disabled\n", ui_config.session_file);
+        } else {
+            char serialized[65536];
+            ssize_t length = read(session_fd, serialized, sizeof(serialized) - 1u);
+            if (length > 0) {
+                has_restore_snapshot = workspace_snapshot_parse(&restore_snapshot, serialized, (size_t)length);
+            }
+        }
+    }
+    char initial_process_directory[1024] = {0};
+    if (getcwd(initial_process_directory, sizeof(initial_process_directory)) == NULL) {
+        initial_process_directory[0] = '\0';
+    }
+
     TermConfig config = {
         .columns = INITIAL_COLUMNS,
         .rows = INITIAL_ROWS,
@@ -1013,9 +1078,12 @@ int aegis_platform_run(int argc, char **argv)
 
     TermRendererConfig renderer_config = {
         .font_size = ui_config.font_size,
+        .font_family = "",
+        .ligatures = ui_config.ligatures,
         .foreground = {ui_config.foreground[0], ui_config.foreground[1], ui_config.foreground[2]},
         .background = {ui_config.background[0], ui_config.background[1], ui_config.background[2]},
     };
+    snprintf(renderer_config.font_family, sizeof(renderer_config.font_family), "%s", ui_config.font_family);
     memcpy(renderer_config.palette, ui_config.palette, sizeof(renderer_config.palette));
     TermRenderer *renderer = term_renderer_new_configured(INITIAL_COLUMNS, INITIAL_ROWS + 1u, &renderer_config);
     if (renderer == NULL) {
@@ -1024,8 +1092,12 @@ int aegis_platform_run(int argc, char **argv)
         return 1;
     }
 
+    const char *initial_working_directory = initial_process_directory;
+    if (has_restore_snapshot && restore_snapshot.tabs[0].working_directory[0] != '\0') {
+        initial_working_directory = restore_snapshot.tabs[0].working_directory;
+    }
     PosixPty pty = {.master = -1, .child = -1};
-    if (!posix_pty_spawn(&pty, shell, INITIAL_COLUMNS, INITIAL_ROWS)) {
+    if (!posix_pty_spawn_cwd(&pty, shell, INITIAL_COLUMNS, INITIAL_ROWS, initial_working_directory)) {
         fprintf(stderr, "failed to spawn shell on PTY\n");
         term_renderer_free(renderer);
         term_free(terminal);
@@ -1121,7 +1193,24 @@ int aegis_platform_run(int argc, char **argv)
     sessions[0].hub_slot = initial_hub_slot;
     sessions[0].ui.previous_scrollback_count = term_scrollback_count(terminal);
     sessions[0].ui.previous_scrollback_epoch = term_scrollback_epoch(terminal);
-    unsigned active_index = 0;
+    snprintf(sessions[0].fallback_working_directory, sizeof(sessions[0].fallback_working_directory),
+             "%s", initial_working_directory);
+    if (has_restore_snapshot) {
+        session_restore_title(&sessions[0], restore_snapshot.tabs[0].title);
+        for (unsigned slot = 1; slot < restore_snapshot.tab_count && slot < PTY_HUB_MAX_SESSIONS; slot++) {
+            if (!restore_snapshot.tabs[slot].present) continue;
+            TermConfig tab_config = config;
+            const char *directory = restore_snapshot.tabs[slot].working_directory[0] != '\0'
+                ? restore_snapshot.tabs[slot].working_directory : initial_process_directory;
+            if (terminal_session_create(&sessions[slot], &tab_config, &ui_config,
+                                        &session_broker, &pty_hub,
+                                        INITIAL_COLUMNS, INITIAL_ROWS, directory)) {
+                session_restore_title(&sessions[slot], restore_snapshot.tabs[slot].title);
+            }
+        }
+    }
+    unsigned active_index = has_restore_snapshot && restore_snapshot.active_slot < PTY_HUB_MAX_SESSIONS &&
+        sessions[restore_snapshot.active_slot].active ? restore_snapshot.active_slot : 0;
     int pending_switch = -1;
     bool pending_close = false;
 
@@ -1241,6 +1330,14 @@ int aegis_platform_run(int argc, char **argv)
                         update_search(terminal, &search, &scroll_offset);
                     }
                     dirty = true;
+                } else if (ctrl && shift && event.key.key == SDLK_S) {
+                    if (session_fd >= 0) {
+                        WorkspaceSnapshot snapshot;
+                        build_workspace_snapshot(sessions, active_index, &snapshot);
+                        if (!workspace_snapshot_write_fd(session_fd, &snapshot)) {
+                            fprintf(stderr, "failed to save workspace session\n");
+                        }
+                    }
                 } else if (ctrl && shift && event.key.key == SDLK_T) {
                     if (!session_broker_available) {
                         fprintf(stderr, "session broker unavailable; cannot create tab\n");
@@ -1258,9 +1355,16 @@ int aegis_platform_run(int argc, char **argv)
                             TermConfig tab_config = config;
                             tab_config.columns = term_columns(terminal);
                             tab_config.rows = term_rows(terminal);
+                            char inherited_directory[1024];
+                            const char *directory = sessions[active_index].fallback_working_directory;
+                            if (term_working_directory_copy(terminal, inherited_directory, sizeof(inherited_directory)) != 0) {
+                                directory = inherited_directory;
+                            }
                             if (terminal_session_create(&sessions[slot], &tab_config, &ui_config,
                                                         &session_broker, &pty_hub,
-                                                        tab_config.columns, tab_config.rows)) {
+                                                        tab_config.columns, tab_config.rows, directory)) {
+                                snprintf(sessions[slot].fallback_working_directory,
+                                         sizeof(sessions[slot].fallback_working_directory), "%s", directory);
                                 pending_switch = (int)slot;
                             } else {
                                 fprintf(stderr, "failed to create terminal tab\n");
@@ -1616,5 +1720,6 @@ int aegis_platform_run(int argc, char **argv)
     url_broker_stop(&url_broker);
     session_broker_stop(&session_broker);
     if (history_file != NULL) fclose(history_file);
+    if (session_fd >= 0) close(session_fd);
     return 0;
 }

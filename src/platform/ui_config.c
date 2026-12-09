@@ -8,6 +8,8 @@ void ui_config_defaults(UiConfig *config)
 {
     *config = (UiConfig){
         .font_size = 12,
+        .font_family = "monospace",
+        .ligatures = true,
         .foreground = {0xdd, 0xdd, 0xdd},
         .background = {0x00, 0x00, 0x00},
         .palette = {
@@ -94,6 +96,13 @@ bool ui_config_load_file(UiConfig *config, const char *path)
         char *value = trim(equals + 1);
         if (strcmp(key, "font_size") == 0) {
             valid = parse_unsigned(value, 6, 48, &parsed.font_size);
+        } else if (strcmp(key, "font_family") == 0) {
+            valid = strlen(value) < sizeof(parsed.font_family);
+            if (valid) memcpy(parsed.font_family, value, strlen(value) + 1u);
+        } else if (strcmp(key, "ligatures") == 0) {
+            if (strcmp(value, "enabled") == 0) parsed.ligatures = true;
+            else if (strcmp(value, "disabled") == 0) parsed.ligatures = false;
+            else valid = false;
         } else if (strcmp(key, "foreground") == 0) {
             valid = parse_color(value, parsed.foreground);
         } else if (strcmp(key, "background") == 0) {
@@ -108,6 +117,11 @@ bool ui_config_load_file(UiConfig *config, const char *path)
             valid = strlen(value) < sizeof(parsed.history_file);
             if (valid) {
                 memcpy(parsed.history_file, value, strlen(value) + 1u);
+            }
+        } else if (strcmp(key, "session_file") == 0) {
+            valid = strlen(value) < sizeof(parsed.session_file);
+            if (valid) {
+                memcpy(parsed.session_file, value, strlen(value) + 1u);
             }
         } else if (strcmp(key, "bell") == 0) {
             if (strcmp(value, "visual") == 0) parsed.bell_mode = UI_BELL_VISUAL;

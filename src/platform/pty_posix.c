@@ -17,7 +17,7 @@
 #include <pty.h>
 #endif
 
-bool posix_pty_spawn(PosixPty *pty, const char *shell, uint16_t columns, uint16_t rows)
+bool posix_pty_spawn_cwd(PosixPty *pty, const char *shell, uint16_t columns, uint16_t rows, const char *working_directory)
 {
     struct winsize size = {
         .ws_col = columns,
@@ -34,6 +34,9 @@ bool posix_pty_spawn(PosixPty *pty, const char *shell, uint16_t columns, uint16_
         setenv("TERM", "xterm-256color", 1);
         setenv("COLORTERM", "truecolor", 1);
         const char *program = shell != NULL ? shell : "/bin/sh";
+        if (working_directory != NULL && working_directory[0] != '\0' && chdir(working_directory) != 0) {
+            _exit(127);
+        }
         execlp(program, program, (char *)NULL);
         _exit(127);
     }
@@ -44,6 +47,11 @@ bool posix_pty_spawn(PosixPty *pty, const char *shell, uint16_t columns, uint16_
     }
     pty->child = child;
     return true;
+}
+
+bool posix_pty_spawn(PosixPty *pty, const char *shell, uint16_t columns, uint16_t rows)
+{
+    return posix_pty_spawn_cwd(pty, shell, columns, rows, NULL);
 }
 
 ssize_t posix_pty_read(PosixPty *pty, uint8_t *buffer, size_t capacity)

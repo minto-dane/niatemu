@@ -9,6 +9,7 @@
 #include <string.h>
 
 struct TermRenderer {
+    bool ligatures;
     struct fcft_font *font;
     struct fcft_font *font_bold;
     struct fcft_font *font_italic;
@@ -152,8 +153,10 @@ TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, cons
         renderer->default_background_rgb[0] = renderer->default_background_rgb[1] = renderer->default_background_rgb[2] = 0x00;
     }
     memcpy(renderer->cursor_rgb, renderer->default_foreground_rgb, sizeof(renderer->cursor_rgb));
-    char font_pattern[64];
-    (void)snprintf(font_pattern, sizeof(font_pattern), "monospace:size=%u", font_size);
+    renderer->ligatures = config == NULL || config->ligatures;
+    const char *family = config != NULL && config->font_family[0] != '\0' ? config->font_family : "monospace";
+    char font_pattern[192];
+    (void)snprintf(font_pattern, sizeof(font_pattern), "%s:size=%u", family, font_size);
     const char *names[] = {font_pattern};
     renderer->font = fcft_from_name(1, names, NULL);
     if (renderer->font == NULL) {
@@ -410,6 +413,57 @@ static void draw_cell_text(TermRenderer *renderer, const TermTerminal *terminal,
 }
 
 
+static bool shaped_ascii_candidate(const TermTerminal *terminal, const TermCell *cell)
+{
+    if (cell == NULL || cell->continuation || cell->width != 1 ||
+        cell->scalar < 0x21 || cell->scalar > 0x7e) {
+        return false;
+    }
+    uint32_t scalars[2];
+    size_t count = term_cell_grapheme(terminal, cell, scalars, 2);
+    return count == 1 && scalars[0] == cell->scalar;
+}
+
+static bool same_shape_style(const TermCell *left, const TermCell *right)
+{
+    return left->attrs == right->attrs &&
+           left->foreground == right->foreground &&
+           left->background == right->background &&
+           left->hyperlink == right->hyperlink &&
+           left->width == right->width;
+}
+
+static void draw_ascii_text_run(TermRenderer *renderer, const TermTerminal *terminal,
+                                uint16_t row, uint16_t first_column, uint16_t end_column,
+                                uint16_t scroll_offset, int y, pixman_color_t foreground)
+{
+    uint32_t scalars[1024];
+    const TermCell *cells[1024];
+    size_t count = 0;
+    for (uint16_t column = first_column; column < end_column && count < 1024; column++) {
+        const TermCell *cell = term_view_cell_at(terminal, row, column, scroll_offset);
+        cells[count] = cell;
+        scalars[count++] = cell->scalar;
+    }
+    if (count == 0) return;
+    struct fcft_font *font = font_for_attrs(renderer, cells[0]->attrs);
+    struct fcft_text_run *run = fcft_rasterize_text_run_utf32(font, count, scalars, FCFT_SUBPIXEL_NONE);
+    if (run == NULL) {
+        for (size_t index = 0; index < count; index++) {
+            int x = (int)(first_column + (uint16_t)index) * renderer->cell_width;
+            draw_cell_text(renderer, terminal, cells[index], x, y, renderer->cell_width, foreground);
+        }
+        return;
+    }
+    for (size_t index = 0; index < run->count; index++) {
+        int cluster = run->cluster[index];
+        if (cluster < 0 || (size_t)cluster >= count) continue;
+        int x = (int)(first_column + (uint16_t)cluster) * renderer->cell_width;
+        composite_glyph(renderer, foreground, run->glyphs[index], x, y);
+    }
+    fcft_text_run_destroy(run);
+}
+
 void term_renderer_blend_rect(TermRenderer *renderer, int x, int y, int width, int height,
                               uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha)
 {
@@ -597,6 +651,64 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
                 continue;
             }
             int cell_pixel_width = renderer->cell_width * (cell->width == 2 ? 2 : 1);
+
+            if (renderer->ligatures && shaped_ascii_candidate(terminal, cell) &&
+                (cell->attrs & TERM_ATTR_CONCEAL) == 0 &&
+                ((cell->attrs & TERM_ATTR_BLINK) == 0 || renderer->blink_visible)) {
+                uint16_t end_column = (uint16_t)(column + 1u);
+                while (end_column < renderer->columns) {
+                    const TermCell *next = term_view_cell_at(terminal, row, end_column, scroll_offset);
+                    if (!shaped_ascii_candidate(terminal, next) || !same_shape_style(cell, next)) break;
+                    end_column++;
+                }
+                if ((unsigned)(end_column - column) >= 2u) {
+                    for (uint16_t part = column; part < end_column; part++) {
+                        const TermCell *part_cell = term_view_cell_at(terminal, row, part, scroll_offset);
+                        int part_x = (int)part * renderer->cell_width;
+                        pixman_color_t part_foreground = resolve_color(renderer, term_color_unpack(part_cell->foreground), true);
+                        pixman_color_t part_background = resolve_color(renderer, term_color_unpack(part_cell->background), false);
+                        if ((part_cell->attrs & TERM_ATTR_INVERSE) != 0) {
+                            pixman_color_t temporary = part_foreground;
+                            part_foreground = part_background;
+                            part_background = temporary;
+                        }
+                        if ((part_cell->attrs & TERM_ATTR_FAINT) != 0) part_foreground = dim_color(part_foreground);
+                        fill_cell(renderer, part_x, y, renderer->cell_width, renderer->cell_height, part_background);
+                    }
+                    pixman_color_t run_foreground = resolve_color(renderer, term_color_unpack(cell->foreground), true);
+                    if ((cell->attrs & TERM_ATTR_INVERSE) != 0) {
+                        pixman_color_t inverse_background = resolve_color(renderer, term_color_unpack(cell->background), false);
+                        run_foreground = inverse_background;
+                    }
+                    if ((cell->attrs & TERM_ATTR_FAINT) != 0) run_foreground = dim_color(run_foreground);
+                    draw_ascii_text_run(renderer, terminal, row, column, end_column, scroll_offset, y, run_foreground);
+                    for (uint16_t part = column; part < end_column; part++) {
+                        const TermCell *part_cell = term_view_cell_at(terminal, row, part, scroll_offset);
+                        int part_x = (int)part * renderer->cell_width;
+                        pixman_color_t part_foreground = resolve_color(renderer, term_color_unpack(part_cell->foreground), true);
+                        if ((part_cell->attrs & TERM_ATTR_INVERSE) != 0) {
+                            part_foreground = resolve_color(renderer, term_color_unpack(part_cell->background), false);
+                        }
+                        if ((part_cell->attrs & TERM_ATTR_FAINT) != 0) part_foreground = dim_color(part_foreground);
+                        if (part_cell->hyperlink != 0 ||
+                            (part_cell->attrs & (TERM_ATTR_UNDERLINE | TERM_ATTR_UNDERLINE_DOUBLE |
+                                                TERM_ATTR_UNDERLINE_CURLY | TERM_ATTR_UNDERLINE_DOTTED |
+                                                TERM_ATTR_UNDERLINE_DASHED)) != 0) {
+                            draw_underline(renderer, part_cell, part_x, y, renderer->cell_width, part_foreground);
+                        }
+                        if ((part_cell->attrs & TERM_ATTR_STRIKE) != 0) {
+                            int strike_y = y + renderer->baseline + renderer->font->strikeout.position;
+                            int thickness = renderer->font->strikeout.thickness > 0 ? renderer->font->strikeout.thickness : 1;
+                            fill_cell(renderer, part_x, strike_y, renderer->cell_width, thickness, part_foreground);
+                        }
+                        if ((part_cell->attrs & TERM_ATTR_OVERLINE) != 0) {
+                            fill_cell(renderer, part_x, y, renderer->cell_width, 1, part_foreground);
+                        }
+                    }
+                    column = (uint16_t)(end_column - 1u);
+                    continue;
+                }
+            }
 
             pixman_color_t foreground = resolve_color(renderer, term_color_unpack(cell->foreground), true);
             pixman_color_t background = resolve_color(renderer, term_color_unpack(cell->background), false);

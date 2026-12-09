@@ -75,3 +75,7 @@ After repairing those causes: 35.2–40.2 MiB/s CPU throughput, median 40.0 MiB/
 ## Packed cell color repair
 
 After the initial packed-color change, an uncontrolled first run appeared slower. A direct alternating A/B comparison against commit cc4cd82 was therefore run on the same CPU with five pairs of 7.3 MiB core workloads. In the first three low-noise pairs, the unpacked baseline measured 44.4, 44.3, and 45.7 MiB/s with 5376 KiB max RSS, while packed cells measured 51.8, 55.0, and 55.5 MiB/s with 4608 KiB max RSS. The final two pairs were noise-dominated for both builds (34.3–36.3 versus 34.6–34.7 MiB/s). The workload proof is unchanged: 7.3 MiB was parsed each run. The root performance explanation is smaller hot-grid memory footprint and simpler whole-color comparisons; the remaining run-to-run spread is environmental CPU contention rather than benchmark limiter behavior.
+
+## 2026-12-09 ligature renderer measurement
+
+Benchmark: five consecutive `./build/bench-render` runs on this VM, 1000 iterations each. Unchanged-frame cost was 5.97–6.29 us (median 6.01), one-cell update cost 206.68–219.04 us (median 213.63), and full-frame cost 2685.48–2792.80 us (median 2783.36). The workload executed fully because iteration counts were emitted by the benchmark itself. These are current-development-machine measurements after ASCII text-run shaping, not a regression comparison; no claim is made that complex-script shaping has equal cost.
