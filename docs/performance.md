@@ -83,3 +83,43 @@ Benchmark: five consecutive `./build/bench-render` runs on this VM, 1000 iterati
 ## Current measurements (post image/multi-window feature set, this VM)
 
 Core throughput (printable benchmark): median 55.6 MiB/s across 5 runs (range 53.7-56.8), maxrss 4608 KiB — no regression after adding image placements, chunked reassembly and all run shaping changes. GUI idle RSS: 18.3 MiB (PSS 9.6 MiB) with one shell, no images loaded. The 3.5 MiB growth versus the earliest SDL measurement reflects accumulated feature code and font broker mappings; it remains an order of magnitude below mainstream GPU terminals. Per-image cost is bounded: decoded pixels are kept only while referenced placements exist (16 placements max per terminal, 4096x4096 max each) and reassembly buffers are freed after each transmission completes.
+
+## Competitive benchmark (2026-12-09, this VM, no GPU)
+
+Method: each terminal executes `sh -c 'cat /tmp/bench_data.txt; exit'` with a
+9.7 MiB / 120k-line text file. PTY backpressure forces the terminal to consume
+every byte before the child can exit, so wall-clock time measures real end-to-end
+read/parse/scroll throughput including rendering wakeups. Median of 3 runs.
+
+| terminal | median time | max RSS |
+|---|---|---|
+| **aegis-term** | **0.47 s** | **20 MiB** |
+| kitty 0.21.2 | 0.47 s | 128 MiB |
+| xterm | 1.27 s | 9 MiB |
+| weston-terminal | (failed to run bench shell) | — |
+
+alacritty is not packaged for this Ubuntu release and foot is Wayland-only
+(this verification host is X11), so they are not measured here.
+
+Reading: aegis-term matches kitty's throughput while using **6.4x less memory**.
+xterm uses less memory but is 2.7x slower and lacks shaping, images, unicode
+width tables, and every modern feature aegis-term implements. The memory
+comparison is the primary design goal: 20 MiB total (including sandbox, broker,
+font broker, shaping caches) versus kitty's 128 MiB.
+
+## Harsh stress tests (parser/terminal core, must-not-crash/hang)
+
+All 10 passed with no crash, hang, or sanitizer error:
+
+| test | result | time |
+|---|---|---|
+| 8MB random binary garbage | PASS | 0.36s |
+| malformed escape torture x50k | PASS | 0.02s |
+| 1MB single line (no newlines) | PASS | 0.02s |
+| 500KB OSC title string | PASS | 0.00s |
+| combining-mark flood (100 marks/base x5k) | PASS | 0.04s |
+| 4MB invalid UTF-8 | PASS | 0.11s |
+| alt-screen enter/exit churn x2000 | PASS | 0.07s |
+| 2MB garbage in 4x2 terminal | PASS | 0.07s |
+| DCS/sixel torture x200 | PASS | 0.01s |
+| control-character soup x30k | PASS | 0.04s |
