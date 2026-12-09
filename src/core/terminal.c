@@ -1744,6 +1744,10 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
         case 3:
             change_column_mode(terminal, enabled);
             break;
+        case 5:
+            change_mode(terminal, TERM_MODE_REVERSE_VIDEO, enabled);
+            terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+            break;
         case 1:
             change_mode(terminal, TERM_MODE_APPLICATION_CURSOR, enabled);
             break;
@@ -1842,7 +1846,7 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
 }
 
 static const uint16_t xtsave_mode_table[TERM_XTSAVE_SLOTS] = {
-    1, 3, 6, 7, 9, 25, 45, 47, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004
+    1, 3, 5, 6, 7, 9, 25, 45, 47, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004
 };
 
 static int private_mode_slot(uint16_t mode)
@@ -1859,6 +1863,7 @@ static bool private_mode_state(const TermTerminal *terminal, uint16_t mode, bool
     switch (mode) {
     case 1: mask = (uint32_t)TERM_MODE_APPLICATION_CURSOR; break;
     case 3: mask = (uint32_t)TERM_MODE_132_COLUMNS; break;
+    case 5: mask = (uint32_t)TERM_MODE_REVERSE_VIDEO; break;
     case 6: mask = (uint32_t)TERM_MODE_ORIGIN; break;
     case 7: mask = (uint32_t)TERM_MODE_AUTOWRAP; break;
     case 9: mask = (uint32_t)TERM_MODE_MOUSE_X10; break;

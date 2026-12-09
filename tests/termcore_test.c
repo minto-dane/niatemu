@@ -252,6 +252,9 @@ static void test_deccolm_requires_permission_and_reports_size_change(void)
     uint8_t output[64];
     size_t length = term_take_output(terminal, output, sizeof(output));
     CHECK(memcmp(output, "\x1b[?3;2$y", length) == 0);
+    write_text(terminal, "\x1b[?5h\x1b[?5$p");
+    length = term_take_output(terminal, output, sizeof(output));
+    CHECK(memcmp(output, "\x1b[?5;1$y", length) == 0);
     term_free(terminal);
 }
 

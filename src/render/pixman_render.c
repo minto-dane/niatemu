@@ -31,6 +31,8 @@ struct TermRenderer {
     uint16_t cache_scroll_offset;
     uint8_t cache_cursor_style;
     bool cache_cursor_visible;
+    bool cache_reverse_video;
+    bool reverse_video;
     bool overlay_dirty;
 };
 
@@ -58,7 +60,12 @@ static pixman_color_t resolve_color(const TermRenderer *renderer, TermColor colo
     if (color.kind == TERM_COLOR_RGB) {
         return rgb_color(color.r, color.g, color.b);
     }
-    const uint8_t *rgb = foreground ? renderer->default_foreground_rgb : renderer->default_background_rgb;
+    const uint8_t *rgb;
+    if (renderer->reverse_video) {
+        rgb = foreground ? renderer->default_background_rgb : renderer->default_foreground_rgb;
+    } else {
+        rgb = foreground ? renderer->default_foreground_rgb : renderer->default_background_rgb;
+    }
     return rgb_color(rgb[0], rgb[1], rgb[2]);
 }
 
@@ -526,8 +533,12 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
         return false;
     }
 
-    pixman_color_t default_foreground = rgb_color(renderer->default_foreground_rgb[0], renderer->default_foreground_rgb[1], renderer->default_foreground_rgb[2]);
-    pixman_color_t default_background = rgb_color(renderer->default_background_rgb[0], renderer->default_background_rgb[1], renderer->default_background_rgb[2]);
+    renderer->reverse_video = (term_modes(terminal) & TERM_MODE_REVERSE_VIDEO) != 0;
+    const uint8_t *default_fg_rgb = renderer->reverse_video ? renderer->default_background_rgb : renderer->default_foreground_rgb;
+    const uint8_t *default_bg_rgb = renderer->reverse_video ? renderer->default_foreground_rgb : renderer->default_background_rgb;
+    pixman_color_t default_foreground = rgb_color(default_fg_rgb[0], default_fg_rgb[1], default_fg_rgb[2]);
+    pixman_color_t default_background = rgb_color(default_bg_rgb[0], default_bg_rgb[1], default_bg_rgb[2]);
+    bool reverse_video = renderer->reverse_video;
     TermCellPoint cursor = term_cursor(terminal);
     bool cursor_visible = scroll_offset == 0 && (term_modes(terminal) & TERM_MODE_CURSOR_VISIBLE) != 0;
     TermCursorStyle cursor_style = term_cursor_style(terminal);
@@ -535,7 +546,8 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
     if (renderer->overlay_dirty || !renderer->cache_valid ||
         renderer->cache_scroll_offset != scroll_offset ||
         renderer->cache_cursor_style != (uint8_t)cursor_style ||
-        renderer->cache_cursor_visible != cursor_visible) {
+        renderer->cache_cursor_visible != cursor_visible ||
+        renderer->cache_reverse_video != reverse_video) {
         renderer->cache_valid = false;
         renderer->overlay_dirty = false;
     }
@@ -600,6 +612,7 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
     renderer->cache_scroll_offset = scroll_offset;
     renderer->cache_cursor_style = (uint8_t)cursor_style;
     renderer->cache_cursor_visible = cursor_visible;
+    renderer->cache_reverse_video = reverse_video;
 
     int cursor_x = (int)cursor.column * renderer->cell_width;
     int cursor_y = (int)cursor.row * renderer->cell_height;

@@ -66,6 +66,16 @@ int main(void)
     CHECK(term_renderer_draw(renderer, terminal));
     CHECK(pixels_equal(before, term_renderer_pixels(renderer), pixel_count));
 
+    CHECK(term_renderer_draw(renderer, terminal));
+    memcpy(before, term_renderer_pixels(renderer), pixel_count * sizeof(uint32_t));
+    const char reverse_input[] = "\x1b[?5h";
+    CHECK(term_write(terminal, (const uint8_t *)reverse_input, strlen(reverse_input)) == strlen(reverse_input));
+    CHECK(term_renderer_draw(renderer, terminal));
+    CHECK(!pixels_equal(before, term_renderer_pixels(renderer), pixel_count));
+    const char normal_input[] = "\x1b[?5l";
+    CHECK(term_write(terminal, (const uint8_t *)normal_input, strlen(normal_input)) == strlen(normal_input));
+    CHECK(term_renderer_draw(renderer, terminal));
+
     const char red_input[] = "\x1b[31mr";
     CHECK(term_write(terminal, (const uint8_t *)red_input, strlen(red_input)) == strlen(red_input));
     CHECK(term_renderer_draw(renderer, terminal));

@@ -155,3 +155,7 @@ OSC 4 updates or queries entries in the full 256-color palette. The implementati
 ## DECCOLM 80/132-column semantics
 
 Private mode 40 is the xterm permission gate for DECCOLM and defaults off. With it enabled, private mode 3 selects a 132-column logical screen; resetting mode 3 selects 80 columns, bounded by the terminal's configured maximum width. Private mode 95 suppresses the usual screen clear. Without mode 95, DECCOLM erases the visible screen and homes the cursor before resizing; scrollback is not erased. With mode 95, existing content passes through the same logical-line resize/reflow rules as other normal-screen resizes. The core emits an explicit size-change event, and the SDL platform reconciles the renderer, PTY window size, and host window size from the core grid rather than letting the child directly manipulate the window. Mode 3 participates in DECRQM and XTSAVE/XTRESTORE using the observable 80/132 state.
+
+## Reverse video semantics
+
+Private mode 5 (DECSCNM) swaps the dynamic default foreground and default background for rendering. Explicit indexed/RGB cell colors are not rewritten, matching the terminal-color model in which reverse video is a default-presentation mode rather than an editing operation. Cells using SGR inverse still invert their own resolved foreground/background independently. Mode 5 participates in DECRQM and XTSAVE/XTRESTORE, and renderer damage is invalidated across the mode transition.

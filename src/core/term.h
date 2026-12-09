@@ -110,6 +110,7 @@ typedef enum TermMode {
     TERM_MODE_ALLOW_80_132 = 1u << 19,
     TERM_MODE_NO_CLEAR_ON_COLUMN_CHANGE = 1u << 20,
     TERM_MODE_132_COLUMNS = 1u << 21,
+    TERM_MODE_REVERSE_VIDEO = 1u << 22,
 } TermMode;
 
 typedef enum TermOsc52Target {
