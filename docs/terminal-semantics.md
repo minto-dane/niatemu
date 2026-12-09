@@ -163,3 +163,7 @@ Private mode 5 (DECSCNM) swaps the dynamic default foreground and default backgr
 ## Scroll behavior modes
 
 Private mode 1007 enables xterm-style alternate scrolling: when the alternate screen is active and mouse reporting is off, wheel motion is translated into cursor up/down input using the terminal's current normal/application cursor-key encoding. Normal-screen wheel scrolling and explicit mouse reporting take precedence, so applications that enable mouse mode receive wheel events rather than synthetic cursor keys. Private modes 1010 and 1011 implement the rxvt/xterm scroll-to-bottom-on-output and scroll-to-bottom-on-keypress preferences. They affect only the UI viewport, never terminal grid content, and default off so scrollback reading position is stable unless the application or user configuration explicitly enables them.
+
+## Synchronized output semantics
+
+Private mode 2026 implements synchronized output as a presentation boundary rather than a terminal-state lock. While the mode is set, the parser and grid continue to apply output normally, but the SDL UI does not present intermediate frames. Resetting the mode emits a screen-change event, so the next presentation shows the final state. If enable and disable arrive in the same PTY batch, no intermediate frame exists at the UI boundary. This avoids tearing in full-screen applications without freezing input processing or violating the terminal state machine.

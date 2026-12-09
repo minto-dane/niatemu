@@ -101,7 +101,7 @@ typedef struct TermSavedSgr {
     TermColor background;
 } TermSavedSgr;
 
-#define TERM_XTSAVE_SLOTS 25u
+#define TERM_XTSAVE_SLOTS 26u
 #define TERM_SGR_STACK_SIZE 10u
 
 struct TermTerminal {

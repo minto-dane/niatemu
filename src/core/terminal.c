@@ -881,6 +881,11 @@ uint32_t term_modes(const TermTerminal *terminal)
     return terminal == NULL ? 0u : terminal->modes;
 }
 
+bool term_synchronized_output(const TermTerminal *terminal)
+{
+    return terminal != NULL && (terminal->modes & TERM_MODE_SYNCHRONIZED_OUTPUT) != 0;
+}
+
 static bool valid_key_category(unsigned category)
 {
     return category < 8u && category != 5u;
@@ -1859,13 +1864,17 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
         case 2004:
             change_mode(terminal, TERM_MODE_BRACKETED_PASTE, enabled);
             break;
+        case 2026:
+            change_mode(terminal, TERM_MODE_SYNCHRONIZED_OUTPUT, enabled);
+            if (!enabled) terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+            break;
     default:
         break;
     }
 }
 
 static const uint16_t xtsave_mode_table[TERM_XTSAVE_SLOTS] = {
-    1, 3, 5, 6, 7, 9, 25, 45, 47, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1007, 1010, 1011, 1015, 1016, 1047, 1049, 2004
+    1, 3, 5, 6, 7, 9, 25, 45, 47, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1007, 1010, 1011, 1015, 1016, 1047, 1049, 2004, 2026
 };
 
 static int private_mode_slot(uint16_t mode)
@@ -1907,6 +1916,7 @@ static bool private_mode_state(const TermTerminal *terminal, uint16_t mode, bool
     case 1016: mask = (uint32_t)TERM_MODE_MOUSE_PIXELS; break;
     case 1045: mask = (uint32_t)TERM_MODE_REVERSE_WRAP_EXTENDED; break;
     case 2004: mask = (uint32_t)TERM_MODE_BRACKETED_PASTE; break;
+    case 2026: mask = (uint32_t)TERM_MODE_SYNCHRONIZED_OUTPUT; break;
     default: return false;
     }
     *enabled = (terminal->modes & mask) != 0;

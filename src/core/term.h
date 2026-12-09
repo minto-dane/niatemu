@@ -114,6 +114,7 @@ typedef enum TermMode {
     TERM_MODE_ALTERNATE_SCROLL = 1u << 23,
     TERM_MODE_SCROLL_ON_OUTPUT = 1u << 24,
     TERM_MODE_SCROLL_ON_KEYPRESS = 1u << 25,
+    TERM_MODE_SYNCHRONIZED_OUTPUT = 1u << 26,
 } TermMode;
 
 typedef enum TermOsc52Target {
@@ -165,6 +166,7 @@ size_t term_view_copy_text(const TermTerminal *terminal, uint16_t scroll_offset,
                            uint16_t end_row, uint16_t end_column,
                            uint8_t *destination, size_t capacity);
 uint32_t term_modes(const TermTerminal *terminal);
+bool term_synchronized_output(const TermTerminal *terminal);
 enum {
     TERM_KEY_CATEGORY_KEYBOARD = 0,
     TERM_KEY_CATEGORY_CURSOR = 1,

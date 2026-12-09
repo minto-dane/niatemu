@@ -1217,6 +1217,9 @@ int aegis_platform_run(int argc, char **argv)
         if (posix_pty_child_exited(&pty)) {
             running = false;
         }
+        if (dirty && term_synchronized_output(terminal)) {
+            dirty = false;
+        }
         if (dirty) {
             TermCellPoint cursor = term_cursor(terminal);
             int cursor_x = (int)cursor.column * term_renderer_cell_width(renderer);

@@ -250,6 +250,22 @@ static void collect_visible_terminal_text(TermTerminal *terminal, char *destinat
     destination[used] = '\0';
 }
 
+static void test_synchronized_output_mode_state_and_completion_event(void)
+{
+    TermTerminal *terminal = make_terminal(10, 3);
+    write_text(terminal, "\x1b[?2026h");
+    CHECK(term_synchronized_output(terminal));
+    (void)term_take_events(terminal);
+    write_text(terminal, "\x1b[?2026l");
+    CHECK(!term_synchronized_output(terminal));
+    CHECK((term_take_events(terminal) & TERM_EVENT_SCREEN_CHANGED) != 0);
+    write_text(terminal, "\x1b[?2026h\x1b[?2026$p");
+    uint8_t output[64];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    CHECK(memcmp(output, "\x1b[?2026;1$y", length) == 0);
+    term_free(terminal);
+}
+
 static void test_repeated_horizontal_reflow_preserves_text_order(void)
 {
     TermTerminal *terminal = make_terminal(10, 4);
@@ -1493,6 +1509,7 @@ int main(void)
     test_repeat_preceding_graphic();
     test_repeat_preceding_grapheme_cluster();
     test_device_attributes_response();
+    test_synchronized_output_mode_state_and_completion_event();
     test_repeated_horizontal_reflow_preserves_text_order();
     test_deccolm_requires_permission_and_reports_size_change();
     test_deccolm_no_clear_mode_preserves_content();
