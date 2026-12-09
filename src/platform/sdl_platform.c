@@ -1218,6 +1218,31 @@ static bool context_menu_push_action(const UiConfig *config, UiAction action)
     return false;
 }
 
+static bool scrollbar_hit(TerminalSession sessions[PTY_HUB_MAX_SESSIONS], TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
+                          unsigned active_index, uint16_t content_columns, uint16_t content_rows,
+                          int cell_width, int cell_height, float x, float y,
+                          int *pane_pixel_height_out, int *origin_y_out)
+{
+    unsigned tab_index = active_tab_index(sessions, active_index);
+    SplitLayoutRect rects[SPLIT_LAYOUT_MAX_PANES];
+    unsigned count = split_layout_rects(&tabs[tab_index].layout, content_columns, content_rows, rects, SPLIT_LAYOUT_MAX_PANES);
+    for (unsigned index = 0; index < count; index++) {
+        if (rects[index].pane != (int)active_index) continue;
+        int origin_x = (int)rects[index].column * cell_width;
+        int origin_y = (int)rects[index].row * cell_height;
+        int pane_width = (int)rects[index].columns * cell_width;
+        int pane_height = (int)rects[index].rows * cell_height;
+        int track_x = origin_x + pane_width - 5;
+        if ((int)x < track_x || (int)x >= origin_x + pane_width) return false;
+        if ((int)y < origin_y || (int)y >= origin_y + pane_height) return false;
+        if (term_scrollback_count(sessions[active_index].terminal) == 0) return false;
+        *pane_pixel_height_out = pane_height;
+        *origin_y_out = origin_y;
+        return true;
+    }
+    return false;
+}
+
 static bool shell_integration_write_rc(char *path, size_t capacity)
 {
     const char *runtime = getenv("XDG_RUNTIME_DIR");
@@ -2883,6 +2908,7 @@ int aegis_platform_run(int argc, char **argv)
     SessionUiState ui = sessions[0].ui;
     ContextMenu context_menu = {0};
     int divider_drag_node = -1;
+    bool scrollbar_dragging = false;
 #define scroll_offset ui.scroll_offset
 #define previous_scrollback_count ui.previous_scrollback_count
 #define previous_scrollback_epoch ui.previous_scrollback_epoch
@@ -3534,6 +3560,16 @@ int aegis_platform_run(int argc, char **argv)
                         mouse_y -= (float)((int)hit_rect.row * mouse_cell_h);
                     }
                 }
+                if (!focus_click && event.button.button == SDL_BUTTON_LEFT) {
+                    int pane_height = 0;
+                    int pane_origin_y = 0;
+                    if (scrollbar_hit(sessions, tabs, active_index, content_columns, content_rows,
+                                      mouse_cell_w, mouse_cell_h, mouse_x, mouse_y, &pane_height, &pane_origin_y)) {
+                        scrollbar_dragging = true;
+                        focus_click = true;
+                        dirty = true;
+                    }
+                }
                 if (!focus_click && event.button.button == SDL_BUTTON_LEFT &&
                     mouse_y < (float)(content_rows * (uint16_t)mouse_cell_h)) {
                     unsigned drag_tab = active_tab_index(sessions, active_index);
@@ -3600,6 +3636,7 @@ int aegis_platform_run(int argc, char **argv)
                     divider_drag_node = -1;
                     dirty = true;
                 }
+                scrollbar_dragging = false;
                 unsigned mode = mouse_reporting_modes(terminal);
                 bool shift_override = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
                 float pane_ox = 0.0f;
@@ -3627,6 +3664,25 @@ int aegis_platform_run(int argc, char **argv)
                                                           term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
                                                           event.motion.x, event.motion.y);
                     dirty = true;
+                }
+                if (scrollbar_dragging) {
+                    SplitLayoutRect active_rect = {0};
+                    if (active_pane_rect(tabs, sessions, active_index, content_columns, content_rows, &active_rect)) {
+                        int cell_height_motion = term_renderer_cell_height(renderer);
+                        int pane_height = (int)active_rect.rows * cell_height_motion;
+                        int pane_origin_y = (int)active_rect.row * cell_height_motion;
+                        uint32_t scrollback = term_scrollback_count(terminal);
+                        if (scrollback != 0 && pane_height > 0) {
+                            double fraction = ((double)event.motion.y - (double)pane_origin_y) / (double)pane_height;
+                            if (fraction < 0.0) fraction = 0.0;
+                            if (fraction > 1.0) fraction = 1.0;
+                            uint16_t new_offset = (uint16_t)((1.0 - fraction) * (double)scrollback);
+                            if (new_offset != scroll_offset) {
+                                scroll_offset = new_offset;
+                                dirty = true;
+                            }
+                        }
+                    }
                 }
                 if (divider_drag_node >= 0) {
                     unsigned drag_tab = active_tab_index(sessions, active_index);
