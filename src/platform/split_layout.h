@@ -40,5 +40,6 @@ unsigned split_layout_rects(const SplitLayout *layout, uint16_t columns, uint16_
 int split_layout_cycle_leaf(const SplitLayout *layout, int leaf_node, bool forward);
 bool split_layout_leaf_valid(const SplitLayout *layout, int node);
 int split_layout_find_leaf(const SplitLayout *layout, int pane);
+int split_layout_directional_leaf(const SplitLayout *layout, int leaf_node, int dx, int dy);
 
 #endif

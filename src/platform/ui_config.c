@@ -59,7 +59,11 @@ void ui_config_defaults(UiConfig *config)
     default_keybinding(config, 20, 'd', UI_ACTION_SPLIT_RIGHT);
     default_keybinding(config, 21, 'j', UI_ACTION_SPLIT_DOWN);
     default_keybinding(config, 22, 'n', UI_ACTION_FOCUS_NEXT_PANE);
-    config->keybinding_count = 23;
+    config->keybindings[23] = (UiKeyBinding){.key = 0x10000003u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT, .action = UI_ACTION_FOCUS_PANE_LEFT};
+    config->keybindings[24] = (UiKeyBinding){.key = 0x10000002u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT, .action = UI_ACTION_FOCUS_PANE_RIGHT};
+    config->keybindings[25] = (UiKeyBinding){.key = 0x10000007u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT, .action = UI_ACTION_FOCUS_PANE_UP};
+    config->keybindings[26] = (UiKeyBinding){.key = 0x10000008u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT, .action = UI_ACTION_FOCUS_PANE_DOWN};
+    config->keybinding_count = 27;
 }
 
 static char *trim(char *text)
@@ -137,6 +141,10 @@ static bool parse_action(const char *text, UiAction *action)
         {"split_right", UI_ACTION_SPLIT_RIGHT},
         {"split_down", UI_ACTION_SPLIT_DOWN},
         {"focus_next_pane", UI_ACTION_FOCUS_NEXT_PANE},
+        {"focus_pane_left", UI_ACTION_FOCUS_PANE_LEFT},
+        {"focus_pane_right", UI_ACTION_FOCUS_PANE_RIGHT},
+        {"focus_pane_up", UI_ACTION_FOCUS_PANE_UP},
+        {"focus_pane_down", UI_ACTION_FOCUS_PANE_DOWN},
     };
     for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
         if (strcmp(text, names[index].name) == 0) {
@@ -161,6 +169,8 @@ static bool parse_key_name(const char *text, uint32_t *key)
     else if (strcmp(text, "pageup") == 0) *key = 0x10000004u;
     else if (strcmp(text, "pagedown") == 0) *key = 0x10000005u;
     else if (strcmp(text, "f11") == 0) *key = 0x10000006u;
+    else if (strcmp(text, "up") == 0) *key = 0x10000007u;
+    else if (strcmp(text, "down") == 0) *key = 0x10000008u;
     else return false;
     return true;
 }
@@ -276,7 +286,7 @@ bool ui_config_load_file(UiConfig *config, const char *path)
                 memcpy(parsed.pager, value, strlen(value) + 1u);
             }
         } else if (strcmp(key, "keybind") == 0) {
-            static const unsigned first_custom_marker = 23u;
+            static const unsigned first_custom_marker = 27u;
             if (parsed.keybinding_count == first_custom_marker &&
                 parsed.keybindings[0].action == UI_ACTION_VI_TOGGLE) {
                 parsed.keybinding_count = 0;

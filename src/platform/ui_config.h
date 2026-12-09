@@ -45,6 +45,10 @@ typedef enum UiAction {
     UI_ACTION_SPLIT_RIGHT,
     UI_ACTION_SPLIT_DOWN,
     UI_ACTION_FOCUS_NEXT_PANE,
+    UI_ACTION_FOCUS_PANE_LEFT,
+    UI_ACTION_FOCUS_PANE_RIGHT,
+    UI_ACTION_FOCUS_PANE_UP,
+    UI_ACTION_FOCUS_PANE_DOWN,
 } UiAction;
 
 typedef struct UiKeyBinding {
@@ -56,7 +60,7 @@ typedef struct UiKeyBinding {
 #define UI_KEY_MODIFIER_CTRL 1u
 #define UI_KEY_MODIFIER_SHIFT 2u
 #define UI_KEY_MODIFIER_ALT 4u
-#define UI_MAX_KEYBINDINGS 24u
+#define UI_MAX_KEYBINDINGS 32u
 
 typedef struct UiConfig {
     unsigned font_size;

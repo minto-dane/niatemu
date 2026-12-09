@@ -197,3 +197,36 @@ int split_layout_cycle_leaf(const SplitLayout *layout, int leaf_node, bool forwa
     }
     return node_is_leaf(layout, root) ? root : leaf_node;
 }
+
+static int edge_leaf_in_subtree(const SplitLayout *layout, int node, bool prefer_second)
+{
+    while (node >= 0 && layout->nodes[node].active && layout->nodes[node].pane < 0) {
+        node = prefer_second ? layout->nodes[node].second : layout->nodes[node].first;
+    }
+    return node_is_leaf(layout, node) ? node : -1;
+}
+
+int split_layout_directional_leaf(const SplitLayout *layout, int leaf_node, int dx, int dy)
+{
+    if (!node_is_leaf(layout, leaf_node) || layout->pane_count <= 1) return leaf_node;
+    int node = leaf_node;
+    for (;;) {
+        int parent = layout->nodes[node].parent;
+        if (parent < 0) break;
+        bool in_first = layout->nodes[parent].first == node;
+        bool vertical = layout->nodes[parent].vertical;
+        int target = -1;
+        if (vertical && dx > 0 && in_first) {
+            target = edge_leaf_in_subtree(layout, layout->nodes[parent].second, false);
+        } else if (vertical && dx < 0 && !in_first) {
+            target = edge_leaf_in_subtree(layout, layout->nodes[parent].first, true);
+        } else if (!vertical && dy > 0 && in_first) {
+            target = edge_leaf_in_subtree(layout, layout->nodes[parent].second, false);
+        } else if (!vertical && dy < 0 && !in_first) {
+            target = edge_leaf_in_subtree(layout, layout->nodes[parent].first, true);
+        }
+        if (target >= 0) return target;
+        node = parent;
+    }
+    return leaf_node;
+}

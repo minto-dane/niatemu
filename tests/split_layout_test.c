@@ -29,5 +29,22 @@ int main(void)
         CHECK(split_layout_close(&layout, layout.active_node));
     }
     CHECK(layout.pane_count == 1);
+
+    SplitLayout directional;
+    split_layout_init(&directional, 20);
+    int dright = split_layout_split(&directional, split_layout_find_leaf(&directional, 20), 21, true);
+    CHECK(dright >= 0);
+    int dbottom = split_layout_split(&directional, split_layout_find_leaf(&directional, 20), 22, false);
+    CHECK(dbottom >= 0);
+    int left_top = split_layout_find_leaf(&directional, 20);
+    int left_bottom = split_layout_find_leaf(&directional, 22);
+    int right_pane = split_layout_find_leaf(&directional, 21);
+    CHECK(split_layout_directional_leaf(&directional, left_top, 0, 1) == left_bottom);
+    CHECK(split_layout_directional_leaf(&directional, left_bottom, 0, -1) == left_top);
+    CHECK(split_layout_directional_leaf(&directional, left_top, 1, 0) == right_pane);
+    CHECK(split_layout_directional_leaf(&directional, left_bottom, 1, 0) == right_pane);
+    CHECK(split_layout_directional_leaf(&directional, right_pane, -1, 0) == left_bottom);
+    CHECK(split_layout_directional_leaf(&directional, right_pane, 1, 0) == right_pane);
+    CHECK(split_layout_directional_leaf(&directional, left_top, -1, 0) == left_top);
     return 0;
 }

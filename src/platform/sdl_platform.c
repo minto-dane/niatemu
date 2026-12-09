@@ -149,6 +149,8 @@ static uint32_t normalized_binding_key(SDL_Keycode key)
     if (key == SDLK_PAGEUP) return 0x10000004u;
     if (key == SDLK_PAGEDOWN) return 0x10000005u;
     if (key == SDLK_F11) return 0x10000006u;
+    if (key == SDLK_UP) return 0x10000007u;
+    if (key == SDLK_DOWN) return 0x10000008u;
     return (uint32_t)key;
 }
 
@@ -2560,11 +2562,17 @@ int aegis_platform_run(int argc, char **argv)
                     } else {
                         fprintf(stderr, "cannot split pane\n");
                     }
-                } else if (key_action == UI_ACTION_FOCUS_NEXT_PANE) {
+                } else if (key_action == UI_ACTION_FOCUS_NEXT_PANE ||
+                           key_action == UI_ACTION_FOCUS_PANE_LEFT || key_action == UI_ACTION_FOCUS_PANE_RIGHT ||
+                           key_action == UI_ACTION_FOCUS_PANE_UP || key_action == UI_ACTION_FOCUS_PANE_DOWN) {
                     unsigned tab_index = active_tab_index(sessions, active_index);
                     int leaf = split_layout_find_leaf(&tabs[tab_index].layout, (int)active_index);
                     if (leaf >= 0) {
-                        int next = split_layout_cycle_leaf(&tabs[tab_index].layout, leaf, true);
+                        int dx = key_action == UI_ACTION_FOCUS_PANE_LEFT ? -1 : key_action == UI_ACTION_FOCUS_PANE_RIGHT ? 1 : 0;
+                        int dy = key_action == UI_ACTION_FOCUS_PANE_UP ? -1 : key_action == UI_ACTION_FOCUS_PANE_DOWN ? 1 : 0;
+                        int next = key_action == UI_ACTION_FOCUS_NEXT_PANE
+                            ? split_layout_cycle_leaf(&tabs[tab_index].layout, leaf, true)
+                            : split_layout_directional_leaf(&tabs[tab_index].layout, leaf, dx, dy);
                         if (split_layout_leaf_valid(&tabs[tab_index].layout, next)) {
                             int pane = tabs[tab_index].layout.nodes[next].pane;
                             if (pane >= 0 && (unsigned)pane != active_index) pending_switch = pane;
