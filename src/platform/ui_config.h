@@ -14,6 +14,33 @@ typedef enum UiOsc52Mode {
     UI_OSC52_ENABLED,
 } UiOsc52Mode;
 
+typedef enum UiAction {
+    UI_ACTION_NONE = 0,
+    UI_ACTION_VI_TOGGLE,
+    UI_ACTION_SEARCH_TOGGLE,
+    UI_ACTION_SAVE_WORKSPACE,
+    UI_ACTION_NEW_TAB,
+    UI_ACTION_CLOSE_TAB,
+    UI_ACTION_NEXT_TAB,
+    UI_ACTION_PREVIOUS_TAB,
+    UI_ACTION_COPY,
+    UI_ACTION_PASTE,
+    UI_ACTION_PROMPT_PREVIOUS,
+    UI_ACTION_PROMPT_NEXT,
+    UI_ACTION_URL_HINTS,
+} UiAction;
+
+typedef struct UiKeyBinding {
+    uint32_t key;
+    uint8_t modifiers;
+    UiAction action;
+} UiKeyBinding;
+
+#define UI_KEY_MODIFIER_CTRL 1u
+#define UI_KEY_MODIFIER_SHIFT 2u
+#define UI_KEY_MODIFIER_ALT 4u
+#define UI_MAX_KEYBINDINGS 24u
+
 typedef struct UiConfig {
     unsigned font_size;
     char font_family[128];
@@ -26,10 +53,14 @@ typedef struct UiConfig {
     char session_file[512];
     UiBellMode bell_mode;
     UiOsc52Mode osc52_mode;
+    UiKeyBinding keybindings[UI_MAX_KEYBINDINGS];
+    unsigned keybinding_count;
 } UiConfig;
 
 void ui_config_defaults(UiConfig *config);
 bool ui_config_load_file(UiConfig *config, const char *path);
 bool ui_config_load_default(UiConfig *config);
+UiAction ui_config_action_for_key(const UiConfig *config, uint32_t key,
+                                  bool ctrl, bool shift, bool alt);
 
 #endif

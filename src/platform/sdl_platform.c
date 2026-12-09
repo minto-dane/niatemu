@@ -106,6 +106,14 @@ typedef struct TerminalSession {
 
 static bool platform_color_scheme_dark(const UiConfig *config);
 
+static uint32_t normalized_binding_key(SDL_Keycode key)
+{
+    if (key == SDLK_INSERT) return 0x10000001u;
+    if (key == SDLK_RIGHT) return 0x10000002u;
+    if (key == SDLK_LEFT) return 0x10000003u;
+    return (uint32_t)key;
+}
+
 static void write_bytes(PosixPty *pty, const void *bytes, size_t length)
 {
     if (pty->master >= 0 && length != 0) {
@@ -1368,6 +1376,9 @@ int aegis_platform_run(int argc, char **argv)
                 bool shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
                 uint16_t page = term_rows(terminal) > 1 ? (uint16_t)(term_rows(terminal) - 1) : 1;
                 bool ctrl = (event.key.mod & SDL_KMOD_CTRL) != 0;
+                bool alt = (event.key.mod & SDL_KMOD_ALT) != 0;
+                UiAction key_action = ui_config_action_for_key(&ui_config,
+                    normalized_binding_key(event.key.key), ctrl, shift, alt);
                 if ((term_modes(terminal) & TERM_MODE_SCROLL_ON_KEYPRESS) != 0 && scroll_offset != 0) {
                     scroll_offset = 0;
                     dirty = true;
@@ -1383,7 +1394,7 @@ int aegis_platform_run(int argc, char **argv)
                         hyperlink_prompt.active = false;
                     }
                     dirty = true;
-                } else if (ctrl && shift && event.key.key == SDLK_SPACE) {
+                } else if (key_action == UI_ACTION_VI_TOGGLE) {
                     vi.active = !vi.active;
                     vi.selecting = false;
                     if (vi.active) {
@@ -1394,7 +1405,7 @@ int aegis_platform_run(int argc, char **argv)
                         selection.dragging = false;
                     }
                     dirty = true;
-                } else if (ctrl && shift && event.key.key == SDLK_F) {
+                } else if (key_action == UI_ACTION_SEARCH_TOGGLE) {
                     search.active = !search.active;
                     if (!search.active) {
                         search_clear(&search);
@@ -1413,7 +1424,7 @@ int aegis_platform_run(int argc, char **argv)
                         update_search(terminal, &search, &scroll_offset);
                     }
                     dirty = true;
-                } else if (ctrl && shift && event.key.key == SDLK_S) {
+                } else if (key_action == UI_ACTION_SAVE_WORKSPACE) {
                     if (session_fd >= 0) {
                         WorkspaceSnapshot snapshot;
                         build_workspace_snapshot(sessions, active_index, &snapshot);
@@ -1421,7 +1432,7 @@ int aegis_platform_run(int argc, char **argv)
                             fprintf(stderr, "failed to save workspace session\n");
                         }
                     }
-                } else if (ctrl && shift && event.key.key == SDLK_T) {
+                } else if (key_action == UI_ACTION_NEW_TAB) {
                     if (!session_broker_available) {
                         fprintf(stderr, "session broker unavailable; cannot create tab\n");
                     } else {
@@ -1454,15 +1465,16 @@ int aegis_platform_run(int argc, char **argv)
                             }
                         }
                     }
-                } else if (ctrl && shift && event.key.key == SDLK_W) {
+                } else if (key_action == UI_ACTION_CLOSE_TAB) {
                     pending_close = true;
                 } else if (ctrl && shift && event.key.key >= SDLK_1 && event.key.key <= SDLK_8) {
                     unsigned candidate = (unsigned)(event.key.key - SDLK_1);
                     if (candidate < PTY_HUB_MAX_SESSIONS && sessions[candidate].active) {
                         pending_switch = (int)candidate;
                     }
-                } else if (ctrl && shift && (event.key.key == SDLK_RIGHT || event.key.key == SDLK_LEFT)) {
-                    bool forward = event.key.key == SDLK_RIGHT;
+                } else if (((ctrl && shift && (event.key.key == SDLK_RIGHT || event.key.key == SDLK_LEFT)) || key_action == UI_ACTION_NEXT_TAB || key_action == UI_ACTION_PREVIOUS_TAB)) {
+                    bool forward = key_action == UI_ACTION_NEXT_TAB ||
+                                  (key_action != UI_ACTION_PREVIOUS_TAB && event.key.key == SDLK_RIGHT);
                     for (unsigned step = 1; step <= PTY_HUB_MAX_SESSIONS; step++) {
                         unsigned candidate = forward
                             ? (active_index + step) % PTY_HUB_MAX_SESSIONS
@@ -1514,13 +1526,13 @@ int aegis_platform_run(int argc, char **argv)
                         search.active = true;
                     }
                     dirty = true;
-                } else if (ctrl && shift && event.key.key == SDLK_Z) {
+                } else if (key_action == UI_ACTION_PROMPT_PREVIOUS) {
                     jump_prompt(terminal, &scroll_offset, true, &dirty);
-                } else if (ctrl && shift && event.key.key == SDLK_X) {
+                } else if (key_action == UI_ACTION_PROMPT_NEXT) {
                     jump_prompt(terminal, &scroll_offset, false, &dirty);
-                } else if (ctrl && shift && event.key.key == SDLK_C) {
+                } else if (key_action == UI_ACTION_COPY) {
                     if (selection.text != NULL) (void)SDL_SetClipboardText(selection.text);
-                } else if (ctrl && shift && (event.key.key == SDLK_V || event.key.key == SDLK_INSERT)) {
+                } else if (key_action == UI_ACTION_PASTE) {
                     paste_clipboard(terminal, &pty);
                 } else if (shift && event.key.key == SDLK_PAGEUP && term_screen(terminal) == TERM_SCREEN_NORMAL) {
                     uint16_t maximum = term_scrollback_count(terminal);

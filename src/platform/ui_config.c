@@ -4,6 +4,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void default_keybinding(UiConfig *config, unsigned index, uint32_t key, UiAction action)
+{
+    config->keybindings[index] = (UiKeyBinding){
+        .key = key,
+        .modifiers = (uint8_t)(UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_SHIFT),
+        .action = action,
+    };
+}
+
 void ui_config_defaults(UiConfig *config)
 {
     *config = (UiConfig){
@@ -22,6 +31,17 @@ void ui_config_defaults(UiConfig *config)
         .bell_mode = UI_BELL_VISUAL,
         .osc52_mode = UI_OSC52_DISABLED,
     };
+    default_keybinding(config, 0, ' ', UI_ACTION_VI_TOGGLE);
+    default_keybinding(config, 1, 'f', UI_ACTION_SEARCH_TOGGLE);
+    default_keybinding(config, 2, 's', UI_ACTION_SAVE_WORKSPACE);
+    default_keybinding(config, 3, 't', UI_ACTION_NEW_TAB);
+    default_keybinding(config, 4, 'w', UI_ACTION_CLOSE_TAB);
+    default_keybinding(config, 5, 'c', UI_ACTION_COPY);
+    default_keybinding(config, 6, 'v', UI_ACTION_PASTE);
+    default_keybinding(config, 7, 'z', UI_ACTION_PROMPT_PREVIOUS);
+    default_keybinding(config, 8, 'x', UI_ACTION_PROMPT_NEXT);
+    default_keybinding(config, 9, 'o', UI_ACTION_URL_HINTS);
+    config->keybinding_count = 10;
 }
 
 static char *trim(char *text)
@@ -69,6 +89,93 @@ static bool parse_unsigned(const char *text, unsigned minimum, unsigned maximum,
     if (value < minimum) return false;
     *out = value;
     return true;
+}
+
+static bool parse_action(const char *text, UiAction *action)
+{
+    struct ActionName { const char *name; UiAction action; };
+    static const struct ActionName names[] = {
+        {"vi_toggle", UI_ACTION_VI_TOGGLE},
+        {"search_toggle", UI_ACTION_SEARCH_TOGGLE},
+        {"save_workspace", UI_ACTION_SAVE_WORKSPACE},
+        {"new_tab", UI_ACTION_NEW_TAB},
+        {"close_tab", UI_ACTION_CLOSE_TAB},
+        {"next_tab", UI_ACTION_NEXT_TAB},
+        {"previous_tab", UI_ACTION_PREVIOUS_TAB},
+        {"copy", UI_ACTION_COPY},
+        {"paste", UI_ACTION_PASTE},
+        {"prompt_previous", UI_ACTION_PROMPT_PREVIOUS},
+        {"prompt_next", UI_ACTION_PROMPT_NEXT},
+        {"url_hints", UI_ACTION_URL_HINTS},
+    };
+    for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+        if (strcmp(text, names[index].name) == 0) {
+            *action = names[index].action;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool parse_key_name(const char *text, uint32_t *key)
+{
+    if (strlen(text) == 1 && text[0] >= 32 && text[0] <= 126) {
+        *key = (uint32_t)(unsigned char)text[0];
+        if (*key >= 'A' && *key <= 'Z') *key += (uint32_t)('a' - 'A');
+        return true;
+    }
+    if (strcmp(text, "space") == 0) *key = ' ';
+    else if (strcmp(text, "insert") == 0) *key = 0x10000001u;
+    else if (strcmp(text, "right") == 0) *key = 0x10000002u;
+    else if (strcmp(text, "left") == 0) *key = 0x10000003u;
+    else return false;
+    return true;
+}
+
+static bool parse_keybinding(const char *text, UiKeyBinding *binding)
+{
+    char combo[128];
+    const char *equals = strchr(text, '=');
+    if (equals == NULL || (size_t)(equals - text) >= sizeof(combo)) return false;
+    memcpy(combo, text, (size_t)(equals - text));
+    combo[equals - text] = '\0';
+    if (!parse_action(equals + 1, &binding->action)) return false;
+    binding->modifiers = 0;
+    char key_name[32] = {0};
+    const char *part = combo;
+    while (*part != '\0') {
+        const char *plus = strchr(part, '+');
+        size_t length = plus == NULL ? strlen(part) : (size_t)(plus - part);
+        char token[32];
+        if (length == 0 || length >= sizeof(token)) return false;
+        memcpy(token, part, length);
+        token[length] = '\0';
+        if (strcmp(token, "ctrl") == 0) binding->modifiers |= UI_KEY_MODIFIER_CTRL;
+        else if (strcmp(token, "shift") == 0) binding->modifiers |= UI_KEY_MODIFIER_SHIFT;
+        else if (strcmp(token, "alt") == 0) binding->modifiers |= UI_KEY_MODIFIER_ALT;
+        else {
+            if (key_name[0] != '\0') return false;
+            memcpy(key_name, token, length + 1u);
+        }
+        if (plus == NULL) break;
+        part = plus + 1;
+    }
+    return key_name[0] != '\0' && parse_key_name(key_name, &binding->key);
+}
+
+UiAction ui_config_action_for_key(const UiConfig *config, uint32_t key,
+                                  bool ctrl, bool shift, bool alt)
+{
+    if (config == NULL) return UI_ACTION_NONE;
+    uint8_t modifiers = (uint8_t)((ctrl ? UI_KEY_MODIFIER_CTRL : 0u) |
+                                  (shift ? UI_KEY_MODIFIER_SHIFT : 0u) |
+                                  (alt ? UI_KEY_MODIFIER_ALT : 0u));
+    if (key >= 'A' && key <= 'Z') key += (uint32_t)('a' - 'A');
+    for (unsigned index = 0; index < config->keybinding_count; index++) {
+        const UiKeyBinding *binding = &config->keybindings[index];
+        if (binding->key == key && binding->modifiers == modifiers) return binding->action;
+    }
+    return UI_ACTION_NONE;
 }
 
 bool ui_config_load_file(UiConfig *config, const char *path)
@@ -122,6 +229,18 @@ bool ui_config_load_file(UiConfig *config, const char *path)
             valid = strlen(value) < sizeof(parsed.session_file);
             if (valid) {
                 memcpy(parsed.session_file, value, strlen(value) + 1u);
+            }
+        } else if (strcmp(key, "keybind") == 0) {
+            static const unsigned first_custom_marker = 10u;
+            if (parsed.keybinding_count == first_custom_marker &&
+                parsed.keybindings[0].action == UI_ACTION_VI_TOGGLE) {
+                parsed.keybinding_count = 0;
+            }
+            valid = parsed.keybinding_count < UI_MAX_KEYBINDINGS;
+            if (valid) {
+                UiKeyBinding binding = {0};
+                valid = parse_keybinding(value, &binding);
+                if (valid) parsed.keybindings[parsed.keybinding_count++] = binding;
             }
         } else if (strcmp(key, "bell") == 0) {
             if (strcmp(value, "visual") == 0) parsed.bell_mode = UI_BELL_VISUAL;
