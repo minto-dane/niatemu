@@ -2341,8 +2341,20 @@ int aegis_platform_run(int argc, char **argv)
         }
     }
     PosixPty pty = {.master = -1, .child = -1};
-    if (!posix_pty_spawn_cwd(&pty, shell, INITIAL_COLUMNS, INITIAL_ROWS, initial_working_directory)) {
-        fprintf(stderr, "failed to spawn shell on PTY\n");
+    bool initial_spawned;
+    if (ui_config.serial_device[0] != '\0') {
+        initial_spawned = session_broker_available &&
+            session_broker_spawn_serial(&session_broker, &pty, INITIAL_COLUMNS, INITIAL_ROWS, ui_config.serial_device);
+        if (!initial_spawned) {
+            fprintf(stderr, "failed to open serial device '%s'\n", ui_config.serial_device);
+        }
+    } else {
+        initial_spawned = posix_pty_spawn_cwd(&pty, shell, INITIAL_COLUMNS, INITIAL_ROWS, initial_working_directory);
+        if (!initial_spawned) {
+            fprintf(stderr, "failed to spawn shell on PTY\n");
+        }
+    }
+    if (!initial_spawned) {
         term_renderer_free(renderer);
         term_free(terminal);
         return 1;

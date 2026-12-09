@@ -112,6 +112,7 @@ void posix_pty_resize(PosixPty *pty, uint16_t columns, uint16_t rows)
 
 bool posix_pty_child_exited(PosixPty *pty)
 {
+    if (pty->child <= 0) return false;
     int status = 0;
     pid_t result = waitpid(pty->child, &status, WNOHANG);
     return result == pty->child;

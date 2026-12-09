@@ -78,6 +78,7 @@ typedef struct UiConfig {
     unsigned scrollback_lines;
     char history_file[512];
     char session_file[512];
+    char serial_device[256];
     char scrollback_export_file[512];
     char pager[128];
     UiBellMode bell_mode;

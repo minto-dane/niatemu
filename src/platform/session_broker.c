@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE 1
 
 #include "platform/session_broker.h"
 
@@ -9,6 +10,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -17,6 +19,7 @@
 
 #define SESSION_BROKER_TYPE_SHELL 0u
 #define SESSION_BROKER_TYPE_WINDOW 1u
+#define SESSION_BROKER_TYPE_SERIAL 2u
 
 typedef struct SessionBrokerRequest {
     uint32_t magic;
@@ -111,6 +114,67 @@ static bool receive_fd(int socket, int *fd, void *bytes, size_t length)
     return *fd >= 0;
 }
 
+
+static speed_t serial_baud_constant(unsigned baud)
+{
+    switch (baud) {
+    case 9600: return B9600;
+    case 19200: return B19200;
+    case 38400: return B38400;
+    case 57600: return B57600;
+    case 115200: return B115200;
+#ifdef B230400
+    case 230400: return B230400;
+#endif
+#ifdef B460800
+    case 460800: return B460800;
+#endif
+#ifdef B921600
+    case 921600: return B921600;
+#endif
+    default: return B115200;
+    }
+}
+
+static int serial_open_device(const char *spec)
+{
+    char path[256];
+    unsigned baud = 115200;
+    const char *colon = strrchr(spec, ':');
+    size_t path_length = colon != NULL ? (size_t)(colon - spec) : strlen(spec);
+    if (path_length == 0 || path_length >= sizeof(path)) return -1;
+    memcpy(path, spec, path_length);
+    path[path_length] = '\0';
+    if (colon != NULL) {
+        unsigned parsed = 0;
+        bool digits = false;
+        for (const char *cursor = colon + 1; *cursor != '\0'; cursor++) {
+            if (*cursor < '0' || *cursor > '9') return -1;
+            digits = true;
+            parsed = parsed * 10u + (unsigned)(*cursor - '0');
+            if (parsed > 4000000u) return -1;
+        }
+        if (digits) baud = parsed;
+    }
+    int fd = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct termios settings;
+    if (tcgetattr(fd, &settings) != 0) {
+        close(fd);
+        return -1;
+    }
+    cfmakeraw(&settings);
+    speed_t speed = serial_baud_constant(baud);
+    settings.c_cflag |= (tcflag_t)(CLOCAL | CREAD);
+    (void)cfsetispeed(&settings, speed);
+    (void)cfsetospeed(&settings, speed);
+    if (tcsetattr(fd, TCSANOW, &settings) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 static void broker_loop(int socket, const char *shell)
 {
     for (;;) {
@@ -137,6 +201,22 @@ static void broker_loop(int socket, const char *shell)
                 }
             }
             (void)write_all(socket, &response, sizeof(response));
+            continue;
+        }
+        if (request.type == SESSION_BROKER_TYPE_SERIAL) {
+            int serial_fd = serial_open_device(request.command);
+            SessionBrokerResponse response = {
+                .magic = SESSION_BROKER_RESPONSE_MAGIC,
+                .status = serial_fd >= 0 ? 0 : -1,
+                .child = -1,
+            };
+            if (serial_fd < 0) {
+                (void)write_all(socket, &response, sizeof(response));
+                continue;
+            }
+            bool delivered = send_fd(socket, serial_fd, &response, sizeof(response));
+            close(serial_fd);
+            (void)delivered;
             continue;
         }
         if (request.columns == 0 || request.rows == 0) continue;
@@ -234,6 +314,34 @@ bool session_broker_spawn_cwd(SessionBroker *broker, PosixPty *pty, uint16_t col
 bool session_broker_spawn_command(SessionBroker *broker, PosixPty *pty, uint16_t columns, uint16_t rows, const char *working_directory, const char *command)
 {
     return session_broker_spawn_internal(broker, pty, columns, rows, working_directory, command);
+}
+
+bool session_broker_spawn_serial(SessionBroker *broker, PosixPty *pty, uint16_t columns, uint16_t rows, const char *spec)
+{
+    (void)columns;
+    (void)rows;
+    if (broker->socket < 0 || spec == NULL || spec[0] == '\0') return false;
+    SessionBrokerRequest request;
+    memset(&request, 0, sizeof(request));
+    request.magic = SESSION_BROKER_MAGIC;
+    request.type = SESSION_BROKER_TYPE_SERIAL;
+    request.columns = columns;
+    request.rows = rows;
+    size_t length = strlen(spec);
+    if (length >= sizeof(request.command)) return false;
+    memcpy(request.command, spec, length + 1u);
+    if (!write_all(broker->socket, &request, sizeof(request))) return false;
+    SessionBrokerResponse response;
+    int fd = -1;
+    if (!receive_fd(broker->socket, &fd, &response, sizeof(response)) ||
+        response.magic != SESSION_BROKER_RESPONSE_MAGIC || response.status != 0) {
+        return false;
+    }
+    pty->master = fd;
+    pty->child = -1;
+    int flags = fcntl(pty->master, F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(pty->master, F_SETFL, flags | O_NONBLOCK);
+    return true;
 }
 
 bool session_broker_spawn_window(SessionBroker *broker, const char *executable_path)

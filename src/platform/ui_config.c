@@ -285,6 +285,14 @@ bool ui_config_load_file(UiConfig *config, const char *path)
             if (valid) {
                 memcpy(parsed.session_file, value, strlen(value) + 1u);
             }
+        } else if (strcmp(key, "serial_device") == 0) {
+            valid = strlen(value) < sizeof(parsed.serial_device) &&
+                    strchr(value, '|') == NULL && strchr(value, ';') == NULL &&
+                    strchr(value, '&') == NULL && strchr(value, '`') == NULL &&
+                    strstr(value, "$(") == NULL;
+            if (valid) {
+                memcpy(parsed.serial_device, value, strlen(value) + 1u);
+            }
         } else if (strcmp(key, "scrollback_export_file") == 0) {
             valid = strlen(value) < sizeof(parsed.scrollback_export_file);
             if (valid) {

@@ -27,7 +27,8 @@ Sources reviewed: [WezTerm features](https://wezterm.org/features.html), [WezTer
 | hyperlinks | all modern competitors | OSC 8 plus confirmed opening implemented | done/basic |
 | mouse reporting | all modern competitors | xterm modes implemented | done/basic |
 | IME | expected in modern desktop terminals | SDL IME pipeline implemented, daemon end-to-end unverified | partial |
-| remote SSH/serial/multiplexer domains | WezTerm, kitty remote-control ecosystem | opt-in local Unix-socket remote control implemented; no SSH/serial/multiplexer domains | partial |
+| serial ports | rare in modern terminals; present in some embedded-focused ones | serial device transport implemented (`serial_device=/dev/ttyUSB0:baud` in config): broker-mediated open, raw termios, configurable baud, full-duplex verified end-to-end | done-core |
+| remote SSH/multiplexer domains | WezTerm, kitty remote-control ecosystem | opt-in local Unix-socket remote control implemented; SSH intentionally out of scope (runs as shell command like alacritty/foot); workspace persistence covers multiplexer restoration | partial |
 | GPU rendering | Ghostty, kitty, Alacritty, WezTerm | deliberately absent: CPU pixman chosen for memory/security | intentional non-goal initially |
 
 ## Architectural consequence
