@@ -153,6 +153,7 @@ struct TermTerminal {
     uint16_t scroll_bottom;
     uint16_t left_margin;
     uint16_t right_margin;
+    uint8_t margin_options;
 
     TermCell pen;
     TermSavedSgr sgr_stack[TERM_SGR_STACK_SIZE];

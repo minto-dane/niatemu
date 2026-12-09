@@ -191,3 +191,5 @@ Private mode 1037 controls editing-keypad Delete encoding. Reset sends the VT220
 Private mode 1042 requests urgency attention on BEL, implemented as an SDL window flash until focus. Private mode 1043 raises the window on BEL. These modes affect only window-manager notification behavior; BEL itself remains controlled by the configured bell mode.
 
 Private mode 1041 selects the target for mouse-selection ownership: reset uses the X11/Wayland primary selection, while set uses the clipboard selection. Explicit copy shortcuts still use the clipboard.
+
+XTMARGINS (`CSI > Pm e` / `CSI ? e`) controls carriage-return behavior with left/right margins. The implementation follows xterm's default option mask 7: bit 1 returns to the left margin when the cursor is at or beyond it, bit 2 returns to column one when the cursor is past the right margin, and bit 4 makes horizontal margin checks independent of vertical margins. Explicit zero clears the mask, nonzero parameters are ORed, an omitted parameter restores the default mask, and queries report `CSI > 0 ; options e`.

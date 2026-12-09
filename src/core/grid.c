@@ -603,13 +603,17 @@ static void terminal_wrap_return(TermTerminal *terminal)
 
 void terminal_carriage_return(TermTerminal *terminal)
 {
-    uint16_t before = terminal->cursor.column;
+    uint16_t before_column = terminal->cursor.column;
+    uint16_t before_row = terminal->cursor.row;
     terminal->cursor.column = 0;
     if ((terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0) {
         if ((terminal->modes & TERM_MODE_ORIGIN) != 0) {
             terminal->cursor.column = terminal->left_margin;
-        } else if (before >= terminal->left_margin && before <= terminal->right_margin) {
-            terminal->cursor.column = terminal->left_margin;
+        } else if ((terminal->margin_options & 1u) != 0 && before_column >= terminal->left_margin &&
+                   ((terminal->margin_options & 4u) != 0 ||
+                    (before_row >= terminal->scroll_top && before_row <= terminal->scroll_bottom))) {
+            terminal->cursor.column = (terminal->margin_options & 2u) != 0 && before_column > terminal->right_margin
+                ? 0 : terminal->left_margin;
         }
     }
     terminal->wrap_pending = false;

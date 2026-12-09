@@ -273,6 +273,29 @@ static void test_overline_sgr_attribute(void)
     term_free(terminal);
 }
 
+static void test_xtmargins_options(void)
+{
+    TermTerminal *terminal = make_terminal(10, 4);
+    write_text(terminal, "\x1b[?69h\x1b[3;6s");
+    write_text(terminal, "\x1b[1;4H\r");
+    CHECK(term_cursor(terminal).column == 2);
+    write_text(terminal, "\x1b[?e");
+    uint8_t output[64];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    CHECK(length == sizeof("\x1b[>0;7e") - 1);
+    CHECK(memcmp(output, "\x1b[>0;7e", length) == 0);
+
+    write_text(terminal, "\x1b[1;8H\r");
+    CHECK(term_cursor(terminal).column == 0);
+    write_text(terminal, "\x1b[>0e\x1b[>1;4e\x1b[1;8H\r");
+    CHECK(term_cursor(terminal).column == 2);
+    write_text(terminal, "\x1b[>0e\x1b[>1e\x1b[2;3r\x1b[1;4H\r");
+    CHECK(term_cursor(terminal).column == 0);
+    write_text(terminal, "\x1b[>e\x1b[1;4H\r");
+    CHECK(term_cursor(terminal).column == 2);
+    term_free(terminal);
+}
+
 static void test_select_to_clipboard_mode(void)
 {
     TermTerminal *terminal = make_terminal(8, 2);
@@ -1687,6 +1710,7 @@ int main(void)
     test_device_attributes_response();
     test_sgr21_double_underline();
     test_overline_sgr_attribute();
+    test_xtmargins_options();
     test_select_to_clipboard_mode();
     test_bell_window_modes();
     test_delete_key_mode1037();

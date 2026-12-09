@@ -71,6 +71,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     terminal->ambiguous_width_wide = config->ambiguous_width_wide;
     terminal->scroll_bottom = (uint16_t)(config->rows - 1);
     terminal->right_margin = (uint16_t)(config->columns - 1);
+    terminal->margin_options = 7;
 
     size_t screen_count = (size_t)terminal->max_columns * terminal->max_rows;
     terminal->normal_screen = calloc(screen_count, sizeof(TermCell));
@@ -534,6 +535,7 @@ bool term_resize(TermTerminal *terminal, uint16_t columns, uint16_t rows)
     terminal->scroll_bottom = (uint16_t)(rows - 1);
     terminal->left_margin = 0;
     terminal->right_margin = (uint16_t)(columns - 1);
+    terminal->margin_options = 7;
     terminal->wrap_pending = false;
     terminal->events |= TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED;
     return true;
@@ -2521,7 +2523,23 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         cursor_set_row_absolute(terminal, first);
         break;
     case 'e':
-        cursor_down(terminal, first);
+        if (terminal->parser.private_marker == '>') {
+            if (terminal->parser.param_count == 0) {
+                terminal->margin_options = 7;
+            } else {
+                for (unsigned index = 0; index < terminal->parser.param_count; index++) {
+                    uint16_t value = param_raw(terminal, index);
+                    if (value == 0) terminal->margin_options = 0;
+                    else terminal->margin_options |= (uint8_t)(value & 7u);
+                }
+            }
+        } else if (terminal->parser.private_marker == '?') {
+            char response[32];
+            int length = snprintf(response, sizeof(response), "\x1b[>0;%ue", terminal->margin_options);
+            if (length > 0) terminal_queue_output(terminal, response);
+        } else {
+            cursor_down(terminal, first);
+        }
         break;
     case 'b':
         repeat_last_graphic(terminal, first);
