@@ -2321,6 +2321,64 @@ static void terminal_pop_title(TermTerminal *terminal, uint16_t slot)
     }
 }
 
+static uint32_t checksum_cell_value(const TermCell *cell, uint8_t mode)
+{
+    if ((mode & 0x10u) != 0) return cell->scalar;
+    if (terminal_composed_scalar(cell->scalar)) return 0;
+    return cell->scalar & 0xffu;
+}
+
+static void report_rectangle_checksum(TermTerminal *terminal)
+{
+    TermRect rect;
+    if (!parse_rectangle(terminal, 2, &rect)) return;
+    uint8_t mode = terminal->checksum_mode;
+    int total = 0;
+    int trimmed = 0;
+    for (uint16_t row = rect.top; row <= rect.bottom; row++) {
+        bool first = true;
+        int embedded = 0;
+        for (uint16_t column = rect.left; column <= rect.right; column++) {
+            const TermCell *cell = &terminal->screen[terminal_index(terminal, row, column)];
+            int value;
+            if (!cell->drawn) {
+                if ((mode & (0x04u | 0x08u)) == 0) {
+                    if (column == UINT16_MAX) break;
+                    continue;
+                }
+                value = ' ';
+            } else {
+                value = (int)checksum_cell_value(cell, mode);
+            }
+            if ((mode & 0x02u) == 0) {
+                if ((cell->attrs & TERM_ATTR_PROTECTED) != 0) value += 0x04;
+                if ((cell->attrs & TERM_ATTR_CONCEAL) != 0) value += 0x08;
+                if ((cell->attrs & TERM_ATTR_UNDERLINE) != 0) value += 0x10;
+                if ((cell->attrs & TERM_ATTR_INVERSE) != 0) value += 0x20;
+                if ((cell->attrs & TERM_ATTR_BLINK) != 0) value += 0x40;
+                if ((cell->attrs & TERM_ATTR_BOLD) != 0) value += 0x80;
+            }
+            if (first || value != ' ') {
+                trimmed += value + embedded;
+                embedded = 0;
+            } else if ((mode & 0x04u) != 0) {
+                embedded += value;
+            }
+            total += value;
+            first = (mode & 0x04u) != 0;
+            if (column == UINT16_MAX) break;
+        }
+        if (row == UINT16_MAX) break;
+    }
+    if ((mode & 0x04u) == 0) total = trimmed;
+    if ((mode & 0x01u) == 0) total = -total;
+    unsigned checksum = (unsigned)total & 0xffffu;
+    char response[64];
+    int length = snprintf(response, sizeof(response), "\x1bP%u!~%04X\x1b\\",
+                          (unsigned)param_or(terminal, 0, 0), checksum);
+    if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
+}
+
 static void terminal_execute_window_report(TermTerminal *terminal)
 {
     uint16_t operation = param_or(terminal, 0, 0);
@@ -2636,6 +2694,13 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {
             TermRect rect;
             if (parse_rectangle(terminal, 0, &rect)) rectangle_fill(terminal, &rect, ' ', false);
+        }
+        break;
+    case 'y':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '#') {
+            terminal->checksum_mode = (uint8_t)(param_or(terminal, 0, 0) & 0x1fu);
+        } else if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '*') {
+            report_rectangle_checksum(terminal);
         }
         break;
     case 'w':

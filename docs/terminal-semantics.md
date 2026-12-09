@@ -199,3 +199,5 @@ Private modes 1020-1023 are read-only Unicode width capability reports. This imp
 DECRQDE reports the single-page displayed extent as rows, columns, and zero origin/page coordinates. DECREQTPARM supports requests 0 and 1 and reports the VT100-compatible no-parity, 8-bit, 38400-baud parameter form documented by xterm.
 
 DECTABSR presentation-state reporting is implemented for DECRQPSR parameter 2. The response is `DCS 2 $ u` followed by one-based tab-stop positions separated by `/` and terminated by ST, covering the active terminal width.
+
+DECRQCRA checksum reporting implements xterm's rectangular checksum algorithm for the single terminal page, including VT100 rendition weights, trailing-blank trimming, negated 16-bit results, and XTCHECKSUM option bits 1-4. Unicode behavior is exact for direct single-cell scalar values; composed grapheme clusters are outside the currently verified checksum semantics.
