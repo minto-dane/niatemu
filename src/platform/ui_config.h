@@ -55,6 +55,7 @@ typedef enum UiAction {
     UI_ACTION_RESIZE_PANE_SHORTER,
     UI_ACTION_NEW_WINDOW,
     UI_ACTION_UNICODE_INPUT,
+    UI_ACTION_ZOOM_TOGGLE,
 } UiAction;
 
 typedef struct UiKeyBinding {

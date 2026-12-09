@@ -69,7 +69,8 @@ void ui_config_defaults(UiConfig *config)
     config->keybindings[30] = (UiKeyBinding){.key = 0x10000007u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT | UI_KEY_MODIFIER_SHIFT, .action = UI_ACTION_RESIZE_PANE_SHORTER};
     config->keybindings[31] = (UiKeyBinding){.key = (uint32_t)'m', .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_SHIFT, .action = UI_ACTION_NEW_WINDOW};
     default_keybinding(config, 32, 'u', UI_ACTION_UNICODE_INPUT);
-    config->keybinding_count = 33;
+    default_keybinding(config, 33, 'y', UI_ACTION_ZOOM_TOGGLE);
+    config->keybinding_count = 34;
 }
 
 static char *trim(char *text)
@@ -157,6 +158,7 @@ static bool parse_action(const char *text, UiAction *action)
         {"resize_pane_shorter", UI_ACTION_RESIZE_PANE_SHORTER},
         {"new_window", UI_ACTION_NEW_WINDOW},
         {"unicode_input", UI_ACTION_UNICODE_INPUT},
+        {"zoom_toggle", UI_ACTION_ZOOM_TOGGLE},
     };
     for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
         if (strcmp(text, names[index].name) == 0) {
@@ -306,7 +308,7 @@ bool ui_config_load_file(UiConfig *config, const char *path)
                 memcpy(parsed.pager, value, strlen(value) + 1u);
             }
         } else if (strcmp(key, "keybind") == 0) {
-            static const unsigned first_custom_marker = 33u;
+            static const unsigned first_custom_marker = 34u;
             if (parsed.keybinding_count == first_custom_marker &&
                 parsed.keybindings[0].action == UI_ACTION_VI_TOGGLE) {
                 parsed.keybinding_count = 0;

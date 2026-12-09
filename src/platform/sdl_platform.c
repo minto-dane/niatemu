@@ -2959,6 +2959,15 @@ int aegis_platform_run(int argc, char **argv)
                     } else {
                         fprintf(stderr, "cannot split pane\n");
                     }
+                } else if (key_action == UI_ACTION_ZOOM_TOGGLE) {
+                    unsigned tab_index = active_tab_index(sessions, active_index);
+                    int leaf = split_layout_find_leaf(&tabs[tab_index].layout, (int)active_index);
+                    if (leaf >= 0) {
+                        tabs[tab_index].layout.zoomed_leaf =
+                            tabs[tab_index].layout.zoomed_leaf == leaf ? -1 : leaf;
+                        sync_tab_layout(tabs, tab_index, sessions, content_columns, content_rows);
+                    }
+                    dirty = true;
                 } else if (key_action == UI_ACTION_FOCUS_NEXT_PANE ||
                            key_action == UI_ACTION_FOCUS_PANE_LEFT || key_action == UI_ACTION_FOCUS_PANE_RIGHT ||
                            key_action == UI_ACTION_FOCUS_PANE_UP || key_action == UI_ACTION_FOCUS_PANE_DOWN) {

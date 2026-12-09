@@ -22,6 +22,7 @@ typedef struct SplitLayout {
     int root;
     int active_node;
     unsigned pane_count;
+    int zoomed_leaf;
 } SplitLayout;
 
 typedef struct SplitLayoutRect {

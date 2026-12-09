@@ -33,6 +33,7 @@ void split_layout_init(SplitLayout *layout, int initial_pane)
     layout->root = 0;
     layout->active_node = 0;
     layout->pane_count = 1;
+    layout->zoomed_leaf = -1;
 }
 
 int split_layout_split(SplitLayout *layout, int leaf_node, int new_pane, bool vertical)
@@ -75,6 +76,7 @@ int split_layout_split(SplitLayout *layout, int leaf_node, int new_pane, bool ve
 
 bool split_layout_close(SplitLayout *layout, int leaf_node)
 {
+    if (layout->zoomed_leaf == leaf_node) layout->zoomed_leaf = -1;
     if (!node_is_leaf(layout, leaf_node) || layout->pane_count <= 1) return false;
     int parent = layout->nodes[leaf_node].parent;
     if (parent < 0) return false;
@@ -165,6 +167,17 @@ unsigned split_layout_rects(const SplitLayout *layout, uint16_t columns, uint16_
 {
     unsigned count = 0;
     if (layout->root >= 0 && columns != 0 && rows != 0) {
+        if (capacity != 0 && split_layout_leaf_valid(layout, layout->zoomed_leaf)) {
+            rects[0] = (SplitLayoutRect){
+                .node = layout->zoomed_leaf,
+                .pane = layout->nodes[layout->zoomed_leaf].pane,
+                .column = 0,
+                .row = 0,
+                .columns = columns,
+                .rows = rows,
+            };
+            return 1u;
+        }
         layout_node_rects(layout, layout->root, 0, 0, columns, rows, rects, capacity, &count);
     }
     return count;
