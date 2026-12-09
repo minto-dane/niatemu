@@ -53,6 +53,7 @@ typedef enum UiAction {
     UI_ACTION_RESIZE_PANE_NARROWER,
     UI_ACTION_RESIZE_PANE_TALLER,
     UI_ACTION_RESIZE_PANE_SHORTER,
+    UI_ACTION_NEW_WINDOW,
 } UiAction;
 
 typedef struct UiKeyBinding {

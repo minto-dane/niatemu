@@ -67,7 +67,8 @@ void ui_config_defaults(UiConfig *config)
     config->keybindings[28] = (UiKeyBinding){.key = 0x10000003u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT | UI_KEY_MODIFIER_SHIFT, .action = UI_ACTION_RESIZE_PANE_NARROWER};
     config->keybindings[29] = (UiKeyBinding){.key = 0x10000008u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT | UI_KEY_MODIFIER_SHIFT, .action = UI_ACTION_RESIZE_PANE_TALLER};
     config->keybindings[30] = (UiKeyBinding){.key = 0x10000007u, .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_ALT | UI_KEY_MODIFIER_SHIFT, .action = UI_ACTION_RESIZE_PANE_SHORTER};
-    config->keybinding_count = 31;
+    config->keybindings[31] = (UiKeyBinding){.key = (uint32_t)'m', .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_SHIFT, .action = UI_ACTION_NEW_WINDOW};
+    config->keybinding_count = 32;
 }
 
 static char *trim(char *text)
@@ -153,6 +154,7 @@ static bool parse_action(const char *text, UiAction *action)
         {"resize_pane_narrower", UI_ACTION_RESIZE_PANE_NARROWER},
         {"resize_pane_taller", UI_ACTION_RESIZE_PANE_TALLER},
         {"resize_pane_shorter", UI_ACTION_RESIZE_PANE_SHORTER},
+        {"new_window", UI_ACTION_NEW_WINDOW},
     };
     for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
         if (strcmp(text, names[index].name) == 0) {
@@ -294,7 +296,7 @@ bool ui_config_load_file(UiConfig *config, const char *path)
                 memcpy(parsed.pager, value, strlen(value) + 1u);
             }
         } else if (strcmp(key, "keybind") == 0) {
-            static const unsigned first_custom_marker = 31u;
+            static const unsigned first_custom_marker = 32u;
             if (parsed.keybinding_count == first_custom_marker &&
                 parsed.keybindings[0].action == UI_ACTION_VI_TOGGLE) {
                 parsed.keybinding_count = 0;

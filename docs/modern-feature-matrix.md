@@ -6,7 +6,7 @@ Sources reviewed: [WezTerm features](https://wezterm.org/features.html), [WezTer
 |---|---|---|---|
 | tabs | WezTerm, kitty, Ghostty | implemented with broker-created sandboxed PTYs | done/basic |
 | splits/panes/layouts | WezTerm, kitty, Ghostty | implemented: binary-tree splits, directional/cycling focus, adjustable ratios, close contraction, separators, full layout persistence in workspace v2 | done-core |
-| multiple OS windows | WezTerm, kitty, Ghostty | absent | high |
+| multiple OS windows | WezTerm, kitty, Ghostty | implemented process-per-window (alacritty-style crash isolation) via sandboxed broker spawn, ctrl+shift+m; no shared multiplexer | done-core |
 | session files/startup layouts | kitty sessions, WezTerm multiplexing domains | bounded workspace save/restore and autosave implemented | done/basic |
 | session/tab state save and restore | partial platform-specific support in competitors; tmux-like persistence in WezTerm | full split layout tree, ratios, per-pane scrollback/cwd, titles and active tab restore implemented (v2) | done-core |
 | persistent scrollback/history export | kitty scrollback pager, WezTerm searchable scrollback | bounded plaintext scrollback snapshots and persistent history file; no pager handoff | partial |

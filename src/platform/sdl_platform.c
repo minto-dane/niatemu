@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #include "render/image_decode.h"
 #include "core/input.h"
 #include "core/term.h"
@@ -2746,6 +2748,21 @@ int aegis_platform_run(int argc, char **argv)
                         build_workspace_snapshot(sessions, tabs, active_index, &snapshot);
                         if (!workspace_snapshot_write_fd(session_fd, &snapshot)) {
                             fprintf(stderr, "failed to save workspace session\n");
+                        }
+                    }
+                } else if (key_action == UI_ACTION_NEW_WINDOW) {
+                    if (!session_broker_available) {
+                        fprintf(stderr, "session broker unavailable; cannot create window\n");
+                    } else {
+                        char executable_path[1024];
+                        ssize_t path_length = readlink("/proc/self/exe", executable_path, sizeof(executable_path) - 1u);
+                        if (path_length <= 0) {
+                            fprintf(stderr, "cannot resolve executable path for new window\n");
+                        } else {
+                            executable_path[path_length] = '\0';
+                            if (!session_broker_spawn_window(&session_broker, executable_path)) {
+                                fprintf(stderr, "failed to spawn new window\n");
+                            }
                         }
                     }
                 } else if (key_action == UI_ACTION_NEW_TAB) {

@@ -313,6 +313,12 @@ m_dep = cc.find_library('m', required: false)
       timeout: 30,
       is_parallel: false,
     )
+    test('real GUI multiple windows',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_multi_window.py', aegis_term_exe.full_path()],
+      timeout: 30,
+      is_parallel: false,
+    )
   endif
 
   executable('bench-render',
