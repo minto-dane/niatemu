@@ -87,12 +87,33 @@ static void *control_server_main(void *argument)
                 break;
             }
         }
-        close_connection(connection);
-        if (!newline && length == 0) continue;
+        if (!newline && length == 0) {
+            close_connection(connection);
+            continue;
+        }
         uint8_t *end = memchr(input, '\n', length);
         size_t command_length = end != NULL ? (size_t)(end - input) : length;
         while (command_length != 0 && input[command_length - 1u] == '\r') command_length--;
-        sanitize_and_submit(server, input, command_length);
+        if (command_length == 1u && input[0] == 'Q') {
+            char state[CONTROL_STATE_CAPACITY];
+            size_t state_length;
+            (void)pthread_mutex_lock(&server->state_mutex);
+            state_length = strlen(server->state);
+            if (state_length >= sizeof(state)) state_length = sizeof(state) - 1u;
+            memcpy(state, server->state, state_length);
+            state[state_length] = '\0';
+            (void)pthread_mutex_unlock(&server->state_mutex);
+            size_t offset = 0;
+            while (offset < state_length) {
+                ssize_t written = write(connection, state + offset, state_length - offset);
+                if (written < 0 && errno == EINTR) continue;
+                if (written <= 0) break;
+                offset += (size_t)written;
+            }
+        } else {
+            sanitize_and_submit(server, input, command_length);
+        }
+        close_connection(connection);
     }
     return NULL;
 }
@@ -126,6 +147,8 @@ bool control_server_start(ControlServer *server, const char *explicit_socket_pat
     server->pipefd[0] = -1;
     server->pipefd[1] = -1;
     atomic_init(&server->running, false);
+    (void)pthread_mutex_init(&server->state_mutex, NULL);
+    snprintf(server->state, sizeof(server->state), "version 1\ntabs 0 0\n");
 
     char directory[128];
     if (!secure_control_directory(directory)) return false;
@@ -180,6 +203,7 @@ void control_server_stop(ControlServer *server)
     close_connection(server->pipefd[0]);
     close_connection(server->pipefd[1]);
     if (server->socket_path[0] != '\0') (void)unlink(server->socket_path);
+    (void)pthread_mutex_destroy(&server->state_mutex);
     server->listener = -1;
     server->pipefd[0] = -1;
     server->pipefd[1] = -1;
@@ -188,4 +212,15 @@ void control_server_stop(ControlServer *server)
 int control_server_command_fd(const ControlServer *server)
 {
     return server->pipefd[CONTROL_PIPE_READ_END];
+}
+
+void control_server_publish_state(ControlServer *server, const char *state)
+{
+    if (server == NULL || state == NULL) return;
+    size_t length = strlen(state);
+    if (length >= CONTROL_STATE_CAPACITY) length = CONTROL_STATE_CAPACITY - 1u;
+    (void)pthread_mutex_lock(&server->state_mutex);
+    memcpy(server->state, state, length);
+    server->state[length] = '\0';
+    (void)pthread_mutex_unlock(&server->state_mutex);
 }
