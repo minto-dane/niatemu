@@ -26,6 +26,15 @@ static bool pixels_equal(const uint32_t *before, const uint32_t *after, size_t c
     return differing_pixels(before, after, count) == 0;
 }
 
+static unsigned long pixel_brightness_sum(const uint32_t *pixels, size_t count)
+{
+    unsigned long sum = 0;
+    for (size_t i = 0; i < count; i++) {
+        sum += (pixels[i] & 0xffu) + ((pixels[i] >> 8u) & 0xffu) + ((pixels[i] >> 16u) & 0xffu);
+    }
+    return sum;
+}
+
 int main(void)
 {
     TermConfig config = {
@@ -76,6 +85,16 @@ int main(void)
 
     CHECK(term_renderer_draw(renderer, terminal));
     memcpy(before, term_renderer_pixels(renderer), pixel_count * sizeof(uint32_t));
+    const char normal_n[] = "\x1b[22m\x1b[HN";
+    CHECK(term_write(terminal, (const uint8_t *)normal_n, strlen(normal_n)) == strlen(normal_n));
+    CHECK(term_renderer_draw(renderer, terminal));
+    unsigned long normal_brightness = pixel_brightness_sum(term_renderer_pixels(renderer), pixel_count);
+    const char faint_n[] = "\x1b[2m\x1b[HN";
+    CHECK(term_write(terminal, (const uint8_t *)faint_n, strlen(faint_n)) == strlen(faint_n));
+    CHECK(term_renderer_draw(renderer, terminal));
+    unsigned long faint_brightness = pixel_brightness_sum(term_renderer_pixels(renderer), pixel_count);
+    CHECK(faint_brightness < normal_brightness);
+
     const char reverse_input[] = "\x1b[?5h";
     CHECK(term_write(terminal, (const uint8_t *)reverse_input, strlen(reverse_input)) == strlen(reverse_input));
     CHECK(term_renderer_draw(renderer, terminal));

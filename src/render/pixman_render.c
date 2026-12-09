@@ -49,6 +49,14 @@ static pixman_color_t rgb_color(uint8_t r, uint8_t g, uint8_t b)
     };
 }
 
+static pixman_color_t dim_color(pixman_color_t color)
+{
+    color.red = (uint16_t)((color.red * 9u) / 16u);
+    color.green = (uint16_t)((color.green * 9u) / 16u);
+    color.blue = (uint16_t)((color.blue * 9u) / 16u);
+    return color;
+}
+
 static pixman_color_t indexed_color(const TermRenderer *renderer, uint8_t index)
 {
     return rgb_color(renderer->palette[index][0], renderer->palette[index][1], renderer->palette[index][2]);
@@ -590,6 +598,9 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
                 pixman_color_t temporary = foreground;
                 foreground = background;
                 background = temporary;
+            }
+            if ((cell->attrs & TERM_ATTR_FAINT) != 0) {
+                foreground = dim_color(foreground);
             }
             fill_cell(renderer, x, y, cell_pixel_width, renderer->cell_height, background);
 
