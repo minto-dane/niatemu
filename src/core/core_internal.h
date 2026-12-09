@@ -104,6 +104,8 @@ struct TermTerminal {
     bool saved_wrap_pending;
     uint32_t modes;
     uint8_t modify_other_keys;
+    uint8_t modify_other_keys_ignore;
+    uint8_t format_other_keys;
     TermCursorStyle cursor_style;
     uint8_t g0_charset;
     uint8_t g1_charset;

@@ -144,6 +144,8 @@ size_t term_view_copy_text(const TermTerminal *terminal, uint16_t scroll_offset,
                            uint8_t *destination, size_t capacity);
 uint32_t term_modes(const TermTerminal *terminal);
 unsigned term_modify_other_keys(const TermTerminal *terminal);
+unsigned term_modify_other_keys_ignore(const TermTerminal *terminal);
+unsigned term_format_other_keys(const TermTerminal *terminal);
 TermScreen term_screen(const TermTerminal *terminal);
 TermCursorStyle term_cursor_style(const TermTerminal *terminal);
 const char *term_title(const TermTerminal *terminal);

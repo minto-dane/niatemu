@@ -633,6 +633,21 @@ static void test_modify_other_keys_encoding(void)
     length = term_encode_modified_key(' ', 0, 3, encoded, sizeof(encoded));
     CHECK(length == strlen("\x1b[27;1;32~"));
     CHECK(memcmp(encoded, "\x1b[27;1;32~", length) == 0);
+
+    TermModifiedKeyOptions options = {
+        .modify_other_keys = 2,
+        .ignore_modifiers = TERM_KEYMOD_SHIFT,
+        .format_other_keys = false,
+    };
+    length = term_encode_modified_key_options('A', TERM_KEYMOD_SHIFT, &options, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[27;1;65~"));
+    CHECK(memcmp(encoded, "\x1b[27;1;65~", length) == 0);
+    options.modify_other_keys = 1;
+    options.ignore_modifiers = 0;
+    options.format_other_keys = true;
+    length = term_encode_modified_key_options('a', TERM_KEYMOD_ALT, &options, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[97;3u"));
+    CHECK(memcmp(encoded, "\x1b[97;3u", length) == 0);
 }
 
 static void test_xtmodkeys_is_not_sgr_and_reports_state(void)
@@ -651,6 +666,23 @@ static void test_xtmodkeys_is_not_sgr_and_reports_state(void)
     CHECK(memcmp(output, "\x1b[>4;2m", length) == 0);
     write_text(terminal, "\x1b[>4m");
     CHECK(term_modify_other_keys(terminal) == 0);
+
+    write_text(terminal, "\x1b[>4;2:1m");
+    CHECK(term_modify_other_keys(terminal) == 2);
+    CHECK(term_modify_other_keys_ignore(terminal) == 1);
+    write_text(terminal, "\x1b[?4m");
+    length = term_take_output(terminal, output, sizeof(output));
+    CHECK(length == strlen("\x1b[>4;2:1m"));
+    CHECK(memcmp(output, "\x1b[>4;2:1m", length) == 0);
+
+    write_text(terminal, "\x1b[>4;1f");
+    CHECK(term_format_other_keys(terminal) == 1);
+    write_text(terminal, "\x1b[>4g");
+    length = term_take_output(terminal, output, sizeof(output));
+    CHECK(length == strlen("\x1b[>4;1f"));
+    CHECK(memcmp(output, "\x1b[>4;1f", length) == 0);
+    write_text(terminal, "\x1b[>4f");
+    CHECK(term_format_other_keys(terminal) == 0);
     term_free(terminal);
 }
 

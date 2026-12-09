@@ -2,7 +2,7 @@
 
 A small C17 terminal emulator project for Linux and FreeBSD, with a pure terminal core and replaceable SDL3 UI boundary.
 
-Current status: active development slice. The core includes alternate screen, scrollback, xterm-style modes, mouse/focus/bracketed-paste protocol state, true color, configurable tab stops, grapheme-cluster storage, East Asian width configuration, bounded OSC 8 hyperlink metadata, and a shaped pixman/fcft renderer. The UI supports configuration-file theme/font settings, visual bell, scrollback search/selection/clipboard, IME preedit display, and confirmed ctrl-click hyperlinks. This is not yet a complete xterm-compatible terminal.
+Current status: active development slice. The core includes alternate screen, scrollback, xterm-style modes, modifyOtherKeys/XTFMTKEYS key encoding, mouse/focus/bracketed-paste protocol state, true color, configurable tab stops, grapheme-cluster storage, East Asian width configuration, bounded OSC 8 hyperlink metadata, and a shaped pixman/fcft renderer. The UI supports configuration-file theme/font settings, visual bell, scrollback search/selection/clipboard, IME preedit display, and confirmed ctrl-click hyperlinks. This is not yet a complete xterm-compatible terminal.
 
 ## Build
 

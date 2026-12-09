@@ -153,9 +153,13 @@ static bool write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardE
     uint32_t ordinary_scalar = 0;
     if (ordinary_key_scalar(key, &ordinary_scalar)) {
         uint8_t encoded[48];
-        size_t encoded_length = term_encode_modified_key(ordinary_scalar, key_modifiers,
-                                                         term_modify_other_keys(terminal),
-                                                         encoded, sizeof(encoded));
+        TermModifiedKeyOptions options = {
+            .modify_other_keys = term_modify_other_keys(terminal),
+            .ignore_modifiers = (uint8_t)term_modify_other_keys_ignore(terminal),
+            .format_other_keys = term_format_other_keys(terminal) != 0,
+        };
+        size_t encoded_length = term_encode_modified_key_options(ordinary_scalar, key_modifiers,
+                                                                 &options, encoded, sizeof(encoded));
         if (encoded_length != 0) {
             write_bytes(pty, encoded, encoded_length);
             if (suppress_text_input != NULL) *suppress_text_input = true;

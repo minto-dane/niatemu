@@ -78,6 +78,8 @@ East Asian Ambiguous width defaults to narrow and can be configured wide through
 
 Special keys are encoded by a pure key-encoding layer rather than ad-hoc UI string construction. Cursor keys follow normal/application mode, xterm modifier parameters are used for modified special keys, Shift-Tab uses `CSI Z`, and printable text reaches the PTY through validated UTF-8 text-input events. IME preedit text is never sent to the child process before commit; it is an overlay at the terminal cursor. The input area is reported to SDL so the platform IME can position candidate UI near the cursor.
 
+`modifyOtherKeys` modes 1-3 encode ordinary modified keys as xterm's `CSI 27;modifier;scalar~` form by default. `XTFMTKEYS` (`CSI > 4 ; value f`) selects the alternative `CSI scalar ; modifier u` form, and `XTQMODKEYS`/`XTQFMTKEYS` report restorable state. The XTMODKEYS ignore subparameter (`CSI > 4 ; value : mask m`) factors modifier bits out of the encoded modifier parameter without changing the underlying key scalar.
+
 ## Mouse protocol semantics
 
 Mouse reporting supports X10 button-only mode, normal click mode, drag and any-motion modes, and X10-packed, UTF-8-extended (1005), SGR (1006), urxvt decimal (1015), and SGR-pixel-position (1016) encodings. Encoding is implemented in the pure input layer so byte format behavior is tested without depending on a window system. Coordinate conversion from pixels to terminal cells remains a platform-boundary responsibility.
@@ -86,4 +88,4 @@ Mouse reporting supports X10 button-only mode, normal click mode, drag and any-m
 
 Ctrl+Shift+F opens a bounded scrollback search. Search operates on reconstructed logical terminal lines, including composed grapheme sequences, rather than on implementation-internal cells. Enter or live editing jumps to the most recent match and highlights the containing viewport line. Escape closes the search and clears the query.
 
-Selection coordinates are viewport-relative only while the displayed buffer is stable. Because terminal output can move line identity through scrollback, the UI invalidates the visible selection when screen or scrollback content changes instead of highlighting unrelated cells. Text already copied remains valid because it is an immutable snapshot. This conservative behavior is deliberate until stable line identities are added to the core model.
+Selection coordinates use logical positions across the combined normal-screen scrollback and visible screen. Ordinary scrolling preserves selection identity because scrollback insertion increments the logical row base while visible row numbers decrease correspondingly. When bounded scrollback eviction discards lines, surviving logical positions are adjusted by the eviction count. Copied text is an immutable snapshot. Resize still invalidates UI selection because row reflow and clipping do not preserve a simple rectangular identity model.

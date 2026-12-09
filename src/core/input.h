@@ -44,8 +44,17 @@ enum {
 
 size_t term_encode_mouse(uint32_t modes, unsigned code, unsigned column, unsigned row, bool release,
                          uint8_t *destination, size_t capacity);
+typedef struct TermModifiedKeyOptions {
+    unsigned modify_other_keys;
+    uint8_t ignore_modifiers;
+    bool format_other_keys;
+} TermModifiedKeyOptions;
+
 size_t term_encode_modified_key(uint32_t scalar, uint8_t modifiers, unsigned modify_other_keys,
                                 uint8_t *destination, size_t capacity);
+size_t term_encode_modified_key_options(uint32_t scalar, uint8_t modifiers,
+                                        const TermModifiedKeyOptions *options,
+                                        uint8_t *destination, size_t capacity);
 size_t term_encode_key(TermKey key, uint8_t modifiers, bool application_cursor,
                        uint8_t *destination, size_t capacity);
 

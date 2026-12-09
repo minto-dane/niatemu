@@ -520,6 +520,16 @@ unsigned term_modify_other_keys(const TermTerminal *terminal)
     return terminal->modify_other_keys;
 }
 
+unsigned term_modify_other_keys_ignore(const TermTerminal *terminal)
+{
+    return terminal->modify_other_keys_ignore;
+}
+
+unsigned term_format_other_keys(const TermTerminal *terminal)
+{
+    return terminal->format_other_keys;
+}
+
 TermScreen term_screen(const TermTerminal *terminal)
 {
     return terminal == NULL ? TERM_SCREEN_NORMAL : terminal->active_screen;
@@ -797,6 +807,8 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal->pen.background = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE;
     terminal->modify_other_keys = 0;
+    terminal->modify_other_keys_ignore = 0;
+    terminal->format_other_keys = 0;
     terminal->cursor_style = TERM_CURSOR_BLOCK;
     terminal->g0_charset = 'B';
     terminal->g1_charset = 'B';
@@ -1247,6 +1259,15 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         break;
     case 'H':
     case 'f': {
+        if (terminal->parser.private_marker == '>') {
+            if (terminal->parser.param_count == 0) {
+                terminal->format_other_keys = 0;
+            } else if (param_raw(terminal, 0) == 4) {
+                uint16_t value = 0;
+                terminal->format_other_keys = param_value(terminal, 1, &value) && value != 0 ? 1 : 0;
+            }
+            break;
+        }
         uint16_t row = param_or(terminal, 0, 1);
         uint16_t column = param_or(terminal, 1, 1);
         terminal->cursor.row = row == 0 ? 0 : (uint16_t)(row - 1);
@@ -1278,12 +1299,27 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         terminal->events |= TERM_EVENT_CURSOR_CHANGED;
         break;
     }
-    case 'g': {
-        uint16_t mode = param_or(terminal, 0, 0);
-        if (mode == 0) terminal_tab_stop_set(terminal, terminal->cursor.column, false);
-        else if (mode == 3) memset(terminal->tab_stops, 0, sizeof(terminal->tab_stops));
+    case 'g':
+        if (terminal->parser.private_marker == '>') {
+            if (param_raw(terminal, 0) == 4) {
+                char response[32];
+                int length;
+                if (terminal->format_other_keys == 0) {
+                    length = snprintf(response, sizeof(response), "\x1b[>4f");
+                } else {
+                    length = snprintf(response, sizeof(response), "\x1b[>4;%uf",
+                                      (unsigned)terminal->format_other_keys);
+                }
+                if (length > 0 && (size_t)length < sizeof(response)) {
+                    terminal_queue_output(terminal, response);
+                }
+            }
+        } else if (param_or(terminal, 0, 0) == 0) {
+            terminal_tab_stop_set(terminal, terminal->cursor.column, false);
+        } else if (param_or(terminal, 0, 0) == 3) {
+            memset(terminal->tab_stops, 0, sizeof(terminal->tab_stops));
+        }
         break;
-    }
     case 'J': erase_display(terminal, param_or(terminal, 0, 0)); break;
     case 'K': erase_line(terminal, param_or(terminal, 0, 0)); break;
     case 'L': grid_insert_lines(terminal, first); break;
@@ -1311,15 +1347,26 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         if (terminal->parser.private_marker == '>') {
             if (terminal->parser.param_count == 0) {
                 terminal->modify_other_keys = 0;
+                terminal->modify_other_keys_ignore = 0;
             } else if (param_raw(terminal, 0) == 4) {
                 uint16_t value = 0;
                 terminal->modify_other_keys = param_value(terminal, 1, &value) && value <= 3 ? (uint8_t)value : 0;
+                const TermCsiParam *encoding = param_at(terminal, 1);
+                terminal->modify_other_keys_ignore = encoding != NULL && encoding->sub_count > 1 &&
+                    encoding->sub_present[0] && encoding->sub[0] <= 7u ? (uint8_t)encoding->sub[0] : 0;
             }
         } else if (terminal->parser.private_marker == '?') {
             if (param_raw(terminal, 0) == 4) {
-                char response[32];
-                int length = snprintf(response, sizeof(response), "\x1b[>4;%um",
+                char response[40];
+                int length;
+                if (terminal->modify_other_keys_ignore != 0) {
+                    length = snprintf(response, sizeof(response), "\x1b[>4;%u:%um",
+                                      (unsigned)terminal->modify_other_keys,
+                                      (unsigned)terminal->modify_other_keys_ignore);
+                } else {
+                    length = snprintf(response, sizeof(response), "\x1b[>4;%um",
                                       (unsigned)terminal->modify_other_keys);
+                }
                 if (length > 0 && (size_t)length < sizeof(response)) {
                     terminal_queue_output(terminal, response);
                 }
