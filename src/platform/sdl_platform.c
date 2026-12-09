@@ -1151,6 +1151,8 @@ static const ContextMenuItem CONTEXT_MENU_ITEMS[] = {
     { "New Window", UI_ACTION_NEW_WINDOW },
     { "Save Workspace", UI_ACTION_SAVE_WORKSPACE },
     { "Export Scrollback", UI_ACTION_EXPORT_SCROLLBACK },
+    { "Toggle Dark/Light Theme", UI_ACTION_THEME_TOGGLE },
+    { "Cycle Minimum Contrast", UI_ACTION_CONTRAST_CYCLE },
 };
 
 #define CONTEXT_MENU_COUNT (sizeof(CONTEXT_MENU_ITEMS) / sizeof(CONTEXT_MENU_ITEMS[0]))
@@ -3354,6 +3356,21 @@ int aegis_platform_run(int argc, char **argv)
                         sync_tab_layout(tabs, tab_index, sessions, content_columns, content_rows);
                         dirty = true;
                     }
+                } else if (key_action == UI_ACTION_THEME_TOGGLE) {
+                    for (unsigned channel = 0; channel < 3; channel++) {
+                        uint8_t swap = ui_config.foreground[channel];
+                        ui_config.foreground[channel] = ui_config.background[channel];
+                        ui_config.background[channel] = swap;
+                    }
+                    apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                    &content_columns, &content_rows, ui_config.font_size);
+                    dirty = true;
+                } else if (key_action == UI_ACTION_CONTRAST_CYCLE) {
+                    unsigned current = ui_config.minimum_contrast_x10;
+                    ui_config.minimum_contrast_x10 = current <= 10u ? 45u : current <= 45u ? 70u : 10u;
+                    apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                    &content_columns, &content_rows, ui_config.font_size);
+                    dirty = true;
                 } else if (key_action == UI_ACTION_MOVE_TAB_LEFT || key_action == UI_ACTION_MOVE_TAB_RIGHT) {
                     bool forward = key_action == UI_ACTION_MOVE_TAB_RIGHT;
                     unsigned current_tab = active_tab_index(sessions, active_index);

@@ -56,6 +56,8 @@ typedef enum UiAction {
     UI_ACTION_NEW_WINDOW,
     UI_ACTION_UNICODE_INPUT,
     UI_ACTION_ZOOM_TOGGLE,
+    UI_ACTION_THEME_TOGGLE,
+    UI_ACTION_CONTRAST_CYCLE,
 } UiAction;
 
 typedef struct UiKeyBinding {

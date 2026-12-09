@@ -136,6 +136,8 @@ static bool parse_action(const char *text, UiAction *action)
         {"next_tab", UI_ACTION_NEXT_TAB},
         {"previous_tab", UI_ACTION_PREVIOUS_TAB},
         {"copy", UI_ACTION_COPY},
+        {"theme_toggle", UI_ACTION_THEME_TOGGLE},
+        {"contrast_cycle", UI_ACTION_CONTRAST_CYCLE},
         {"paste", UI_ACTION_PASTE},
         {"prompt_previous", UI_ACTION_PROMPT_PREVIOUS},
         {"prompt_next", UI_ACTION_PROMPT_NEXT},
