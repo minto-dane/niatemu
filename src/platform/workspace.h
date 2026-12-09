@@ -8,12 +8,15 @@
 #define WORKSPACE_MAX_TABS 8u
 #define WORKSPACE_TITLE_CAPACITY 256u
 #define WORKSPACE_CWD_CAPACITY 1024u
+#define WORKSPACE_SCROLLBACK_CAPACITY 4096u
 
 typedef struct WorkspaceTabSnapshot {
     bool present;
     unsigned slot;
     char title[WORKSPACE_TITLE_CAPACITY];
     char working_directory[WORKSPACE_CWD_CAPACITY];
+    uint8_t scrollback[WORKSPACE_SCROLLBACK_CAPACITY];
+    size_t scrollback_length;
 } WorkspaceTabSnapshot;
 
 typedef struct WorkspaceSnapshot {

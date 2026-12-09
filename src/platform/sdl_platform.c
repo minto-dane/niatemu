@@ -932,6 +932,35 @@ static void session_restore_title(TerminalSession *session, const char *title)
     if (length > 0) term_write(session->terminal, (const uint8_t *)sequence, (size_t)length);
 }
 
+static void workspace_capture_scrollback(TermTerminal *terminal, WorkspaceTabSnapshot *tab)
+{
+    uint32_t rows = term_scrollback_count(terminal) + term_rows(terminal);
+    if (rows == 0) return;
+    uint32_t start = rows > 80u ? rows - 80u : 0u;
+    size_t length = term_logical_copy_text(terminal, start, 0, rows - 1u,
+                                           (uint16_t)(term_columns(terminal) - 1u),
+                                           tab->scrollback, sizeof(tab->scrollback) - 1u);
+    tab->scrollback_length = length < sizeof(tab->scrollback) ? length : sizeof(tab->scrollback) - 1u;
+}
+
+static void workspace_replay_scrollback(TermTerminal *terminal, const WorkspaceTabSnapshot *tab)
+{
+    if (terminal == NULL || tab == NULL || tab->scrollback_length == 0) return;
+    for (size_t index = 0; index < tab->scrollback_length; index++) {
+        uint8_t byte = tab->scrollback[index];
+        if (byte == '\n') {
+            static const uint8_t newline[] = {'\r', '\n'};
+            (void)term_write(terminal, newline, sizeof(newline));
+        } else {
+            (void)term_write(terminal, &byte, 1);
+        }
+    }
+    if (tab->scrollback[tab->scrollback_length - 1u] != '\n') {
+        static const uint8_t newline[] = {'\r', '\n'};
+        (void)term_write(terminal, newline, sizeof(newline));
+    }
+}
+
 static void build_workspace_snapshot(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
                                      unsigned active_index, WorkspaceSnapshot *snapshot)
 {
@@ -950,6 +979,7 @@ static void build_workspace_snapshot(const TerminalSession sessions[PTY_HUB_MAX_
         } else {
             snprintf(tab->working_directory, sizeof(tab->working_directory), "%s", sessions[index].fallback_working_directory);
         }
+        workspace_capture_scrollback(sessions[index].terminal, tab);
         if (index == active_index) snapshot->active_slot = output_slot;
         output_slot++;
     }
@@ -1226,10 +1256,14 @@ int aegis_platform_run(int argc, char **argv)
         if (session_fd < 0) {
             fprintf(stderr, "failed to open session file '%s'; session persistence disabled\n", ui_config.session_file);
         } else {
-            char serialized[65536];
-            ssize_t length = read(session_fd, serialized, sizeof(serialized) - 1u);
-            if (length > 0) {
-                has_restore_snapshot = workspace_snapshot_parse(&restore_snapshot, serialized, (size_t)length);
+            size_t serialized_capacity = 65536u + WORKSPACE_MAX_TABS * WORKSPACE_SCROLLBACK_CAPACITY * 2u;
+            char *serialized = malloc(serialized_capacity);
+            if (serialized != NULL) {
+                ssize_t length = read(session_fd, serialized, serialized_capacity - 1u);
+                if (length > 0) {
+                    has_restore_snapshot = workspace_snapshot_parse(&restore_snapshot, serialized, (size_t)length);
+                }
+                free(serialized);
             }
         }
     }
@@ -1375,6 +1409,7 @@ int aegis_platform_run(int argc, char **argv)
              "%s", initial_working_directory);
     if (has_restore_snapshot) {
         session_restore_title(&sessions[0], restore_snapshot.tabs[0].title);
+        workspace_replay_scrollback(sessions[0].terminal, &restore_snapshot.tabs[0]);
         for (unsigned slot = 1; slot < restore_snapshot.tab_count && slot < PTY_HUB_MAX_SESSIONS; slot++) {
             if (!restore_snapshot.tabs[slot].present) continue;
             TermConfig tab_config = config;
@@ -1384,6 +1419,7 @@ int aegis_platform_run(int argc, char **argv)
                                         &session_broker, &pty_hub,
                                         INITIAL_COLUMNS, INITIAL_ROWS, directory)) {
                 session_restore_title(&sessions[slot], restore_snapshot.tabs[slot].title);
+                workspace_replay_scrollback(sessions[slot].terminal, &restore_snapshot.tabs[slot]);
             }
         }
     }

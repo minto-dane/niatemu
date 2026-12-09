@@ -70,6 +70,7 @@ with tempfile.TemporaryDirectory(prefix="aegis-sessiontest-") as directory:
         window = activate_window()
         type_command(window, "printf '\\033]0;first-tab\\007'")
         wait_title(window, "first-tab")
+        type_command(window, "printf 'session-marker-123\n'")
         key(window, "ctrl+shift+t")
         time.sleep(0.4)
         type_command(window, "printf '\\033]7;file://localhost/tmp\\007'")
@@ -87,6 +88,20 @@ with tempfile.TemporaryDirectory(prefix="aegis-sessiontest-") as directory:
     process = launch(env)
     try:
         window = activate_window()
+        wait_title(window, "second-tab")
+        key(window, "ctrl+shift+Left")
+        wait_title(window, "first-tab")
+        subprocess.run(["xdotool", "mousemove", "--window", window, "4", "4"], check=True)
+        subprocess.run(["xdotool", "mousedown", "1"], check=True)
+        subprocess.run(["xdotool", "mousemove", "--window", window, "260", "32"], check=True)
+        subprocess.run(["xdotool", "mouseup", "1"], check=True)
+        time.sleep(0.2)
+        copied = subprocess.run(["xsel", "--primary", "--output"], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, check=False).stdout
+        if b"session-marker-123" not in copied:
+            raise AssertionError(f"restored scrollback not selectable/copyable: {copied!r}")
+        subprocess.run(["xdotool", "key", "--window", window, "Escape"], check=False)
+        key(window, "ctrl+shift+Right")
         wait_title(window, "second-tab")
         type_command(window, "printf '\\033]0;%s\\007' \"$PWD\"")
         wait_title(window, "/tmp")

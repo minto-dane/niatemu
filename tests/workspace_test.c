@@ -17,6 +17,9 @@ int main(void)
     snapshot.tabs[1].slot = 1;
     snprintf(snapshot.tabs[1].title, sizeof(snapshot.tabs[1].title), "tests");
     snprintf(snapshot.tabs[1].working_directory, sizeof(snapshot.tabs[1].working_directory), "/tmp");
+    static const uint8_t restored_text[] = "line one\nline two";
+    memcpy(snapshot.tabs[1].scrollback, restored_text, sizeof(restored_text) - 1u);
+    snapshot.tabs[1].scrollback_length = sizeof(restored_text) - 1u;
     snapshot.tab_count = 2;
     snapshot.active_slot = 1;
 
@@ -31,6 +34,8 @@ int main(void)
     CHECK(strcmp(parsed.tabs[0].title, "editor") == 0);
     CHECK(strcmp(parsed.tabs[0].working_directory, "/tmp/project one") == 0);
     CHECK(strcmp(parsed.tabs[1].title, "tests") == 0);
+    CHECK(parsed.tabs[1].scrollback_length == sizeof(restored_text) - 1u);
+    CHECK(memcmp(parsed.tabs[1].scrollback, restored_text, sizeof(restored_text) - 1u) == 0);
     CHECK(!workspace_snapshot_parse(&parsed, "bad\n", 4));
     return 0;
 }

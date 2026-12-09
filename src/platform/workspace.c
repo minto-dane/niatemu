@@ -4,6 +4,7 @@
 
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -31,6 +32,29 @@ static void copy_bounded(char *destination, size_t capacity, const char *source,
     if (length >= capacity) length = capacity - 1u;
     memcpy(destination, source, length);
     destination[length] = '\0';
+}
+
+static bool hex_value(uint8_t byte, uint8_t *value)
+{
+    if (byte >= '0' && byte <= '9') *value = (uint8_t)(byte - '0');
+    else if (byte >= 'a' && byte <= 'f') *value = (uint8_t)(byte - 'a' + 10);
+    else if (byte >= 'A' && byte <= 'F') *value = (uint8_t)(byte - 'A' + 10);
+    else return false;
+    return true;
+}
+
+static bool parse_hex_bytes(const char *text, size_t length, uint8_t *destination,
+                            size_t capacity, size_t *out_length)
+{
+    if ((length & 1u) != 0 || length / 2u > capacity) return false;
+    for (size_t index = 0; index < length / 2u; index++) {
+        uint8_t high, low;
+        if (!hex_value((uint8_t)text[index * 2u], &high) ||
+            !hex_value((uint8_t)text[index * 2u + 1u], &low)) return false;
+        destination[index] = (uint8_t)((high << 4) | low);
+    }
+    *out_length = length / 2u;
+    return true;
 }
 
 bool workspace_snapshot_parse(WorkspaceSnapshot *snapshot, const char *bytes, size_t length)
@@ -71,8 +95,16 @@ bool workspace_snapshot_parse(WorkspaceSnapshot *snapshot, const char *bytes, si
             tab->present = true;
             tab->slot = slot;
             copy_bounded(tab->title, sizeof(tab->title), first + 1, (size_t)(second - first - 1));
-            copy_bounded(tab->working_directory, sizeof(tab->working_directory), second + 1,
-                         (size_t)(line + line_length - second - 1));
+            const char *cwd_begin = second + 1;
+            size_t cwd_length = (size_t)(line + line_length - cwd_begin);
+            const char *third = memchr(cwd_begin, '\t', cwd_length);
+            if (third != NULL) cwd_length = (size_t)(third - cwd_begin);
+            copy_bounded(tab->working_directory, sizeof(tab->working_directory), cwd_begin, cwd_length);
+            if (third != NULL) {
+                size_t hex_length = (size_t)(line + line_length - third - 1);
+                if (!parse_hex_bytes(third + 1, hex_length, tab->scrollback,
+                                     sizeof(tab->scrollback), &tab->scrollback_length)) return false;
+            }
             snapshot->tab_count++;
         } else {
             return false;
@@ -93,24 +125,52 @@ size_t workspace_snapshot_serialize(const WorkspaceSnapshot *snapshot, char *des
         if (!tab->present) continue;
         size_t remaining = required < capacity ? capacity - required : 0;
         char *position = destination != NULL && remaining != 0 ? destination + required : NULL;
-        length = snprintf(position, remaining, "tab=%u\t%s\t%s\n", slot, tab->title, tab->working_directory);
+        length = snprintf(position, remaining, "tab=%u\t%s\t%s", slot, tab->title, tab->working_directory);
         if (length < 0) return 0;
         required += (size_t)length;
+        if (tab->scrollback_length != 0) {
+            remaining = required < capacity ? capacity - required : 0;
+            position = destination != NULL && remaining != 0 ? destination + required : NULL;
+            if (position != NULL && remaining != 0) {
+                position[0] = '\t';
+                size_t hex_limit = (remaining - 1u) / 2u;
+                size_t amount = tab->scrollback_length < hex_limit ? tab->scrollback_length : hex_limit;
+                static const char digits[] = "0123456789abcdef";
+                for (size_t byte_index = 0; byte_index < amount; byte_index++) {
+                    position[1u + byte_index * 2u] = digits[tab->scrollback[byte_index] >> 4];
+                    position[2u + byte_index * 2u] = digits[tab->scrollback[byte_index] & 15u];
+                }
+            }
+            required += 1u + tab->scrollback_length * 2u;
+        }
+        remaining = required < capacity ? capacity - required : 0;
+        position = destination != NULL && remaining != 0 ? destination + required : NULL;
+        if (position != NULL && remaining != 0) position[0] = '\n';
+        required++;
     }
     return required;
 }
 
 bool workspace_snapshot_write_fd(int fd, const WorkspaceSnapshot *snapshot)
 {
-    char serialized[65536];
-    size_t length = workspace_snapshot_serialize(snapshot, serialized, sizeof(serialized));
-    if (length == 0 || length >= sizeof(serialized)) return false;
+    size_t capacity = 65536u + WORKSPACE_MAX_TABS * WORKSPACE_SCROLLBACK_CAPACITY * 2u;
+    char *serialized = malloc(capacity);
+    if (serialized == NULL) return false;
+    size_t length = workspace_snapshot_serialize(snapshot, serialized, capacity);
+    if (length == 0 || length >= capacity) {
+        free(serialized);
+        return false;
+    }
     if (ftruncate(fd, 0) != 0) return false;
     size_t written = 0;
     while (written < length) {
         ssize_t result = pwrite(fd, serialized + written, length - written, (off_t)written);
-        if (result <= 0) return false;
+        if (result <= 0) {
+            free(serialized);
+            return false;
+        }
         written += (size_t)result;
     }
+    free(serialized);
     return true;
 }
