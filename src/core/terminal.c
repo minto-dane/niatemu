@@ -2105,6 +2105,60 @@ static void repeat_last_graphic(TermTerminal *terminal, uint16_t count)
     }
 }
 
+static void terminal_push_title(TermTerminal *terminal, uint16_t slot)
+{
+    if (slot != 0 && slot <= TERM_TITLE_STACK_SIZE) {
+        memcpy(terminal->title_stack[slot - 1u], terminal->title, TERM_TITLE_CAPACITY);
+        if (slot > terminal->title_stack_count) terminal->title_stack_count = (uint8_t)slot;
+        return;
+    }
+    if (terminal->title_stack_count == TERM_TITLE_STACK_SIZE) {
+        memmove(terminal->title_stack[0], terminal->title_stack[1],
+                (TERM_TITLE_STACK_SIZE - 1u) * TERM_TITLE_CAPACITY);
+        terminal->title_stack_count--;
+    }
+    memcpy(terminal->title_stack[terminal->title_stack_count], terminal->title, TERM_TITLE_CAPACITY);
+    terminal->title_stack_count++;
+}
+
+static void terminal_pop_title(TermTerminal *terminal, uint16_t slot)
+{
+    if (slot != 0 && slot <= TERM_TITLE_STACK_SIZE) {
+        if (slot <= terminal->title_stack_count) {
+            memcpy(terminal->title, terminal->title_stack[slot - 1u], TERM_TITLE_CAPACITY);
+            terminal->events |= TERM_EVENT_TITLE_CHANGED;
+        }
+        return;
+    }
+    if (terminal->title_stack_count != 0) {
+        terminal->title_stack_count--;
+        memcpy(terminal->title, terminal->title_stack[terminal->title_stack_count], TERM_TITLE_CAPACITY);
+        terminal->events |= TERM_EVENT_TITLE_CHANGED;
+    }
+}
+
+static void terminal_execute_window_report(TermTerminal *terminal)
+{
+    uint16_t operation = param_or(terminal, 0, 0);
+    char response[TERM_TITLE_CAPACITY + 16u];
+    if (operation == 18) {
+        int length = snprintf(response, sizeof(response), "\x1b[8;%u;%ut",
+                              (unsigned)terminal->rows, (unsigned)terminal->columns);
+        if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
+    } else if (operation == 21) {
+        int length = snprintf(response, sizeof(response), "\x1b]l%s\x1b\\", terminal->title);
+        if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
+    } else if (operation == 22) {
+        uint16_t target = param_or(terminal, 1, 0);
+        uint16_t slot = param_or(terminal, 2, 0);
+        if (target <= 2) terminal_push_title(terminal, slot);
+    } else if (operation == 23) {
+        uint16_t target = param_or(terminal, 1, 0);
+        uint16_t slot = param_or(terminal, 2, 0);
+        if (target <= 2) terminal_pop_title(terminal, slot);
+    }
+}
+
 void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
 {
     uint16_t first = param_or(terminal, 0, 1);
@@ -2298,9 +2352,11 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         break;
     case 'c':
         if (terminal->parser.private_marker == '>') {
-            terminal_queue_output(terminal, "\x1b[>0;1;0c");
+            terminal_queue_output(terminal, "\x1b[>1;1;0c");
+        } else if (terminal->parser.private_marker == '=') {
+            terminal_queue_output(terminal, "\x1bP!|00000000\x1b\\");
         } else if (terminal->parser.private_marker == 0 && param_or(terminal, 0, 0) == 0) {
-            terminal_queue_output(terminal, "\x1b[?1;2c");
+            terminal_queue_output(terminal, "\x1b[?62;6;21;22;28c");
         }
         break;
     case 'q':
@@ -2342,6 +2398,8 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {
             TermRect rect;
             if (parse_rectangle(terminal, 0, &rect)) rectangle_change_attributes(terminal, &rect, true);
+        } else if (terminal->parser.private_marker == 0 && terminal->parser.intermediate_count == 0) {
+            terminal_execute_window_report(terminal);
         }
         break;
     case 'v':

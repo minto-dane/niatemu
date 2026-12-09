@@ -223,8 +223,37 @@ static void test_device_attributes_response(void)
     write_text(terminal, "\x1b[c");
     uint8_t output[64];
     size_t length = term_take_output(terminal, output, sizeof(output));
-    CHECK(length == 7);
-    CHECK(memcmp(output, "\x1b[?1;2c", 7) == 0);
+    const char expected[] = "\x1b[?62;6;21;22;28c";
+    CHECK(length == strlen(expected));
+    CHECK(memcmp(output, expected, length) == 0);
+    write_text(terminal, "\x1b[>c");
+    length = term_take_output(terminal, output, sizeof(output));
+    CHECK(memcmp(output, "\x1b[>1;1;0c", length) == 0);
+    write_text(terminal, "\x1b[=c");
+    length = term_take_output(terminal, output, sizeof(output));
+    CHECK(memcmp(output, "\x1bP!|00000000\x1b\\", length) == 0);
+    term_free(terminal);
+}
+
+static void test_window_size_and_title_reports_and_title_stack(void)
+{
+    TermTerminal *terminal = make_terminal(24, 7);
+    write_text(terminal, "\x1b]2;first\x07");
+    write_text(terminal, "\x1b[18t");
+    uint8_t output[512];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    CHECK(memcmp(output, "\x1b[8;7;24t", length) == 0);
+    write_text(terminal, "\x1b[21t");
+    length = term_take_output(terminal, output, sizeof(output));
+    CHECK(memcmp(output, "\x1b]lfirst\x1b\\", length) == 0);
+    write_text(terminal, "\x1b[22;2t");
+    write_text(terminal, "\x1b]2;second\x07");
+    write_text(terminal, "\x1b[23;2t");
+    CHECK(strcmp(term_title(terminal), "first") == 0);
+    write_text(terminal, "\x1b[22;2;4t");
+    write_text(terminal, "\x1b]2;third\x07");
+    write_text(terminal, "\x1b[23;2;4t");
+    CHECK(strcmp(term_title(terminal), "first") == 0);
     term_free(terminal);
 }
 
@@ -758,7 +787,7 @@ static void test_output_overflow_drops_whole_response_not_partial_sequence(void)
     uint8_t output[8192];
     size_t length = term_take_output(terminal, output, sizeof(output));
     CHECK(length < 4096u);
-    CHECK(length % 7u == 0u);
+    CHECK(length % 17u == 0u);
     CHECK((term_take_events(terminal) & TERM_EVENT_OUTPUT_OVERFLOW) != 0);
     term_free(terminal);
 }
@@ -1341,6 +1370,7 @@ int main(void)
     test_repeat_preceding_graphic();
     test_repeat_preceding_grapheme_cluster();
     test_device_attributes_response();
+    test_window_size_and_title_reports_and_title_stack();
     test_resize_clamps_cursor();
     test_vertical_resize_preserves_bottom_and_restores_scrollback();
     test_horizontal_resize_reflows_wrapped_lines();
