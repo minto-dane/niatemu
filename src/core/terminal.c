@@ -263,6 +263,63 @@ const TermCell *term_view_cell_at(const TermTerminal *terminal, uint16_t row, ui
     return term_cell_at(terminal, (uint16_t)(source - terminal->scrollback_count), column);
 }
 
+size_t term_line_copy_text(const TermTerminal *terminal, uint32_t line_index,
+                           uint8_t *destination, size_t capacity)
+{
+    if (terminal == NULL) {
+        return 0;
+    }
+    uint32_t total = (uint32_t)terminal->scrollback_count + terminal->rows;
+    if (line_index >= total) {
+        return 0;
+    }
+    bool in_scrollback = line_index < terminal->scrollback_count;
+    uint16_t row = in_scrollback ? (uint16_t)line_index : (uint16_t)(line_index - terminal->scrollback_count);
+
+    uint16_t used_last = 0;
+    bool any = false;
+    for (uint16_t column = 0; column < terminal->columns; column++) {
+        const TermCell *cell = in_scrollback
+            ? term_scrollback_cell_at(terminal, row, column)
+            : term_cell_at(terminal, row, column);
+        if (cell == NULL || cell->continuation) {
+            continue;
+        }
+        if (cell->scalar != ' ' && cell->scalar != 0) {
+            used_last = column;
+            any = true;
+        }
+    }
+
+    size_t required = 0;
+    if (any) {
+        for (uint16_t column = 0; column <= used_last; column++) {
+            const TermCell *cell = in_scrollback
+                ? term_scrollback_cell_at(terminal, row, column)
+                : term_cell_at(terminal, row, column);
+            if (cell == NULL || cell->continuation) {
+                continue;
+            }
+            uint32_t scalars[TERM_COMPOSED_MAX_SCALARS];
+            size_t scalar_count = term_cell_grapheme(terminal, cell, scalars, TERM_COMPOSED_MAX_SCALARS);
+            for (size_t scalar_index = 0; scalar_index < scalar_count; scalar_index++) {
+                uint8_t encoded[4];
+                size_t length = term_utf8_encode(scalars[scalar_index], encoded);
+                if (destination != NULL && required + length < capacity) {
+                    memcpy(destination + required, encoded, length);
+                }
+                required += length;
+            }
+            if (column == UINT16_MAX) break;
+        }
+    }
+    if (destination != NULL && capacity != 0) {
+        destination[required < capacity ? required : capacity - 1] = '\0';
+    }
+    return required;
+}
+
+
 static void normalize_selection(uint16_t *start_row, uint16_t *start_column, uint16_t *end_row, uint16_t *end_column)
 {
     if (*start_row > *end_row || (*start_row == *end_row && *start_column > *end_column)) {

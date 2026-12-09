@@ -81,3 +81,9 @@ Special keys are encoded by a pure key-encoding layer rather than ad-hoc UI stri
 ## Mouse protocol semantics
 
 Mouse reporting supports X10 button-only mode, normal click mode, drag and any-motion modes, and X10-packed, UTF-8-extended (1005), SGR (1006), urxvt decimal (1015), and SGR-pixel-position (1016) encodings. Encoding is implemented in the pure input layer so byte format behavior is tested without depending on a window system. Coordinate conversion from pixels to terminal cells remains a platform-boundary responsibility.
+
+## Scrollback search and selection validity
+
+Ctrl+Shift+F opens a bounded scrollback search. Search operates on reconstructed logical terminal lines, including composed grapheme sequences, rather than on implementation-internal cells. Enter or live editing jumps to the most recent match and highlights the containing viewport line. Escape closes the search and clears the query.
+
+Selection coordinates are viewport-relative only while the displayed buffer is stable. Because terminal output can move line identity through scrollback, the UI invalidates the visible selection when screen or scrollback content changes instead of highlighting unrelated cells. Text already copied remains valid because it is an immutable snapshot. This conservative behavior is deliberate until stable line identities are added to the core model.

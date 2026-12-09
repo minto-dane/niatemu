@@ -566,6 +566,25 @@ static void test_mouse_encoding_formats(void)
     CHECK(term_encode_mouse(TERM_MODE_MOUSE_X10, 0, 1, 1, true, encoded, sizeof(encoded)) == 0);
 }
 
+static void test_absolute_line_text_supports_scrollback_and_graphemes(void)
+{
+    TermTerminal *terminal = make_terminal(6, 2);
+    write_text(terminal, "one\r\ntwo\r\nthree\r\nfour");
+    CHECK(term_scrollback_count(terminal) > 0);
+    uint8_t line[64];
+    size_t length = term_line_copy_text(terminal, 0, line, sizeof(line));
+    CHECK(length == 3 && memcmp(line, "one", 3) == 0);
+    uint32_t total = (uint32_t)term_scrollback_count(terminal) + term_rows(terminal);
+    length = term_line_copy_text(terminal, total - 1, line, sizeof(line));
+    CHECK(length == 4 && memcmp(line, "four", 4) == 0);
+
+    write_text(terminal, "\x1b[2J\x1b[H" "e\xcc\x81");
+    uint32_t first_screen = (uint32_t)term_scrollback_count(terminal);
+    length = term_line_copy_text(terminal, first_screen, line, sizeof(line));
+    CHECK(length == 3 && memcmp(line, "e\xcc\x81", 3) == 0);
+    term_free(terminal);
+}
+
 int main(void)
 {
     test_plain_text();
@@ -608,6 +627,7 @@ int main(void)
     test_key_encoding_is_xterm_compatible();
     test_application_keypad_mode_and_mouse_encoding_modes();
     test_mouse_encoding_formats();
+    test_absolute_line_text_supports_scrollback_and_graphemes();
     puts("termcore behavior tests passed");
     return 0;
 }

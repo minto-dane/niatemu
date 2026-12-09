@@ -128,6 +128,8 @@ size_t term_take_output(TermTerminal *terminal, uint8_t *destination, size_t cap
 uint16_t term_scrollback_count(const TermTerminal *terminal);
 const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t line_index, uint16_t column);
 const TermCell *term_view_cell_at(const TermTerminal *terminal, uint16_t row, uint16_t column, uint16_t scroll_offset);
+size_t term_line_copy_text(const TermTerminal *terminal, uint32_t line_index,
+                            uint8_t *destination, size_t capacity);
 size_t term_view_copy_text(const TermTerminal *terminal, uint16_t scroll_offset,
                            uint16_t start_row, uint16_t start_column,
                            uint16_t end_row, uint16_t end_column,

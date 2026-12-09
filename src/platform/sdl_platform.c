@@ -43,6 +43,14 @@ typedef struct SelectionState {
     char *text;
 } SelectionState;
 
+typedef struct SearchState {
+    bool active;
+    char query[256];
+    size_t query_length;
+    bool match_valid;
+    uint32_t match_line;
+} SearchState;
+
 
 static void write_bytes(PosixPty *pty, const void *bytes, size_t length)
 {
@@ -343,6 +351,78 @@ static void selection_finish(SelectionState *selection, TermTerminal *terminal, 
     (void)SDL_SetPrimarySelectionText(text);
 }
 
+
+static void search_clear(SearchState *search)
+{
+    search->query_length = 0;
+    search->query[0] = '\0';
+    search->match_valid = false;
+}
+
+static void search_backspace(SearchState *search)
+{
+    if (search->query_length == 0) {
+        return;
+    }
+    search->query_length--;
+    while (search->query_length != 0 &&
+           ((uint8_t)search->query[search->query_length] & 0xc0u) == 0x80u) {
+        search->query_length--;
+    }
+    search->query[search->query_length] = '\0';
+}
+
+static void update_search(TermTerminal *terminal, SearchState *search, uint16_t *scroll_offset)
+{
+    search->match_valid = false;
+    if (search->query_length == 0) {
+        return;
+    }
+    enum { LINE_CAPACITY = 160 * 16 * 4 + 1 };
+    char line[LINE_CAPACITY];
+    uint32_t scrollback = term_scrollback_count(terminal);
+    uint32_t rows = term_rows(terminal);
+    uint32_t total = scrollback + rows;
+    for (uint32_t line_index = total; line_index-- > 0;) {
+        (void)term_line_copy_text(terminal, line_index, (uint8_t *)line, sizeof(line));
+        if (strstr(line, search->query) != NULL) {
+            search->match_valid = true;
+            search->match_line = line_index;
+            uint32_t context = rows / 3u;
+            uint32_t desired_top = line_index > context ? line_index - context : line_index;
+            int64_t offset = (int64_t)scrollback - (int64_t)desired_top;
+            if (offset < 0) offset = 0;
+            if (offset > (int64_t)scrollback) offset = (int64_t)scrollback;
+            *scroll_offset = (uint16_t)offset;
+            return;
+        }
+    }
+}
+
+static void render_search_overlay(SDL_Renderer *sdl_renderer, TermRenderer *renderer,
+                                  TermTerminal *terminal, const SearchState *search,
+                                  uint16_t scroll_offset)
+{
+    if (!search->active || !search->match_valid) {
+        return;
+    }
+    uint32_t scrollback = term_scrollback_count(terminal);
+    uint32_t top = scrollback - scroll_offset;
+    if (search->match_line < top || search->match_line >= top + term_rows(terminal)) {
+        return;
+    }
+    uint32_t row = search->match_line - top;
+    (void)SDL_SetRenderDrawBlendMode(sdl_renderer, SDL_BLENDMODE_BLEND);
+    (void)SDL_SetRenderDrawColor(sdl_renderer, 220, 180, 40, 70);
+    SDL_FRect rect = {
+        .x = 0.0f,
+        .y = (float)row * (float)term_renderer_cell_height(renderer),
+        .w = (float)term_renderer_pixel_width(renderer),
+        .h = (float)term_renderer_cell_height(renderer),
+    };
+    (void)SDL_RenderFillRect(sdl_renderer, &rect);
+}
+
 static void normalized_selection(const SelectionState *selection,
                                  uint16_t *start_row, uint16_t *start_column,
                                  uint16_t *end_row, uint16_t *end_column)
@@ -396,7 +476,7 @@ static SDL_Texture *create_texture(SDL_Renderer *renderer, TermRenderer *term_re
                              term_renderer_pixel_height(term_renderer));
 }
 
-static void present(SDL_Renderer *sdl_renderer, SDL_Texture *texture, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime)
+static void present(SDL_Renderer *sdl_renderer, SDL_Texture *texture, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search)
 {
     if (!term_renderer_draw_scrolled(renderer, terminal, scroll_offset)) {
         return;
@@ -406,6 +486,14 @@ static void present(SDL_Renderer *sdl_renderer, SDL_Texture *texture, TermRender
     int cursor_pixel_y = (int)cursor.row * term_renderer_cell_height(renderer);
     if (ime != NULL && ime->active && scroll_offset == 0) {
         term_renderer_draw_preedit(renderer, cursor_pixel_x, cursor_pixel_y, ime->text);
+    }
+    if (search != NULL && search->active) {
+        char line[320];
+        int length = snprintf(line, sizeof(line), "Search: %s", search->query);
+        if (length > 0) {
+            term_renderer_draw_preedit(renderer, 0,
+                                       (int)(term_rows(terminal) - 1u) * term_renderer_cell_height(renderer), line);
+        }
     }
     if (ime != NULL && scroll_offset == 0) {
         for (size_t i = 0; i < ime->candidate_count; i++) {
@@ -426,6 +514,7 @@ static void present(SDL_Renderer *sdl_renderer, SDL_Texture *texture, TermRender
     (void)SDL_RenderClear(sdl_renderer);
     (void)SDL_RenderTexture(sdl_renderer, texture, NULL, NULL);
     render_selection_overlay(sdl_renderer, renderer, terminal, selection);
+    render_search_overlay(sdl_renderer, renderer, terminal, search, scroll_offset);
     (void)SDL_RenderPresent(sdl_renderer);
 }
 
@@ -510,6 +599,7 @@ int aegis_platform_run(int argc, char **argv)
     uint32_t mouse_buttons = 0;
     SelectionState selection = {0};
     ImeState ime = {0};
+    SearchState search = {0};
     bool ime_key_suppresses_text = false;
     while (running) {
         SDL_Event event;
@@ -521,13 +611,23 @@ int aegis_platform_run(int argc, char **argv)
             if (event.type == SDL_EVENT_QUIT) {
                 running = false;
             } else if (event.type == SDL_EVENT_TEXT_INPUT) {
-                ime.active = false;
-                ime.text[0] = '\0';
-                ime.candidate_count = 0;
-                if (!ime_key_suppresses_text) {
-                    write_bytes(&pty, event.text.text, strlen(event.text.text));
+                if (search.active) {
+                    size_t input_length = strlen(event.text.text);
+                    if (search.query_length + input_length < sizeof(search.query)) {
+                        memcpy(search.query + search.query_length, event.text.text, input_length);
+                        search.query_length += input_length;
+                        search.query[search.query_length] = '\0';
+                        update_search(terminal, &search, &scroll_offset);
+                    }
+                } else {
+                    ime.active = false;
+                    ime.text[0] = '\0';
+                    ime.candidate_count = 0;
+                    if (!ime_key_suppresses_text) {
+                        write_bytes(&pty, event.text.text, strlen(event.text.text));
+                    }
+                    ime_key_suppresses_text = false;
                 }
-                ime_key_suppresses_text = false;
                 dirty = true;
             } else if (event.type == SDL_EVENT_TEXT_EDITING) {
                 const char *editing = event.edit.text != NULL ? event.edit.text : "";
@@ -560,7 +660,26 @@ int aegis_platform_run(int argc, char **argv)
                 bool shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
                 uint16_t page = term_rows(terminal) > 1 ? (uint16_t)(term_rows(terminal) - 1) : 1;
                 bool ctrl = (event.key.mod & SDL_KMOD_CTRL) != 0;
-                if (ctrl && shift && event.key.key == SDLK_C) {
+                if (ctrl && shift && event.key.key == SDLK_F) {
+                    search.active = !search.active;
+                    if (!search.active) {
+                        search_clear(&search);
+                    }
+                    dirty = true;
+                } else if (search.active) {
+                    if (event.key.key == SDLK_ESCAPE) {
+                        search.active = false;
+                        search_clear(&search);
+                    } else if (event.key.key == SDLK_BACKSPACE) {
+                        search_backspace(&search);
+                        update_search(terminal, &search, &scroll_offset);
+                    } else if (ctrl && event.key.key == SDLK_U) {
+                        search_clear(&search);
+                    } else if (event.key.key == SDLK_RETURN || event.key.key == SDLK_RETURN2) {
+                        update_search(terminal, &search, &scroll_offset);
+                    }
+                    dirty = true;
+                } else if (ctrl && shift && event.key.key == SDLK_C) {
                     if (selection.text != NULL) (void)SDL_SetClipboardText(selection.text);
                 } else if (ctrl && shift && (event.key.key == SDLK_V || event.key.key == SDLK_INSERT)) {
                     paste_clipboard(terminal, &pty);
@@ -686,6 +805,10 @@ int aegis_platform_run(int argc, char **argv)
         if ((events & TERM_EVENT_TITLE_CHANGED) != 0) {
             (void)SDL_SetWindowTitle(window, term_title(terminal));
         }
+        if ((events & (TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_SCROLLBACK_CHANGED)) != 0 && selection.active) {
+            selection.active = false;
+            selection.dragging = false;
+        }
         if ((events & (TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCROLLBACK_CHANGED)) != 0) {
             dirty = true;
         }
@@ -703,7 +826,7 @@ int aegis_platform_run(int argc, char **argv)
                 .h = term_renderer_cell_height(renderer),
             };
             (void)SDL_SetTextInputArea(window, &input_area, cursor_x);
-            present(sdl_renderer, texture, renderer, terminal, scroll_offset, &selection, &ime);
+            present(sdl_renderer, texture, renderer, terminal, scroll_offset, &selection, &ime, &search);
             dirty = false;
         }
     }
