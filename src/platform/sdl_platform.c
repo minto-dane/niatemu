@@ -106,6 +106,10 @@ typedef struct HyperlinkPrompt {
     char uri[256];
 } HyperlinkPrompt;
 
+typedef struct CloseConfirm {
+    bool active;
+} CloseConfirm;
+
 typedef struct PastePrompt {
     bool active;
     char *text;
@@ -133,6 +137,7 @@ typedef struct SessionUiState {
     unsigned notification_frames;
     char notification[256];
     HyperlinkPrompt hyperlink_prompt;
+    CloseConfirm close_confirm;
     PastePrompt paste_prompt;
     UrlHintState url_hints;
     UnicodeInputState unicode_input;
@@ -1245,6 +1250,14 @@ static bool shell_integration_write_rc(char *path, size_t capacity)
 static char g_integration_rc[512] = "";
 static char g_integration_command[1024] = "";
 
+static bool close_needs_confirmation(const PosixPty *pty)
+{
+    if (pty == NULL || pty->child <= 0 || pty->master < 0) return false;
+    pid_t foreground = tcgetpgrp(pty->master);
+    if (foreground <= 0) return false;
+    return foreground != pty->child;
+}
+
 static bool shell_is_bash(const char *shell)
 {
     const char *base = strrchr(shell, '/');
@@ -2296,6 +2309,11 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                  term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
                                  255, 255, 255, 60);
     }
+    if (sessions[active_index].ui.close_confirm.active) {
+        const char *line = "Close terminal? A process is still running. [y/N]";
+        term_renderer_blend_rect(renderer, 0, 0, term_renderer_pixel_width(renderer), cell_height, 90, 40, 30, 230);
+        term_renderer_draw_preedit(renderer, 0, 0, line);
+    }
     if (context_menu != NULL && context_menu->active) {
         int menu_x = 0;
         int menu_y = 0;
@@ -2821,6 +2839,7 @@ int aegis_platform_run(int argc, char **argv)
 #define notification_frames ui.notification_frames
 #define notification ui.notification
 #define hyperlink_prompt ui.hyperlink_prompt
+#define close_confirm ui.close_confirm
 #define paste_prompt ui.paste_prompt
 #define url_hints ui.url_hints
 #define unicode_input ui.unicode_input
@@ -3013,7 +3032,15 @@ int aegis_platform_run(int argc, char **argv)
                     scroll_offset = 0;
                     dirty = true;
                 }
-                if (paste_prompt.active) {
+                if (close_confirm.active) {
+                    if (event.key.key == SDLK_Y) {
+                        close_confirm.active = false;
+                        pending_close = true;
+                    } else if (event.key.key == SDLK_N || event.key.key == SDLK_ESCAPE) {
+                        close_confirm.active = false;
+                    }
+                    dirty = true;
+                } else if (paste_prompt.active) {
                     if (event.key.key == SDLK_Y) {
                         paste_text(terminal, &pty, paste_prompt.text);
                         paste_prompt_clear(&paste_prompt);
@@ -3173,7 +3200,12 @@ int aegis_platform_run(int argc, char **argv)
                         }
                     }
                 } else if (key_action == UI_ACTION_CLOSE_TAB) {
-                    pending_close = true;
+                    if (close_needs_confirmation(&pty)) {
+                        close_confirm.active = true;
+                        dirty = true;
+                    } else {
+                        pending_close = true;
+                    }
                 } else if (ctrl && shift && event.key.key >= SDLK_1 && event.key.key <= SDLK_8) {
                     unsigned candidate = (unsigned)(event.key.key - SDLK_1);
                     if (candidate < PTY_HUB_MAX_SESSIONS && tabs[candidate].active) {
