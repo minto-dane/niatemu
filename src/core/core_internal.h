@@ -301,6 +301,7 @@ void terminal_restore_cursor(TermTerminal *terminal);
 void terminal_soft_reset(TermTerminal *terminal);
 void terminal_execute_csi(TermTerminal *terminal, uint8_t final);
 void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated);
+void terminal_execute_dcs(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated);
 void terminal_queue_output(TermTerminal *terminal, const char *bytes);
 void terminal_parser_byte(TermTerminal *terminal, uint8_t byte);
 

@@ -828,6 +828,30 @@ static void test_horizontal_column_shifting(void)
     term_free(terminal);
 }
 
+static void test_decrqss_reports_exact_state(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\x1bP$qr\x1b\\\x1bP$qm\x1b\\\x1bP$q q\x1b\\\x1bP$q>1m\x1b\\\x1bP$q>4f\x1b\\\x1bP$qinvalid\x1b\\");
+    uint8_t output[512];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    const uint8_t expected[] =
+        "\x1bP1$r1;2r\x1b\\"
+        "\x1bP1$r0m\x1b\\"
+        "\x1bP1$r2 q\x1b\\"
+        "\x1bP1$r>1;2m\x1b\\"
+        "\x1bP1$r>4f\x1b\\"
+        "\x1bP0$r\x1b\\";
+    CHECK(length == sizeof(expected) - 1);
+    CHECK(memcmp(output, expected, length) == 0);
+
+    write_text(terminal, "\x1b[1\"q\x1bP$q\"q\x1b\\");
+    length = term_take_output(terminal, output, sizeof(output));
+    const uint8_t protected_expected[] = "\x1bP1$r1\"q\x1b\\";
+    CHECK(length == sizeof(protected_expected) - 1);
+    CHECK(memcmp(output, protected_expected, length) == 0);
+    term_free(terminal);
+}
+
 static void test_rectangular_area_operations(void)
 {
     TermTerminal *terminal = make_terminal(6, 3);
@@ -1188,6 +1212,7 @@ int main(void)
     test_wrapped_lines_copy_as_one_logical_line();
     test_left_right_margins();
     test_sgr_push_pop_stack();
+    test_decrqss_reports_exact_state();
     test_rectangular_area_operations();
     test_protected_selective_erase();
     test_column_insert_delete_and_indexing();

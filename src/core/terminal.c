@@ -2038,6 +2038,105 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
 
 
 
+static bool dcs_equals(const uint8_t *bytes, size_t length, const char *text)
+{
+    size_t text_length = strlen(text);
+    return length == text_length && memcmp(bytes, text, text_length) == 0;
+}
+
+static void append_sgr_color(char *output, size_t capacity, bool foreground, TermColor color)
+{
+    size_t used = strlen(output);
+    if (color.kind == TERM_COLOR_INDEXED) {
+        if (color.index < 8) {
+            snprintf(output + used, capacity - used, ";%u", (unsigned)((foreground ? 30 : 40) + color.index));
+        } else if (color.index < 16) {
+            snprintf(output + used, capacity - used, ";%u", (unsigned)((foreground ? 90 : 100) + color.index - 8));
+        } else {
+            snprintf(output + used, capacity - used, ";%u:5:%u", foreground ? 38u : 48u, color.index);
+        }
+    } else if (color.kind == TERM_COLOR_RGB) {
+        snprintf(output + used, capacity - used, ";%u:2::%u:%u:%u", foreground ? 38u : 48u,
+                 color.r, color.g, color.b);
+    }
+}
+
+static void format_sgr_reply(TermTerminal *terminal, char *output, size_t capacity)
+{
+    snprintf(output, capacity, "0");
+    uint16_t attrs = terminal->pen.attrs;
+    if ((attrs & TERM_ATTR_BOLD) != 0) strncat(output, ";1", capacity - strlen(output) - 1);
+    if ((attrs & TERM_ATTR_UNDERLINE) != 0) strncat(output, ";4", capacity - strlen(output) - 1);
+    if ((attrs & TERM_ATTR_BLINK) != 0) strncat(output, ";5", capacity - strlen(output) - 1);
+    if ((attrs & TERM_ATTR_INVERSE) != 0) strncat(output, ";7", capacity - strlen(output) - 1);
+    if ((attrs & TERM_ATTR_CONCEAL) != 0) strncat(output, ";8", capacity - strlen(output) - 1);
+    if ((attrs & TERM_ATTR_FAINT) != 0) strncat(output, ";2", capacity - strlen(output) - 1);
+    if ((attrs & TERM_ATTR_ITALIC) != 0) strncat(output, ";3", capacity - strlen(output) - 1);
+    if ((attrs & TERM_ATTR_STRIKE) != 0) strncat(output, ";9", capacity - strlen(output) - 1);
+    if ((attrs & TERM_ATTR_UNDERLINE_DOUBLE) != 0) strncat(output, ";21", capacity - strlen(output) - 1);
+    append_sgr_color(output, capacity, true, terminal->pen.foreground);
+    append_sgr_color(output, capacity, false, terminal->pen.background);
+    strncat(output, "m", capacity - strlen(output) - 1);
+}
+
+static void queue_dcsqss_reply(TermTerminal *terminal, bool valid, const char *payload)
+{
+    char response[384];
+    int length = snprintf(response, sizeof(response), "\x1bP%c$r%s\x1b\\", valid ? '1' : '0', valid ? payload : "");
+    if (length > 0 && (size_t)length < sizeof(response)) {
+        terminal_queue_output(terminal, response);
+    }
+}
+
+void terminal_execute_dcs(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated)
+{
+    if (terminal == NULL || bytes == NULL || truncated || length < 2 || bytes[0] != '$' || bytes[1] != 'q') {
+        return;
+    }
+    const uint8_t *query = bytes + 2;
+    size_t query_length = length - 2;
+    char payload[256];
+    bool valid = true;
+
+    if (dcs_equals(query, query_length, "\"q")) {
+        snprintf(payload, sizeof(payload), "%u\"q", (terminal->pen.attrs & TERM_ATTR_PROTECTED) != 0 ? 1u : 0u);
+    } else if (dcs_equals(query, query_length, "r")) {
+        snprintf(payload, sizeof(payload), "%u;%ur", terminal->scroll_top + 1u, terminal->scroll_bottom + 1u);
+    } else if (dcs_equals(query, query_length, "s")) {
+        snprintf(payload, sizeof(payload), "%u;%us", terminal->left_margin + 1u, terminal->right_margin + 1u);
+    } else if (dcs_equals(query, query_length, "m")) {
+        format_sgr_reply(terminal, payload, sizeof(payload));
+    } else if (dcs_equals(query, query_length, " q")) {
+        unsigned style = terminal->cursor_style == TERM_CURSOR_UNDERLINE ? 4u :
+                         terminal->cursor_style == TERM_CURSOR_BAR ? 6u : 2u;
+        snprintf(payload, sizeof(payload), "%u q", style);
+    } else if (dcs_equals(query, query_length, "t")) {
+        snprintf(payload, sizeof(payload), "%ut", terminal->rows);
+    } else if (dcs_equals(query, query_length, "*x")) {
+        snprintf(payload, sizeof(payload), "%u*x", terminal->decsace);
+    } else if (dcs_equals(query, query_length, "*|")) {
+        snprintf(payload, sizeof(payload), "%u*|", terminal->rows);
+    } else if (query_length >= 3 && query[0] == '>' && query[1] >= '0' && query[1] <= '7' &&
+               (query[2] == 'm' || query[2] == 'f') && query_length == 3) {
+        unsigned category = (unsigned)(query[1] - '0');
+        if (query[2] == 'm') {
+            int mode = terminal->modify_key_modes[category];
+            unsigned ignore = terminal->modify_key_ignore[category];
+            if (ignore != 0) snprintf(payload, sizeof(payload), ">%u;%d:%um", category, mode, ignore);
+            else snprintf(payload, sizeof(payload), ">%u;%dm", category, mode);
+        } else {
+            unsigned format = terminal->format_key_modes[category];
+            if (format == 0) snprintf(payload, sizeof(payload), ">%uf", category);
+            else snprintf(payload, sizeof(payload), ">%u;%uf", category, format);
+        }
+    } else {
+        valid = false;
+        payload[0] = '\0';
+    }
+    queue_dcsqss_reply(terminal, valid, payload);
+}
+
+
 static bool valid_hyperlink_uri(const uint8_t *bytes, size_t length)
 {
     if (length == 0 || length >= TERM_HYPERLINK_CAPACITY) {

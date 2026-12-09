@@ -80,6 +80,10 @@ Implemented mode-sensitive behavior includes autowrap, insert mode, origin mode,
 
 `CSI Ps SP @` (SL) and `CSI Ps SP A` (SR) shift the columns inside the active left/right and top/bottom margins. Following xterm's ISO-6429 behavior, the operation is ignored when the cursor is outside either marginal region, the cursor itself is not moved, and vacated cells use the current rendition. Wide-cell pairs broken at a margin boundary are normalized rather than left half-valid.
 
+## DECRQSS state reporting
+
+`DCS $ q Pt ST` implements xterm/DEC request-status-string reporting for the supported state domains: DECSCA protection, SGR rendition, DECSCUSR cursor shape, DECSTBM/DECSLRM margins, DECSLPP/DECSNLS page height, DECSACE rectangle extent, XTQMODKEYS key-modifier state, and XTQFMTKEYS key-format state. Valid replies use `DCS 1 $ r ... ST`; unknown or unsupported requests use the empty invalid reply `DCS 0 $ r ST`. The implementation was checked against xterm's exact byte format for margins, rendition, cursor shape, and invalid requests.
+
 ## Rectangular area operations
 
 The VT400 rectangular operations DECERA (`CSI Pt;Pl;Pb;Pr $ z`), DECFRA (`CSI Pc;Pt;Pl;Pb;Pr $ x`), DECSERA (`CSI Pt;Pl;Pb;Pr $ {`), and DECCRA (`CSI Pt;Pl;Pb;Pr;Pp;Pt;Pl;Pp $ v`) operate on inclusive one-based rectangles. Coordinates are interpreted relative to origin-mode margins when origin mode is enabled, clamped to the valid coordinate range, and ignored if the rectangle is inverted. DECSERA preserves DECSCA-protected cells. DECCRA copies through a temporary snapshot so overlapping source and target rectangles are well-defined; page parameters are accepted but only the single current page exists.
