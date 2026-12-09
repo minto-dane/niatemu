@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from PIL import Image
+
+application = Path(sys.argv[1]).resolve()
+
+def activate_window():
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        found = subprocess.run(["xdotool", "search", "--class", "aegis-term"], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True, check=False).stdout.split()
+        if found:
+            window = found[-1]
+            subprocess.run(["xdotool", "windowactivate", "--sync", window], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
+            return window
+        time.sleep(0.05)
+    raise RuntimeError("aegis-term window did not appear")
+
+def key(window, chord):
+    subprocess.run(["xdotool", "key", "--window", window, chord], check=True)
+
+def type_command(window, command):
+    subprocess.run(["xdotool", "type", "--window", window, "--delay", "12", command], check=True)
+    key(window, "Return")
+
+def shot(path):
+    subprocess.run(["scrot", "-u", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+def hint_pixels(path):
+    image = Image.open(path).convert("RGB")
+    target = (0x30, 0x40, 0x68)
+    return sum(1 for pixel in image.getdata() if pixel == target)
+
+with tempfile.TemporaryDirectory(prefix="aegis-hints-") as directory:
+    before_path = Path(directory) / "before.png"
+    after_path = Path(directory) / "after.png"
+    process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        window = activate_window()
+        type_command(window, "printf '\\033]8;;https://example.com\\007example-link\\033]8;;\\007\\n'")
+        time.sleep(0.5)
+        shot(before_path)
+        key(window, "ctrl+shift+o")
+        time.sleep(0.35)
+        shot(after_path)
+        before = hint_pixels(before_path)
+        after = hint_pixels(after_path)
+        if after <= before:
+            raise AssertionError(f"hint overlay pixels did not increase: {before} -> {after}")
+        key(window, "Escape")
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=1.0)
+print("real GUI URL hints passed")

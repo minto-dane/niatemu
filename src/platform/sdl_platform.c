@@ -60,6 +60,21 @@ typedef struct SearchState {
     uint32_t match_line;
 } SearchState;
 
+#define URL_HINT_MAX 26u
+
+typedef struct UrlHint {
+    char label;
+    uint16_t row;
+    uint16_t column;
+    char uri[512];
+} UrlHint;
+
+typedef struct UrlHintState {
+    bool active;
+    UrlHint entries[URL_HINT_MAX];
+    unsigned count;
+} UrlHintState;
+
 typedef struct ViState {
     bool active;
     bool selecting;
@@ -92,6 +107,7 @@ typedef struct SessionUiState {
     unsigned notification_frames;
     char notification[256];
     HyperlinkPrompt hyperlink_prompt;
+    UrlHintState url_hints;
 } SessionUiState;
 
 typedef struct TerminalSession {
@@ -940,7 +956,37 @@ static void format_tab_bar(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
     }
 }
 
-static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search, const HyperlinkPrompt *hyperlink_prompt, const ViState *vi, const char *notification, const char *tab_bar, bool bell_flash)
+static void url_hints_scan(TermTerminal *terminal, uint16_t scroll_offset, UrlHintState *state)
+{
+    memset(state, 0, sizeof(*state));
+    state->active = true;
+    uint16_t rows = term_rows(terminal);
+    uint16_t columns = term_columns(terminal);
+    for (uint16_t row = 0; row < rows && state->count < URL_HINT_MAX; row++) {
+        for (uint16_t column = 0; column < columns && state->count < URL_HINT_MAX; column++) {
+            const TermCell *cell = term_view_cell_at(terminal, row, column, scroll_offset);
+            const char *uri = term_cell_hyperlink(terminal, cell);
+            if (uri == NULL || uri[0] == '\0') continue;
+            bool duplicate = false;
+            for (unsigned index = 0; index < state->count; index++) {
+                if (strcmp(state->entries[index].uri, uri) == 0) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) continue;
+            UrlHint *hint = &state->entries[state->count];
+            hint->label = (char)('a' + state->count);
+            hint->row = row;
+            hint->column = column;
+            snprintf(hint->uri, sizeof(hint->uri), "%s", uri);
+            state->count++;
+        }
+    }
+    if (state->count == 0) state->active = false;
+}
+
+static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search, const HyperlinkPrompt *hyperlink_prompt, const UrlHintState *url_hints, const ViState *vi, const char *notification, const char *tab_bar, bool bell_flash)
 {
     if (!term_renderer_draw_scrolled(renderer, terminal, scroll_offset)) {
         return false;
@@ -988,6 +1034,14 @@ static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *
                                  term_renderer_pixel_width(renderer), term_renderer_cell_height(renderer),
                                  22, 22, 28, 255);
         term_renderer_draw_preedit(renderer, 0, row, tab_bar);
+    }
+    if (url_hints != NULL && url_hints->active) {
+        for (unsigned index = 0; index < url_hints->count; index++) {
+            char label[2] = {url_hints->entries[index].label, '\0'};
+            term_renderer_draw_preedit(renderer,
+                (int)url_hints->entries[index].column * term_renderer_cell_width(renderer),
+                (int)url_hints->entries[index].row * term_renderer_cell_height(renderer), label);
+        }
     }
     if (notification != NULL && notification[0] != '\0') {
         int row = (int)(term_rows(terminal) - 1u) * term_renderer_cell_height(renderer);
@@ -1310,6 +1364,7 @@ int aegis_platform_run(int argc, char **argv)
 #define notification_frames ui.notification_frames
 #define notification ui.notification
 #define hyperlink_prompt ui.hyperlink_prompt
+#define url_hints ui.url_hints
     while (running) {
         terminal = sessions[active_index].terminal;
         pty = sessions[active_index].pty;
@@ -1392,6 +1447,21 @@ int aegis_platform_run(int argc, char **argv)
                         hyperlink_prompt.active = false;
                     } else if (event.key.key == SDLK_N || event.key.key == SDLK_ESCAPE) {
                         hyperlink_prompt.active = false;
+                    }
+                    dirty = true;
+                } else if (key_action == UI_ACTION_URL_HINTS) {
+                    url_hints_scan(terminal, scroll_offset, &url_hints);
+                    dirty = true;
+                } else if (url_hints.active) {
+                    ime_key_suppresses_text = true;
+                    if (event.key.key == SDLK_ESCAPE) {
+                        url_hints.active = false;
+                    } else if (event.key.key >= 'a' && event.key.key < (uint32_t)('a' + url_hints.count)) {
+                        unsigned index = (unsigned)(event.key.key - 'a');
+                        if (!url_broker_open(&url_broker, url_hints.entries[index].uri)) {
+                            fprintf(stderr, "unable to open hinted hyperlink\n");
+                        }
+                        url_hints.active = false;
                     }
                     dirty = true;
                 } else if (key_action == UI_ACTION_VI_TOGGLE) {
@@ -1805,7 +1875,7 @@ int aegis_platform_run(int argc, char **argv)
             (void)SDL_SetTextInputArea(window, &input_area, cursor_x);
             char tab_bar[256];
             format_tab_bar(sessions, active_index, tab_bar, sizeof(tab_bar));
-            if (!present(&presenter, renderer, terminal, scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &vi, notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0)) {
+            if (!present(&presenter, renderer, terminal, scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &url_hints, &vi, notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0)) {
                 fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());
                 running = false;
             }
@@ -1859,6 +1929,7 @@ int aegis_platform_run(int argc, char **argv)
 #undef notification_frames
 #undef notification
 #undef hyperlink_prompt
+#undef url_hints
 
     if (blink_timer != 0) (void)SDL_RemoveTimer(blink_timer);
     for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
