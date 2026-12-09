@@ -127,6 +127,9 @@ static uint32_t normalized_binding_key(SDL_Keycode key)
     if (key == SDLK_INSERT) return 0x10000001u;
     if (key == SDLK_RIGHT) return 0x10000002u;
     if (key == SDLK_LEFT) return 0x10000003u;
+    if (key == SDLK_PAGEUP) return 0x10000004u;
+    if (key == SDLK_PAGEDOWN) return 0x10000005u;
+    if (key == SDLK_F11) return 0x10000006u;
     return (uint32_t)key;
 }
 
@@ -1622,6 +1625,25 @@ int aegis_platform_run(int argc, char **argv)
                     unsigned candidate = (unsigned)(event.key.key - SDLK_1);
                     if (candidate < PTY_HUB_MAX_SESSIONS && sessions[candidate].active) {
                         pending_switch = (int)candidate;
+                    }
+                } else if (key_action == UI_ACTION_FULLSCREEN_TOGGLE) {
+                    bool fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+                    if (!SDL_SetWindowFullscreen(window, !fullscreen)) {
+                        fprintf(stderr, "failed to toggle fullscreen: %s\n", SDL_GetError());
+                    }
+                } else if (key_action == UI_ACTION_MOVE_TAB_LEFT || key_action == UI_ACTION_MOVE_TAB_RIGHT) {
+                    bool forward = key_action == UI_ACTION_MOVE_TAB_RIGHT;
+                    for (unsigned step = 1; step <= PTY_HUB_MAX_SESSIONS; step++) {
+                        unsigned candidate = forward
+                            ? (active_index + step) % PTY_HUB_MAX_SESSIONS
+                            : (active_index + PTY_HUB_MAX_SESSIONS - step) % PTY_HUB_MAX_SESSIONS;
+                        if (sessions[candidate].active) {
+                            TerminalSession temporary = sessions[active_index];
+                            sessions[active_index] = sessions[candidate];
+                            sessions[candidate] = temporary;
+                            pending_switch = (int)candidate;
+                            break;
+                        }
                     }
                 } else if (((ctrl && shift && (event.key.key == SDLK_RIGHT || event.key.key == SDLK_LEFT)) || key_action == UI_ACTION_NEXT_TAB || key_action == UI_ACTION_PREVIOUS_TAB)) {
                     bool forward = key_action == UI_ACTION_NEXT_TAB ||

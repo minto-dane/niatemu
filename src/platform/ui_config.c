@@ -41,7 +41,10 @@ void ui_config_defaults(UiConfig *config)
     default_keybinding(config, 7, 'z', UI_ACTION_PROMPT_PREVIOUS);
     default_keybinding(config, 8, 'x', UI_ACTION_PROMPT_NEXT);
     default_keybinding(config, 9, 'o', UI_ACTION_URL_HINTS);
-    config->keybinding_count = 10;
+    default_keybinding(config, 10, 0x10000004u, UI_ACTION_MOVE_TAB_LEFT);
+    default_keybinding(config, 11, 0x10000005u, UI_ACTION_MOVE_TAB_RIGHT);
+    config->keybindings[12] = (UiKeyBinding){.key = 0x10000006u, .modifiers = 0, .action = UI_ACTION_FULLSCREEN_TOGGLE};
+    config->keybinding_count = 13;
 }
 
 static char *trim(char *text)
@@ -107,6 +110,9 @@ static bool parse_action(const char *text, UiAction *action)
         {"prompt_previous", UI_ACTION_PROMPT_PREVIOUS},
         {"prompt_next", UI_ACTION_PROMPT_NEXT},
         {"url_hints", UI_ACTION_URL_HINTS},
+        {"move_tab_left", UI_ACTION_MOVE_TAB_LEFT},
+        {"move_tab_right", UI_ACTION_MOVE_TAB_RIGHT},
+        {"fullscreen_toggle", UI_ACTION_FULLSCREEN_TOGGLE},
     };
     for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
         if (strcmp(text, names[index].name) == 0) {
@@ -128,6 +134,9 @@ static bool parse_key_name(const char *text, uint32_t *key)
     else if (strcmp(text, "insert") == 0) *key = 0x10000001u;
     else if (strcmp(text, "right") == 0) *key = 0x10000002u;
     else if (strcmp(text, "left") == 0) *key = 0x10000003u;
+    else if (strcmp(text, "pageup") == 0) *key = 0x10000004u;
+    else if (strcmp(text, "pagedown") == 0) *key = 0x10000005u;
+    else if (strcmp(text, "f11") == 0) *key = 0x10000006u;
     else return false;
     return true;
 }
@@ -231,7 +240,7 @@ bool ui_config_load_file(UiConfig *config, const char *path)
                 memcpy(parsed.session_file, value, strlen(value) + 1u);
             }
         } else if (strcmp(key, "keybind") == 0) {
-            static const unsigned first_custom_marker = 10u;
+            static const unsigned first_custom_marker = 13u;
             if (parsed.keybinding_count == first_custom_marker &&
                 parsed.keybindings[0].action == UI_ACTION_VI_TOGGLE) {
                 parsed.keybinding_count = 0;

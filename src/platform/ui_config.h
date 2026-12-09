@@ -28,6 +28,9 @@ typedef enum UiAction {
     UI_ACTION_PROMPT_PREVIOUS,
     UI_ACTION_PROMPT_NEXT,
     UI_ACTION_URL_HINTS,
+    UI_ACTION_MOVE_TAB_LEFT,
+    UI_ACTION_MOVE_TAB_RIGHT,
+    UI_ACTION_FULLSCREEN_TOGGLE,
 } UiAction;
 
 typedef struct UiKeyBinding {
