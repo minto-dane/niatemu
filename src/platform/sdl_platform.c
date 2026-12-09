@@ -2049,14 +2049,14 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         int origin_y = (int)rects[index].row * cell_height;
         bool is_active = (unsigned)pane == active_index;
         draw_pane_frame(renderer, sessions[pane].terminal,
-                        is_active ? scroll_offset : 0,
+                        sessions[pane].ui.scroll_offset,
                         selection, ime, search, hyperlink_prompt, paste_prompt, url_hints, vi,
                         is_active ? notification : NULL,
                         is_active ? tab_bar : NULL,
                         origin_x, origin_y, content_rows, is_active);
         TermTerminal *pane_terminal = sessions[pane].terminal;
         if (term_screen(pane_terminal) == TERM_SCREEN_NORMAL) {
-            uint16_t pane_scroll = is_active ? scroll_offset : 0;
+            uint16_t pane_scroll = sessions[pane].ui.scroll_offset;
             size_t image_count = term_image_placement_count(pane_terminal);
             for (size_t image_index = 0; image_index < image_count; image_index++) {
                 TermImagePlacementInfo info;
