@@ -17,7 +17,7 @@ int main(void)
     const char *invalid_path = "/tmp/aegis-ui-invalid.ini";
     FILE *file = fopen(valid_path, "we");
     CHECK(file != NULL);
-    fputs("font_size=17\nforeground=#112233\nbackground=#f0e0d0\ncolor1=#010203\nscrollback_lines=4321\nbell=none\n", file);
+    fputs("font_size=17\nforeground=#112233\nbackground=#f0e0d0\ncolor1=#010203\nscrollback_lines=4321\nbell=none\nosc52=enabled\n", file);
     CHECK(fclose(file) == 0);
 
     UiConfig config;
@@ -29,6 +29,7 @@ int main(void)
     CHECK(config.palette[1][0] == 0x01 && config.palette[1][1] == 0x02 && config.palette[1][2] == 0x03);
     CHECK(config.scrollback_lines == 4321);
     CHECK(config.bell_mode == UI_BELL_NONE);
+    CHECK(config.osc52_mode == UI_OSC52_ENABLED);
 
     file = fopen(invalid_path, "we");
     CHECK(file != NULL);
@@ -38,6 +39,7 @@ int main(void)
     CHECK(!ui_config_load_file(&config, invalid_path));
     CHECK(config.font_size == 12);
     CHECK(config.scrollback_lines == 1000);
+    CHECK(config.osc52_mode == UI_OSC52_DISABLED);
 
     remove(valid_path);
     remove(invalid_path);

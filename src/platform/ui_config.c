@@ -18,6 +18,7 @@ void ui_config_defaults(UiConfig *config)
         },
         .scrollback_lines = 1000,
         .bell_mode = UI_BELL_VISUAL,
+        .osc52_mode = UI_OSC52_DISABLED,
     };
 }
 
@@ -105,6 +106,10 @@ bool ui_config_load_file(UiConfig *config, const char *path)
         } else if (strcmp(key, "bell") == 0) {
             if (strcmp(value, "visual") == 0) parsed.bell_mode = UI_BELL_VISUAL;
             else if (strcmp(value, "none") == 0) parsed.bell_mode = UI_BELL_NONE;
+            else valid = false;
+        } else if (strcmp(key, "osc52") == 0) {
+            if (strcmp(value, "disabled") == 0) parsed.osc52_mode = UI_OSC52_DISABLED;
+            else if (strcmp(value, "enabled") == 0) parsed.osc52_mode = UI_OSC52_ENABLED;
             else valid = false;
         }
         if (!valid) {

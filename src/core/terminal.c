@@ -2359,6 +2359,102 @@ static void sanitize_osc_text(const uint8_t *bytes, size_t length, char destinat
     destination[used] = '\0';
 }
 
+static int base64_value(uint8_t byte)
+{
+    if (byte >= 'A' && byte <= 'Z') return byte - 'A';
+    if (byte >= 'a' && byte <= 'z') return byte - 'a' + 26;
+    if (byte >= '0' && byte <= '9') return byte - '0' + 52;
+    if (byte == '+') return 62;
+    if (byte == '/') return 63;
+    return -1;
+}
+
+static bool decode_base64_strict(const uint8_t *input, size_t length,
+                                 char *output, size_t capacity, uint16_t *output_length)
+{
+    if (length % 4u != 0 || capacity == 0) return false;
+    size_t out = 0;
+    for (size_t group = 0; group < length; group += 4u) {
+        unsigned padding = 0;
+        if (input[group + 2u] == '=') padding++;
+        if (input[group + 3u] == '=') padding++;
+        if (padding != 0 && group + 4u != length) return false;
+        if (input[group + 2u] == '=' && input[group + 3u] != '=') return false;
+        int value[4] = {0, 0, 0, 0};
+        for (size_t i = 0; i < 4u - padding; i++) {
+            value[i] = base64_value(input[group + i]);
+            if (value[i] < 0) return false;
+        }
+        if (padding == 1 && (value[2] & 0x03) != 0) return false;
+        if (padding == 2 && (value[1] & 0x03) != 0) return false;
+        if (out + (3u - padding) + 1u > capacity) return false;
+        uint32_t triple = ((uint32_t)value[0] << 18) | ((uint32_t)value[1] << 12) |
+                          ((uint32_t)value[2] << 6) | (uint32_t)value[3];
+        output[out++] = (char)((triple >> 16) & 0xffu);
+        if (padding < 2) output[out++] = (char)((triple >> 8) & 0xffu);
+        if (padding < 1) output[out++] = (char)(triple & 0xffu);
+    }
+    output[out] = '\0';
+    *output_length = (uint16_t)out;
+    return true;
+}
+
+static bool valid_clipboard_utf8(const char *bytes, uint16_t length)
+{
+    TermUtf8Decoder decoder;
+    term_utf8_reset(&decoder);
+    for (uint16_t i = 0; i < length; i++) {
+        uint32_t scalar = 0;
+        TermUtf8Result result = term_utf8_feed(&decoder, (uint8_t)bytes[i], &scalar);
+        if (result == TERM_UTF8_INVALID || (result == TERM_UTF8_SCALAR && scalar == 0)) return false;
+    }
+    return decoder.needed == 0;
+}
+
+static void terminal_store_osc52(TermTerminal *terminal, const uint8_t *payload, size_t length)
+{
+    size_t separator = 0;
+    while (separator < length && payload[separator] != ';') separator++;
+    if (separator == length) return;
+
+    uint8_t targets = 0;
+    for (size_t i = 0; i < separator; i++) {
+        if (payload[i] == 'c') targets |= TERM_OSC52_TARGET_CLIPBOARD;
+        else if (payload[i] == 'p') targets |= TERM_OSC52_TARGET_PRIMARY;
+    }
+    if (targets == 0) return;
+
+    const uint8_t *encoded = payload + separator + 1;
+    size_t encoded_length = length - separator - 1;
+    if (encoded_length == 1 && encoded[0] == '?') return;
+    char decoded[TERM_OSC52_CAPACITY + 1u];
+    uint16_t decoded_length = 0;
+    if (!decode_base64_strict(encoded, encoded_length, decoded, sizeof(decoded), &decoded_length) ||
+        !valid_clipboard_utf8(decoded, decoded_length)) {
+        return;
+    }
+    memcpy(terminal->osc52_text, decoded, (size_t)decoded_length + 1u);
+    terminal->osc52_length = decoded_length;
+    terminal->osc52_targets = targets;
+    terminal->events |= TERM_EVENT_OSC52;
+}
+
+uint8_t term_osc52_targets(const TermTerminal *terminal)
+{
+    return terminal != NULL ? terminal->osc52_targets : 0;
+}
+
+size_t term_osc52_copy_text(const TermTerminal *terminal, char *destination, size_t capacity)
+{
+    if (terminal == NULL) return 0;
+    if (destination != NULL && capacity != 0) {
+        size_t amount = terminal->osc52_length < capacity - 1u ? terminal->osc52_length : capacity - 1u;
+        memcpy(destination, terminal->osc52_text, amount);
+        destination[amount] = '\0';
+    }
+    return terminal->osc52_length;
+}
+
 void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated)
 {
     if (truncated || length == 0) {
@@ -2384,6 +2480,8 @@ void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t l
     if (command == 0 || command == 2) {
         sanitize_osc_text(bytes + separator + 1, length - separator - 1, terminal->title);
         terminal->events |= TERM_EVENT_TITLE_CHANGED;
+    } else if (command == 52) {
+        terminal_store_osc52(terminal, bytes + separator + 1, length - separator - 1);
     } else if (command == 8) {
         const uint8_t *payload = bytes + separator + 1;
         size_t payload_length = length - separator - 1;

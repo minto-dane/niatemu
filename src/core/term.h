@@ -82,6 +82,7 @@ typedef enum TermEvent {
     TERM_EVENT_SCROLLBACK_CHANGED = 1u << 3,
     TERM_EVENT_TITLE_CHANGED = 1u << 4,
     TERM_EVENT_OUTPUT_OVERFLOW = 1u << 5,
+    TERM_EVENT_OSC52 = 1u << 6,
 } TermEvent;
 
 typedef enum TermMode {
@@ -105,6 +106,11 @@ typedef enum TermMode {
     TERM_MODE_REVERSE_WRAP = 1u << 17,
     TERM_MODE_REVERSE_WRAP_EXTENDED = 1u << 18,
 } TermMode;
+
+typedef enum TermOsc52Target {
+    TERM_OSC52_TARGET_CLIPBOARD = 1u << 0,
+    TERM_OSC52_TARGET_PRIMARY = 1u << 1,
+} TermOsc52Target;
 
 typedef enum TermCursorStyle {
     TERM_CURSOR_BLOCK = 0,
@@ -132,6 +138,8 @@ const TermCell *term_cell_at(const TermTerminal *terminal, uint16_t row, uint16_
 const char *term_cell_hyperlink(const TermTerminal *terminal, const TermCell *cell);
 size_t term_cell_grapheme(const TermTerminal *terminal, const TermCell *cell, uint32_t *scalars_out, size_t capacity);
 uint32_t term_take_events(TermTerminal *terminal);
+uint8_t term_osc52_targets(const TermTerminal *terminal);
+size_t term_osc52_copy_text(const TermTerminal *terminal, char *destination, size_t capacity);
 size_t term_take_output(TermTerminal *terminal, uint8_t *destination, size_t capacity);
 uint16_t term_scrollback_count(const TermTerminal *terminal);
 uint32_t term_scrollback_epoch(const TermTerminal *terminal);

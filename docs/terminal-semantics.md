@@ -58,7 +58,7 @@ Unsupported but well-formed sequences must be consumed without corrupting later 
 
 ## Security exclusions for the first milestone
 
-Clipboard-writing OSC, hyperlinks that launch external programs, image protocols, shell integration execution, and network access are disabled until their trust boundaries are separately specified.
+Hyperlinks that launch external programs require explicit confirmation. Clipboard-writing OSC 52 is disabled by default and can be explicitly enabled with `osc52=enabled`; clipboard-reading OSC 52 queries are not implemented because they disclose user data to the child process. Image protocols, shell integration execution, and network access remain disabled until their trust boundaries are separately specified.
 
 ## Screen buffers and modes
 
@@ -70,7 +70,7 @@ Mode state is explicit. Initially autowrap and cursor visibility are enabled. Pr
 
 The parser consumes CSI/OSC/DCS/APC/PM/SOS sequences as bounded strings or parameter/intermediate sequences. Malformed CSI sequences are ignored without discarding unrelated later printable input. Empty and colon-separated CSI subparameters retain distinct meanings where terminal semantics require them.
 
-Implemented mode-sensitive behavior includes autowrap, insert mode, origin mode, application cursor keys, cursor visibility/style, focus reporting, bracketed paste, mouse reporting, configurable tab stops, REP repetition of the preceding grapheme, ECMA HPA/HPR/VPA/VPR cursor-position aliases, and DEC special graphics. OSC title changes are bounded and sanitized; clipboard-writing OSC sequences are not implicitly trusted.
+Implemented mode-sensitive behavior includes autowrap, insert mode, origin mode, application cursor keys, cursor visibility/style, focus reporting, bracketed paste, mouse reporting, configurable tab stops, REP repetition of the preceding grapheme, ECMA HPA/HPR/VPA/VPR cursor-position aliases, and DEC special graphics. OSC title changes are bounded and sanitized. OSC 52 write payloads are limited to 2048 decoded bytes, require strict canonical base64 and valid non-NUL UTF-8, support only clipboard (`c`) and primary selection (`p`) targets, and are delivered to the window system only when explicitly enabled in UI configuration.
 
 ## Character protection and selective erasure
 

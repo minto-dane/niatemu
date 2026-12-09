@@ -9,6 +9,11 @@ typedef enum UiBellMode {
     UI_BELL_NONE,
 } UiBellMode;
 
+typedef enum UiOsc52Mode {
+    UI_OSC52_DISABLED = 0,
+    UI_OSC52_ENABLED,
+} UiOsc52Mode;
+
 typedef struct UiConfig {
     unsigned font_size;
     uint8_t foreground[3];
@@ -16,6 +21,7 @@ typedef struct UiConfig {
     uint8_t palette[16][3];
     unsigned scrollback_lines;
     UiBellMode bell_mode;
+    UiOsc52Mode osc52_mode;
 } UiConfig;
 
 void ui_config_defaults(UiConfig *config);

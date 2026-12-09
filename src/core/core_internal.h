@@ -16,6 +16,7 @@
 #define TERM_COMPOSED_HASH_SIZE 4096u
 #define TERM_HYPERLINK_POOL_SIZE 1024u
 #define TERM_HYPERLINK_CAPACITY 256u
+#define TERM_OSC52_CAPACITY 2048u
 #define TERM_COMPOSED_MAX_SCALARS 16u
 
 typedef enum TermParserState {
@@ -162,6 +163,9 @@ struct TermTerminal {
 
     uint8_t output[TERM_OUTPUT_CAPACITY];
     size_t output_length;
+    char osc52_text[TERM_OSC52_CAPACITY + 1u];
+    uint16_t osc52_length;
+    uint8_t osc52_targets;
     uint32_t events;
     char title[TERM_TITLE_CAPACITY];
 };

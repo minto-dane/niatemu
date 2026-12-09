@@ -1157,6 +1157,13 @@ int aegis_platform_run(int argc, char **argv)
         if ((events & TERM_EVENT_TITLE_CHANGED) != 0) {
             (void)SDL_SetWindowTitle(window, term_title(terminal));
         }
+        if ((events & TERM_EVENT_OSC52) != 0 && ui_config.osc52_mode == UI_OSC52_ENABLED) {
+            char clipboard_text[2049];
+            (void)term_osc52_copy_text(terminal, clipboard_text, sizeof(clipboard_text));
+            uint8_t targets = term_osc52_targets(terminal);
+            if ((targets & TERM_OSC52_TARGET_CLIPBOARD) != 0) (void)SDL_SetClipboardText(clipboard_text);
+            if ((targets & TERM_OSC52_TARGET_PRIMARY) != 0) (void)SDL_SetPrimarySelectionText(clipboard_text);
+        }
         if ((events & (TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCROLLBACK_CHANGED)) != 0) {
             dirty = true;
         }

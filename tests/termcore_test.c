@@ -118,6 +118,30 @@ static void test_invalid_utf8_becomes_replacement(void)
     term_free(terminal);
 }
 
+static void test_osc52_stores_bounded_validated_clipboard_request(void)
+{
+    TermTerminal *terminal = make_terminal(10, 2);
+    write_text(terminal, "\x1b]52;cp;aGVsbG8=\x07");
+    CHECK((term_take_events(terminal) & TERM_EVENT_OSC52) != 0);
+    CHECK(term_osc52_targets(terminal) == (TERM_OSC52_TARGET_CLIPBOARD | TERM_OSC52_TARGET_PRIMARY));
+    char text[16];
+    CHECK(term_osc52_copy_text(terminal, text, sizeof(text)) == 5);
+    CHECK(strcmp(text, "hello") == 0);
+    term_free(terminal);
+}
+
+static void test_osc52_rejects_invalid_base64_utf8_and_queries(void)
+{
+    TermTerminal *terminal = make_terminal(10, 2);
+    write_text(terminal, "\x1b]52;c;!!!!\x07");
+    CHECK((term_take_events(terminal) & TERM_EVENT_OSC52) == 0);
+    write_text(terminal, "\x1b]52;c;/w==\x07");
+    CHECK((term_take_events(terminal) & TERM_EVENT_OSC52) == 0);
+    write_text(terminal, "\x1b]52;c;?\x07");
+    CHECK((term_take_events(terminal) & TERM_EVENT_OSC52) == 0);
+    term_free(terminal);
+}
+
 static void test_ecma_horizontal_vertical_position_aliases(void)
 {
     TermTerminal *terminal = make_terminal(10, 6);
@@ -1264,6 +1288,8 @@ int main(void)
     test_scrollback_is_bounded();
     test_wide_utf8();
     test_invalid_utf8_becomes_replacement();
+    test_osc52_stores_bounded_validated_clipboard_request();
+    test_osc52_rejects_invalid_base64_utf8_and_queries();
     test_ecma_horizontal_vertical_position_aliases();
     test_stream_rectangle_attributes_wrap_and_skip_undrawn_cells();
     test_exact_rectangle_attributes_fill_undrawn_cells();
