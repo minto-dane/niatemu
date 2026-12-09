@@ -281,11 +281,11 @@ static void test_keyboard_action_and_newline_modes(void)
     write_text(terminal, "\x1b[2l");
     CHECK((term_modes(terminal) & TERM_MODE_KEYBOARD_LOCKED) == 0);
     write_text(terminal, "abc\x1b[20h\nX");
-    CHECK(term_cursor_column(terminal) == 1);
+    CHECK(term_cursor(terminal).column == 1);
     const TermCell *cell = term_view_cell_at(terminal, 1, 0, 0);
     CHECK(cell != NULL && cell->scalar == 'X');
     write_text(terminal, "\x1b[20l\x1b[2;4H\nY");
-    CHECK(term_cursor_column(terminal) == 4);
+    CHECK(term_cursor(terminal).column == 4);
     term_free(terminal);
 
     TermSpecialKeyOptions options = {
