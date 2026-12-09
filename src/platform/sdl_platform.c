@@ -32,6 +32,9 @@
 #include <string.h>
 
 #define INITIAL_COLUMNS 80u
+
+static uint16_t cfg_initial_columns = INITIAL_COLUMNS;
+static uint16_t cfg_initial_rows = 24u;
 #define INITIAL_ROWS 24u
 #define MAX_COLUMNS 160u
 #define MAX_ROWS 80u
@@ -2356,7 +2359,7 @@ static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRender
     TermRendererConfig renderer_config;
     renderer_config_from_ui(ui_config, &renderer_config);
     uint16_t current_columns = 0;
-    uint16_t current_rows = INITIAL_ROWS;
+    uint16_t current_rows = cfg_initial_rows;
     for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
         if (sessions[index].active) {
             current_columns = term_columns(sessions[index].terminal);
@@ -2474,6 +2477,8 @@ int aegis_platform_run(int argc, char **argv)
     if (!ui_config_load_default(&ui_config) && explicit_config != NULL && *explicit_config != '\0') {
         fprintf(stderr, "invalid configuration file '%s'; using defaults\n", explicit_config);
     }
+    cfg_initial_columns = (uint16_t)ui_config.window_columns;
+    cfg_initial_rows = (uint16_t)ui_config.window_rows;
 
     FILE *history_file = NULL;
     if (ui_config.history_file[0] != '\0') {
@@ -2517,8 +2522,8 @@ int aegis_platform_run(int argc, char **argv)
     }
 
     TermConfig config = {
-        .columns = INITIAL_COLUMNS,
-        .rows = INITIAL_ROWS,
+        .columns = cfg_initial_columns,
+        .rows = cfg_initial_rows,
         .max_columns = MAX_COLUMNS,
         .max_rows = MAX_ROWS,
         .scrollback_lines = (uint16_t)ui_config.scrollback_lines,
@@ -2534,7 +2539,7 @@ int aegis_platform_run(int argc, char **argv)
 
     TermRendererConfig renderer_config;
     renderer_config_from_ui(&ui_config, &renderer_config);
-    TermRenderer *renderer = term_renderer_new_configured(INITIAL_COLUMNS, INITIAL_ROWS + 1u, &renderer_config);
+    TermRenderer *renderer = term_renderer_new_configured(cfg_initial_columns, (uint16_t)(cfg_initial_rows + 1u), &renderer_config);
     if (renderer == NULL) {
         fprintf(stderr, "failed to create renderer\n");
         term_free(terminal);
@@ -2560,17 +2565,17 @@ int aegis_platform_run(int argc, char **argv)
     bool initial_spawned;
     if (ui_config.serial_device[0] != '\0') {
         initial_spawned = session_broker_available &&
-            session_broker_spawn_serial(&session_broker, &pty, INITIAL_COLUMNS, INITIAL_ROWS, ui_config.serial_device);
+            session_broker_spawn_serial(&session_broker, &pty, cfg_initial_columns, cfg_initial_rows, ui_config.serial_device);
         if (!initial_spawned) {
             fprintf(stderr, "failed to open serial device '%s'\n", ui_config.serial_device);
         }
     } else if (g_integration_command[0] != '\0') {
-        initial_spawned = posix_pty_spawn_command(&pty, g_integration_command, INITIAL_COLUMNS, INITIAL_ROWS, initial_working_directory);
+        initial_spawned = posix_pty_spawn_command(&pty, g_integration_command, cfg_initial_columns, cfg_initial_rows, initial_working_directory);
         if (!initial_spawned) {
             fprintf(stderr, "failed to spawn integrated shell on PTY\n");
         }
     } else {
-        initial_spawned = posix_pty_spawn_cwd(&pty, shell, INITIAL_COLUMNS, INITIAL_ROWS, initial_working_directory);
+        initial_spawned = posix_pty_spawn_cwd(&pty, shell, cfg_initial_columns, cfg_initial_rows, initial_working_directory);
         if (!initial_spawned) {
             fprintf(stderr, "failed to spawn shell on PTY\n");
         }
@@ -2731,7 +2736,7 @@ int aegis_platform_run(int argc, char **argv)
                     TermConfig pane_config = config;
                     if (!terminal_session_create(&sessions[session_slot], &pane_config, &ui_config,
                                                  &session_broker, &pty_hub,
-                                                 INITIAL_COLUMNS, INITIAL_ROWS, directory, NULL)) {
+                                                 cfg_initial_columns, cfg_initial_rows, directory, NULL)) {
                         break;
                     }
                 }
@@ -2794,8 +2799,8 @@ int aegis_platform_run(int argc, char **argv)
     }
     int pending_switch = -1;
     bool pending_close = false;
-    uint16_t content_columns = INITIAL_COLUMNS;
-    uint16_t content_rows = INITIAL_ROWS;
+    uint16_t content_columns = cfg_initial_columns;
+    uint16_t content_rows = cfg_initial_rows;
     sync_all_tab_layouts(tabs, sessions, content_columns, content_rows);
 
     bool running = true;
