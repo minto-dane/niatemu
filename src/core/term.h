@@ -112,6 +112,7 @@ typedef enum TermEvent {
     TERM_EVENT_OSC52 = 1u << 6,
     TERM_EVENT_COLOR_CHANGED = 1u << 7,
     TERM_EVENT_SIZE_CHANGED = 1u << 8,
+    TERM_EVENT_NOTIFICATION = 1u << 9,
 } TermEvent;
 
 typedef uint64_t TermMode;
@@ -184,6 +185,7 @@ const char *term_cell_hyperlink(const TermTerminal *terminal, const TermCell *ce
 size_t term_cell_grapheme(const TermTerminal *terminal, const TermCell *cell, uint32_t *scalars_out, size_t capacity);
 uint32_t term_take_events(TermTerminal *terminal);
 uint8_t term_osc52_targets(const TermTerminal *terminal);
+size_t term_notification_copy_text(const TermTerminal *terminal, char *destination, size_t capacity);
 size_t term_osc52_copy_text(const TermTerminal *terminal, char *destination, size_t capacity);
 size_t term_take_output(TermTerminal *terminal, uint8_t *destination, size_t capacity);
 uint16_t term_scrollback_count(const TermTerminal *terminal);

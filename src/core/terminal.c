@@ -3219,6 +3219,16 @@ static void terminal_store_osc52(TermTerminal *terminal, const uint8_t *payload,
     terminal->events |= TERM_EVENT_OSC52;
 }
 
+size_t term_notification_copy_text(const TermTerminal *terminal, char *destination, size_t capacity)
+{
+    if (terminal == NULL || destination == NULL || capacity == 0) return 0;
+    size_t length = strlen(terminal->notification_text);
+    if (length >= capacity) length = capacity - 1u;
+    memcpy(destination, terminal->notification_text, length);
+    destination[length] = '\0';
+    return length;
+}
+
 uint8_t term_osc52_targets(const TermTerminal *terminal)
 {
     return terminal != NULL ? terminal->osc52_targets : 0;
@@ -3455,6 +3465,18 @@ void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t l
                 terminal->prompt_marks[terminal->prompt_mark_count - 1u] != logical_row) {
                 terminal->prompt_marks[terminal->prompt_mark_count++] = logical_row;
             }
+        }
+    } else if (command == 9) {
+        sanitize_osc_text(bytes + separator + 1, length - separator - 1, terminal->notification_text);
+        terminal->events |= TERM_EVENT_NOTIFICATION;
+    } else if (command == 777) {
+        const uint8_t *payload = bytes + separator + 1;
+        size_t payload_length = length - separator - 1;
+        const char prefix[] = "notify;";
+        if (payload_length > sizeof(prefix) - 1u && memcmp(payload, prefix, sizeof(prefix) - 1u) == 0) {
+            sanitize_osc_text(payload + sizeof(prefix) - 1u,
+                              payload_length - (sizeof(prefix) - 1u), terminal->notification_text);
+            terminal->events |= TERM_EVENT_NOTIFICATION;
         }
     } else if (command == 52) {
         terminal_store_osc52(terminal, bytes + separator + 1, length - separator - 1);

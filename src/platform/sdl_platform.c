@@ -710,7 +710,7 @@ static SDL_Texture *presenter_create_texture(Presenter *presenter, TermRenderer 
                              term_renderer_pixel_height(renderer));
 }
 
-static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search, const HyperlinkPrompt *hyperlink_prompt, bool bell_flash)
+static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search, const HyperlinkPrompt *hyperlink_prompt, const char *notification, bool bell_flash)
 {
     if (!term_renderer_draw_scrolled(renderer, terminal, scroll_offset)) {
         return false;
@@ -748,6 +748,17 @@ static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *
                                  20, 50, 90, 190);
         char line[320];
         int length = snprintf(line, sizeof(line), "Open hyperlink? [y/N] %s", hyperlink_prompt->uri);
+        if (length > 0) {
+            term_renderer_draw_preedit(renderer, 0, row, line);
+        }
+    }
+    if (notification != NULL && notification[0] != '\0') {
+        int row = (int)(term_rows(terminal) - 1u) * term_renderer_cell_height(renderer);
+        term_renderer_blend_rect(renderer, 0, row,
+                                 term_renderer_pixel_width(renderer), term_renderer_cell_height(renderer),
+                                 40, 40, 40, 210);
+        char line[280];
+        int length = snprintf(line, sizeof(line), "Notification: %s", notification);
         if (length > 0) {
             term_renderer_draw_preedit(renderer, 0, row, line);
         }
@@ -969,6 +980,8 @@ int aegis_platform_run(int argc, char **argv)
     SearchState search = {0};
     bool ime_key_suppresses_text = false;
     unsigned bell_flash_frames = 0;
+    unsigned notification_frames = 0;
+    char notification[256] = {0};
     bool blink_visible = true;
     HyperlinkPrompt hyperlink_prompt = {0};
     while (running) {
@@ -1243,8 +1256,22 @@ int aegis_platform_run(int argc, char **argv)
             scroll_offset = 0;
             dirty = true;
         }
-        if ((events & TERM_EVENT_BELL) != 0 && ui_config.bell_mode == UI_BELL_VISUAL) {
-            bell_flash_frames = 2;
+        if ((events & TERM_EVENT_BELL) != 0) {
+            if ((term_modes(terminal) & TERM_MODE_BELL_URGENT) != 0) {
+                (void)SDL_FlashWindow(window, SDL_FLASH_UNTIL_FOCUSED);
+            }
+            if ((term_modes(terminal) & TERM_MODE_BELL_RAISES_WINDOW) != 0) {
+                (void)SDL_RaiseWindow(window);
+            }
+            if (ui_config.bell_mode == UI_BELL_VISUAL) {
+                bell_flash_frames = 2;
+                dirty = true;
+            }
+        }
+        if ((events & TERM_EVENT_NOTIFICATION) != 0) {
+            (void)term_notification_copy_text(terminal, notification, sizeof(notification));
+            notification_frames = 12;
+            (void)SDL_FlashWindow(window, SDL_FLASH_BRIEFLY);
             dirty = true;
         }
         if ((events & TERM_EVENT_TITLE_CHANGED) != 0) {
@@ -1305,13 +1332,17 @@ int aegis_platform_run(int argc, char **argv)
                 .h = term_renderer_cell_height(renderer),
             };
             (void)SDL_SetTextInputArea(window, &input_area, cursor_x);
-            if (!present(&presenter, renderer, terminal, scroll_offset, &selection, &ime, &search, &hyperlink_prompt, bell_flash_frames != 0)) {
+            if (!present(&presenter, renderer, terminal, scroll_offset, &selection, &ime, &search, &hyperlink_prompt, notification_frames != 0 ? notification : NULL, bell_flash_frames != 0)) {
                 fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());
                 running = false;
             }
             dirty = false;
             if (bell_flash_frames != 0) {
                 bell_flash_frames--;
+                dirty = true;
+            }
+            if (notification_frames != 0) {
+                notification_frames--;
                 dirty = true;
             }
         }

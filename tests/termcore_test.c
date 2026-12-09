@@ -288,6 +288,23 @@ static void test_shell_integration_prompt_marks(void)
     term_free(terminal);
 }
 
+static void test_desktop_notifications(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\x1b]9;build finished\x07");
+    CHECK((term_take_events(terminal) & TERM_EVENT_NOTIFICATION) != 0);
+    char text[256];
+    (void)term_notification_copy_text(terminal, text, sizeof(text));
+    CHECK(strcmp(text, "build finished") == 0);
+    write_text(terminal, "\x1b]777;notify;tests;passed\x07");
+    (void)term_notification_copy_text(terminal, text, sizeof(text));
+    CHECK(strcmp(text, "tests;passed") == 0);
+    write_text(terminal, "\x1b]9;bad\x1btext\x07");
+    (void)term_notification_copy_text(terminal, text, sizeof(text));
+    CHECK(strcmp(text, "badtext") == 0);
+    term_free(terminal);
+}
+
 static void test_palette_color_stack(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -1852,6 +1869,7 @@ int main(void)
     test_sgr21_double_underline();
     test_overline_sgr_attribute();
     test_shell_integration_prompt_marks();
+    test_desktop_notifications();
     test_palette_color_stack();
     test_rectangle_sgr_report();
     test_decscpp_column_selection();

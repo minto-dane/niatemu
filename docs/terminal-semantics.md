@@ -209,3 +209,5 @@ XTREPORTSGR (`CSI Pt ; Pl ; Pb ; Pr # |`) reports the rendition common to every 
 XTPUSHCOLORS/XTPOPCOLORS maintain xterm's bounded ten-entry palette stack. Entries snapshot the full ANSI palette plus dynamic foreground, background, and cursor colors. Parameters 1-10 address slots directly; omitted or zero values push/pop the current stack position. XTREPORTCOLORS reports current and maximum used positions as `CSI ? used ; last # Q`. Stack storage is allocated lazily so terminals that never use the feature do not pay its memory cost.
 
 OSC 133;A shell-integration prompt starts are recorded in a bounded 256-entry prompt-mark list using logical scrollback rows. Ctrl+Shift+Z jumps to the previous prompt and Ctrl+Shift+X to the next prompt. Marks are volatile and approximate after resize/reflow or scrollback eviction; they are navigation state, not persistent session history.
+
+OSC 9 notifications and OSC 777 `notify;title;body` notifications are sanitized into a bounded 255-byte text and shown as a transient local overlay. Control characters are stripped. The overlay is informational only and never executes commands or opens URIs.
