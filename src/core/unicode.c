@@ -1,7 +1,10 @@
 #include "core/unicode.h"
 
+#ifndef TERM_CBMC_MINIMAL
 #include <utf8proc.h>
+#endif
 
+#ifndef TERM_CBMC_MINIMAL
 /* Ambiguous-width ranges are derived from Unicode EastAsianWidth-14.0.0.
    Unicode license: licenses/unicode-license.txt. */
 static bool ambiguous_width(uint32_t scalar)
@@ -203,6 +206,8 @@ bool term_unicode_ambiguous_width(uint32_t scalar)
     return ambiguous_width(scalar);
 }
 
+#endif
+
 void term_utf8_reset(TermUtf8Decoder *decoder)
 {
     decoder->scalar = 0;
@@ -271,6 +276,7 @@ TermUtf8Result term_utf8_feed(TermUtf8Decoder *decoder, uint8_t byte, uint32_t *
     return invalid ? TERM_UTF8_INVALID : TERM_UTF8_SCALAR;
 }
 
+#ifndef TERM_CBMC_MINIMAL
 int term_unicode_width(uint32_t scalar)
 {
     if (scalar >= 0x20u && scalar < 0x7fu) {
@@ -281,6 +287,8 @@ int term_unicode_width(uint32_t scalar)
     }
     return utf8proc_charwidth((utf8proc_int32_t)scalar);
 }
+
+#endif
 
 size_t term_utf8_encode(uint32_t scalar, uint8_t destination[4])
 {

@@ -12,13 +12,13 @@ if [ ! -d "$SRC/SDL3-3.4.22" ]; then
     mkdir -p "$SRC/SDL3-3.4.22"
     tar -xzf "$SRC/SDL3-3.4.22.tar.gz" -C "$SRC/SDL3-3.4.22" --strip-components=1
 fi
-cmake -S "$SRC/SDL3-3.4.22" -B "$DEPS/sdl3-build-nogl" \
+cmake -S "$SRC/SDL3-3.4.22" -B "$DEPS/sdl3-build" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX="$DEPS/sdl3-nogl" \
+    -DCMAKE_INSTALL_PREFIX="$DEPS/sdl3" \
     -DSDL_AUDIO=OFF -DSDL_CAMERA=OFF -DSDL_HAPTIC=OFF -DSDL_JOYSTICK=OFF \
-    -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_SENSOR=OFF -DSDL_VULKAN=OFF
-cmake --build "$DEPS/sdl3-build-nogl" --parallel
-cmake --install "$DEPS/sdl3-build-nogl"
+    -DSDL_OPENGL=ON -DSDL_OPENGLES=ON -DSDL_SENSOR=OFF -DSDL_VULKAN=OFF
+cmake --build "$DEPS/sdl3-build" --parallel
+cmake --install "$DEPS/sdl3-build"
 
 if [ ! -f "$SRC/fcft-3.3.3.tar.gz" ]; then
     wget -q https://codeberg.org/dnkl/fcft/archive/3.3.3.tar.gz -O "$SRC/fcft-3.3.3.tar.gz"
@@ -35,8 +35,14 @@ meson setup "$DEPS/fcft-build" "$SRC/fcft" \
 meson compile -C "$DEPS/fcft-build"
 meson install -C "$DEPS/fcft-build"
 
+mkdir -p "$DEPS/tla"
+if [ ! -f "$DEPS/tla/tla2tools.jar" ]; then
+    wget -q https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -O "$DEPS/tla/tla2tools.jar"
+fi
+echo '28db9aefb82351b746c3d87cfab58a9c82ae704ebcc9ee7544b79e68462d6f1b  '"$DEPS/tla/tla2tools.jar" | sha256sum -c - >/dev/null
+
 FCFT_PKGCONFIG_DIR=$(dirname "$(find "$DEPS/fcft-shaped" -name fcft.pc | head -n 1)")
-SDL_PKGCONFIG_DIR=$(dirname "$(find "$DEPS/sdl3-nogl" -name sdl3.pc | head -n 1)")
+SDL_PKGCONFIG_DIR=$(dirname "$(find "$DEPS/sdl3" -name sdl3.pc | head -n 1)")
 FCFT_LIBDIR=$(dirname "$FCFT_PKGCONFIG_DIR")
 SDL_LIBDIR=$(dirname "$SDL_PKGCONFIG_DIR")
 

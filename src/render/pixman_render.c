@@ -341,6 +341,43 @@ static void draw_cell_text(TermRenderer *renderer, const TermTerminal *terminal,
     }
 }
 
+
+void term_renderer_blend_rect(TermRenderer *renderer, int x, int y, int width, int height,
+                              uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha)
+{
+    if (renderer == NULL || width <= 0 || height <= 0 || alpha == 0) {
+        return;
+    }
+    if (x < 0) {
+        width += x;
+        x = 0;
+    }
+    if (y < 0) {
+        height += y;
+        y = 0;
+    }
+    if (x + width > renderer->width) width = renderer->width - x;
+    if (y + height > renderer->height) height = renderer->height - y;
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    renderer->overlay_dirty = true;
+    unsigned inverse = 255u - alpha;
+    for (int row = y; row < y + height; row++) {
+        uint32_t *pixel = renderer->pixels + (size_t)row * (size_t)renderer->width + x;
+        for (int column = 0; column < width; column++, pixel++) {
+            uint32_t old = *pixel;
+            unsigned old_r = (old >> 16) & 0xffu;
+            unsigned old_g = (old >> 8) & 0xffu;
+            unsigned old_b = old & 0xffu;
+            unsigned out_r = ((unsigned)red * alpha + old_r * inverse) / 255u;
+            unsigned out_g = ((unsigned)green * alpha + old_g * inverse) / 255u;
+            unsigned out_b = ((unsigned)blue * alpha + old_b * inverse) / 255u;
+            *pixel = 0xff000000u | ((uint32_t)out_r << 16) | ((uint32_t)out_g << 8) | (uint32_t)out_b;
+        }
+    }
+}
+
 void term_renderer_draw_preedit(TermRenderer *renderer, int x, int y, const char *text)
 {
     if (renderer == NULL || text == NULL || text[0] == '\0') {
@@ -552,7 +589,7 @@ bool term_renderer_draw(TermRenderer *renderer, const TermTerminal *terminal)
     return term_renderer_draw_scrolled(renderer, terminal, 0);
 }
 
-const uint32_t *term_renderer_pixels(const TermRenderer *renderer)
+uint32_t *term_renderer_pixels(TermRenderer *renderer)
 {
     return renderer->pixels;
 }

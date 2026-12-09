@@ -41,3 +41,7 @@ The GUI now uses a blocking-`poll` PTY reader thread plus a bounded 256 KiB sing
 After adding bounded reference-counted grapheme storage and utf8proc segmentation, five consecutive `./build/bench-core` runs on the same VM produced a noisy range of about 17.5–28.7 MiB/s. A later 100,000-iteration run wrote 7,300,000 bytes in about 0.24 seconds (about 29 MiB/s) with 99% CPU and maximum RSS 4992 KiB. The large spread is currently machine noise; no stronger performance claim is made. This regression versus the pre-grapheme 44–46 MiB/s baseline is a known optimization target, not accepted as final.
 
 GUI memory after loading color emoji shaping remained low in the same manually measured window: RSS about 16.7 MiB, PSS about 10.5 MiB.
+
+## 2026-12-09 presentation-path memory observation
+
+With `SDL_FRAMEBUFFER_ACCELERATION=0`, the X11 pixman framebuffer path remained at about 15.8 MiB RSS and two threads even when linked against an SDL build that contains OpenGL support. The Wayland fallback cannot use an SDL software window framebuffer because SDL's Wayland backend does not implement one; on this VM it initializes the accelerated renderer and, under headless Weston/software GL, reached about 109 MiB RSS with driver helper threads. This is a platform dependency cost rather than terminal-core allocation, but it is a significant unresolved memory regression for Wayland.

@@ -113,3 +113,28 @@ if sdl3.found() and fcft.found() and pixman.found()
 else
   message('GUI executable disabled: requires sdl3, fcft, and pixman-1')
 endif
+
+cbmc_prog = find_program('cbmc', required: false)
+if cbmc_prog.found()
+  test('CBMC UTF-8 semantics and mutant detection',
+    find_program('verification/verify_cbmc.sh'),
+    timeout: 120,
+  )
+endif
+
+fs = import('fs')
+java_prog = find_program('java', required: false)
+if java_prog.found() and fs.is_file(meson.project_source_root() / '.deps/tla/tla2tools.jar')
+  test('TLA+ stream ordering and mutant detection',
+    find_program('verification/verify_tla.sh'),
+    timeout: 120,
+  )
+endif
+
+weston_prog = find_program('weston', required: false)
+if weston_prog.found()
+  test('Wayland runtime smoke',
+    find_program('tests/verify_wayland.sh'),
+    timeout: 15,
+  )
+endif

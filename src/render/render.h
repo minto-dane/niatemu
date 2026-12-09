@@ -16,8 +16,10 @@ bool term_renderer_resize(TermRenderer *renderer, uint16_t columns, uint16_t row
 bool term_renderer_draw(TermRenderer *renderer, const TermTerminal *terminal);
 bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset);
 
+void term_renderer_blend_rect(TermRenderer *renderer, int x, int y, int width, int height,
+                                 uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha);
 void term_renderer_draw_preedit(TermRenderer *renderer, int x, int y, const char *text);
-const uint32_t *term_renderer_pixels(const TermRenderer *renderer);
+uint32_t *term_renderer_pixels(TermRenderer *renderer);
 size_t term_renderer_pitch(const TermRenderer *renderer);
 int term_renderer_pixel_width(const TermRenderer *renderer);
 int term_renderer_pixel_height(const TermRenderer *renderer);

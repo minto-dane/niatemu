@@ -53,6 +53,13 @@ typedef struct SearchState {
     uint32_t match_line;
 } SearchState;
 
+typedef struct Presenter {
+    SDL_Window *window;
+    SDL_Renderer *renderer;
+    SDL_Texture *texture;
+    bool use_window_surface;
+} Presenter;
+
 
 static void write_bytes(PosixPty *pty, const void *bytes, size_t length)
 {
@@ -394,7 +401,7 @@ static void update_search(TermTerminal *terminal, SearchState *search, uint16_t 
     }
 }
 
-static void render_search_overlay(SDL_Renderer *sdl_renderer, TermRenderer *renderer,
+static void render_search_overlay(TermRenderer *renderer,
                                   TermTerminal *terminal, const SearchState *search,
                                   uint16_t scroll_offset)
 {
@@ -407,36 +414,32 @@ static void render_search_overlay(SDL_Renderer *sdl_renderer, TermRenderer *rend
         return;
     }
     uint32_t row = search->match_line - top;
-    (void)SDL_SetRenderDrawBlendMode(sdl_renderer, SDL_BLENDMODE_BLEND);
-    (void)SDL_SetRenderDrawColor(sdl_renderer, 220, 180, 40, 70);
-    SDL_FRect rect = {
-        .x = 0.0f,
-        .y = (float)row * (float)term_renderer_cell_height(renderer),
-        .w = (float)term_renderer_pixel_width(renderer),
-        .h = (float)term_renderer_cell_height(renderer),
-    };
-    (void)SDL_RenderFillRect(sdl_renderer, &rect);
+    term_renderer_blend_rect(renderer, 0,
+                             (int)row * term_renderer_cell_height(renderer),
+                             term_renderer_pixel_width(renderer),
+                             term_renderer_cell_height(renderer),
+                             220, 180, 40, 70);
 }
 
 static void normalized_selection(const SelectionState *selection,
                                  uint16_t *start_row, uint16_t *start_column,
                                  uint16_t *end_row, uint16_t *end_column)
 {
-    *start_row = selection->anchor_row;
-    *start_column = selection->anchor_column;
-    *end_row = selection->current_row;
-    *end_column = selection->current_column;
-    if (*start_row > *end_row || (*start_row == *end_row && *start_column > *end_column)) {
-        uint16_t row = *start_row;
-        uint16_t column = *start_column;
-        *start_row = *end_row;
-        *start_column = *end_column;
-        *end_row = row;
-        *end_column = column;
+    if (selection->anchor_row < selection->current_row ||
+        (selection->anchor_row == selection->current_row && selection->anchor_column <= selection->current_column)) {
+        *start_row = selection->anchor_row;
+        *start_column = selection->anchor_column;
+        *end_row = selection->current_row;
+        *end_column = selection->current_column;
+    } else {
+        *start_row = selection->current_row;
+        *start_column = selection->current_column;
+        *end_row = selection->anchor_row;
+        *end_column = selection->anchor_column;
     }
 }
 
-static void render_selection_overlay(SDL_Renderer *sdl_renderer, TermRenderer *renderer,
+static void render_selection_overlay(TermRenderer *renderer,
                                      TermTerminal *terminal, const SelectionState *selection)
 {
     if (!selection->active) {
@@ -444,37 +447,50 @@ static void render_selection_overlay(SDL_Renderer *sdl_renderer, TermRenderer *r
     }
     uint16_t start_row, start_column, end_row, end_column;
     normalized_selection(selection, &start_row, &start_column, &end_row, &end_column);
-    (void)SDL_SetRenderDrawBlendMode(sdl_renderer, SDL_BLENDMODE_BLEND);
-    (void)SDL_SetRenderDrawColor(sdl_renderer, 70, 120, 220, 90);
     int cell_width = term_renderer_cell_width(renderer);
     int cell_height = term_renderer_cell_height(renderer);
     for (uint16_t row = start_row; row <= end_row; row++) {
         uint16_t first = row == start_row ? start_column : 0;
         uint16_t last = row == end_row ? end_column : (uint16_t)(term_columns(terminal) - 1);
-        SDL_FRect rect = {
-            .x = (float)first * (float)cell_width,
-            .y = (float)row * (float)cell_height,
-            .w = (float)(last - first + 1) * (float)cell_width,
-            .h = (float)cell_height,
-        };
-        (void)SDL_RenderFillRect(sdl_renderer, &rect);
+        term_renderer_blend_rect(renderer,
+                                 (int)first * cell_width,
+                                 (int)row * cell_height,
+                                 (int)(last - first + 1) * cell_width,
+                                 cell_height,
+                                 70, 120, 220, 90);
         if (row == UINT16_MAX) break;
     }
 }
 
-static SDL_Texture *create_texture(SDL_Renderer *renderer, TermRenderer *term_renderer)
+
+static void presenter_destroy(Presenter *presenter)
 {
-    return SDL_CreateTexture(renderer,
-                             SDL_PIXELFORMAT_ARGB8888,
-                             SDL_TEXTUREACCESS_STREAMING,
-                             term_renderer_pixel_width(term_renderer),
-                             term_renderer_pixel_height(term_renderer));
+    if (presenter->texture != NULL) {
+        SDL_DestroyTexture(presenter->texture);
+        presenter->texture = NULL;
+    }
+    if (presenter->renderer != NULL) {
+        SDL_DestroyRenderer(presenter->renderer);
+        presenter->renderer = NULL;
+    }
 }
 
-static void present(SDL_Renderer *sdl_renderer, SDL_Texture *texture, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search)
+static SDL_Texture *presenter_create_texture(Presenter *presenter, TermRenderer *renderer)
+{
+    if (presenter->renderer == NULL) {
+        return NULL;
+    }
+    return SDL_CreateTexture(presenter->renderer,
+                             SDL_PIXELFORMAT_ARGB8888,
+                             SDL_TEXTUREACCESS_STREAMING,
+                             term_renderer_pixel_width(renderer),
+                             term_renderer_pixel_height(renderer));
+}
+
+static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search)
 {
     if (!term_renderer_draw_scrolled(renderer, terminal, scroll_offset)) {
-        return;
+        return false;
     }
     TermCellPoint cursor = term_cursor(terminal);
     int cursor_pixel_x = (int)cursor.column * term_renderer_cell_width(renderer);
@@ -502,15 +518,40 @@ static void present(SDL_Renderer *sdl_renderer, SDL_Texture *texture, TermRender
                                        row * term_renderer_cell_height(renderer), line);
         }
     }
-    (void)SDL_UpdateTexture(texture,
-                            NULL,
-                            term_renderer_pixels(renderer),
-                            (int)term_renderer_pitch(renderer));
-    (void)SDL_RenderClear(sdl_renderer);
-    (void)SDL_RenderTexture(sdl_renderer, texture, NULL, NULL);
-    render_selection_overlay(sdl_renderer, renderer, terminal, selection);
-    render_search_overlay(sdl_renderer, renderer, terminal, search, scroll_offset);
-    (void)SDL_RenderPresent(sdl_renderer);
+    render_selection_overlay(renderer, terminal, selection);
+    render_search_overlay(renderer, terminal, search, scroll_offset);
+
+    if (presenter->use_window_surface) {
+        SDL_Surface *window_surface = SDL_GetWindowSurface(presenter->window);
+        if (window_surface == NULL) {
+            return false;
+        }
+        SDL_Surface *source = SDL_CreateSurfaceFrom(term_renderer_pixel_width(renderer),
+                                                    term_renderer_pixel_height(renderer),
+                                                    SDL_PIXELFORMAT_ARGB8888,
+                                                    term_renderer_pixels(renderer),
+                                                    (int)term_renderer_pitch(renderer));
+        if (source == NULL) {
+            return false;
+        }
+        bool copied = SDL_BlitSurface(source, NULL, window_surface, NULL);
+        SDL_DestroySurface(source);
+        return copied && SDL_UpdateWindowSurface(presenter->window);
+    }
+
+    if (presenter->renderer == NULL || presenter->texture == NULL) {
+        return false;
+    }
+    if (!SDL_UpdateTexture(presenter->texture, NULL,
+                           term_renderer_pixels(renderer),
+                           (int)term_renderer_pitch(renderer))) {
+        return false;
+    }
+    if (!SDL_RenderClear(presenter->renderer) ||
+        !SDL_RenderTexture(presenter->renderer, presenter->texture, NULL, NULL)) {
+        return false;
+    }
+    return SDL_RenderPresent(presenter->renderer);
 }
 
 static void wake_sdl_event_loop(void *userdata)
@@ -559,6 +600,7 @@ int aegis_platform_run(int argc, char **argv)
         return 1;
     }
 
+    (void)SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         posix_pty_close(&pty);
@@ -581,12 +623,15 @@ int aegis_platform_run(int argc, char **argv)
         return 1;
     }
 
-    SDL_Renderer *sdl_renderer = SDL_CreateRenderer(window, SDL_SOFTWARE_RENDERER);
-    SDL_Texture *texture = create_texture(sdl_renderer, renderer);
-    if (sdl_renderer == NULL || texture == NULL) {
-        fprintf(stderr, "SDL renderer setup failed: %s\n", SDL_GetError());
-        SDL_DestroyTexture(texture);
-        SDL_DestroyRenderer(sdl_renderer);
+    Presenter presenter = {.window = window};
+    presenter.use_window_surface = SDL_GetWindowSurface(window) != NULL;
+    if (!presenter.use_window_surface) {
+        presenter.renderer = SDL_CreateRenderer(window, NULL);
+        presenter.texture = presenter_create_texture(&presenter, renderer);
+    }
+    if (!presenter.use_window_surface && (presenter.renderer == NULL || presenter.texture == NULL)) {
+        fprintf(stderr, "SDL presentation setup failed: %s\n", SDL_GetError());
+        presenter_destroy(&presenter);
         SDL_DestroyWindow(window);
         SDL_Quit();
         posix_pty_close(&pty);
@@ -602,8 +647,7 @@ int aegis_platform_run(int argc, char **argv)
     if (pty_event_type == (uint32_t)-1 || stream == NULL) {
         fprintf(stderr, "failed to initialize PTY stream\n");
         free(stream);
-        SDL_DestroyTexture(texture);
-        SDL_DestroyRenderer(sdl_renderer);
+        presenter_destroy(&presenter);
         SDL_DestroyWindow(window);
         SDL_Quit();
         posix_pty_close(&pty);
@@ -615,8 +659,7 @@ int aegis_platform_run(int argc, char **argv)
     if (!pty_reader_start(&reader, &pty, stream, wake_sdl_event_loop, &pty_event_type)) {
         fprintf(stderr, "failed to start PTY reader\n");
         free(stream);
-        SDL_DestroyTexture(texture);
-        SDL_DestroyRenderer(sdl_renderer);
+        presenter_destroy(&presenter);
         SDL_DestroyWindow(window);
         SDL_Quit();
         posix_pty_close(&pty);
@@ -629,8 +672,7 @@ int aegis_platform_run(int argc, char **argv)
         fprintf(stderr, "required platform sandbox could not be enabled\n");
         pty_reader_stop(&reader);
         free(stream);
-        SDL_DestroyTexture(texture);
-        SDL_DestroyRenderer(sdl_renderer);
+        presenter_destroy(&presenter);
         SDL_DestroyWindow(window);
         SDL_Quit();
         posix_pty_close(&pty);
@@ -827,8 +869,10 @@ int aegis_platform_run(int argc, char **argv)
                         term_resize(terminal, columns, rows) &&
                         term_renderer_resize(renderer, columns, rows)) {
                         posix_pty_resize(&pty, columns, rows);
-                        SDL_DestroyTexture(texture);
-                        texture = create_texture(sdl_renderer, renderer);
+                        if (!presenter.use_window_surface) {
+                            SDL_DestroyTexture(presenter.texture);
+                            presenter.texture = presenter_create_texture(&presenter, renderer);
+                        }
                         dirty = true;
                     }
                 }
@@ -864,7 +908,7 @@ int aegis_platform_run(int argc, char **argv)
         if (posix_pty_child_exited(&pty)) {
             running = false;
         }
-        if (dirty && texture != NULL) {
+        if (dirty) {
             TermCellPoint cursor = term_cursor(terminal);
             int cursor_x = (int)cursor.column * term_renderer_cell_width(renderer);
             int cursor_y = (int)cursor.row * term_renderer_cell_height(renderer);
@@ -875,15 +919,17 @@ int aegis_platform_run(int argc, char **argv)
                 .h = term_renderer_cell_height(renderer),
             };
             (void)SDL_SetTextInputArea(window, &input_area, cursor_x);
-            present(sdl_renderer, texture, renderer, terminal, scroll_offset, &selection, &ime, &search);
+            if (!present(&presenter, renderer, terminal, scroll_offset, &selection, &ime, &search)) {
+                fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());
+                running = false;
+            }
             dirty = false;
         }
     }
 
     pty_reader_stop(&reader);
     free(stream);
-    SDL_DestroyTexture(texture);
-    SDL_DestroyRenderer(sdl_renderer);
+    presenter_destroy(&presenter);
     SDL_DestroyWindow(window);
     SDL_Quit();
     posix_pty_close(&pty);

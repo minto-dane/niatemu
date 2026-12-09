@@ -8,42 +8,51 @@ A pass is scoped evidence, never a claim that the whole application is bug-free.
 meson test -C build --print-errorlogs
 ./build/fuzz-core < input
 ./build/bench-core 20000
+./build/bench-render
 ```
 
-A sanitizer build is created with:
+The dependency setup script also downloads and hash-checks `tla2tools.jar`. CBMC, Java, and Weston are optional host tools; Meson enables their tests only when they are present.
 
-```sh
-meson setup build-sanitize -Db_sanitize=address,undefined -Db_lundef=false
-meson compile -C build-sanitize
-meson test -C build-sanitize --print-errorlogs
-```
+## Behavior-level checks currently enabled
 
-## What is currently verified
-
-- The core behavior tests exercise public terminal behavior: printable text, newline and carriage return, CSI cursor movement, erasing, SGR attributes, scrollback order, wide UTF-8 scalar cells, invalid UTF-8 replacement, device-attribute responses, resize clamping, and wide-cell invariants.
+- `termcore behavior`: public terminal behavior including printable text, line wrapping, CSI/SGR behavior, scrollback order, alternate screen state, exact mouse encodings, output-queue overflow signaling, untrusted OSC consumption, resize clamping, wide UTF-8 cells, invalid UTF-8 replacement, grapheme references, and absolute scrollback-line extraction.
+- `renderer observable output`: real pixman/fcft rendering. Cached and invalidated rendering must be pixel-identical, a newly written cell must change pixels, and preedit output must change pixels.
+- `sandbox blocks new filesystem access`: a separate process enters the same production Linux seccomp filter used by the GUI, then proves `openat` and `execve` are denied before exiting with a deliberate nonzero witness status.
+- `CBMC UTF-8 semantics and mutant detection`: bounded model checking of the production UTF-8 encode/decode code for the stated scalar roundtrip and output-range properties. The harness intentionally corrupts canonicalization in a temporary copy and requires CBMC to reject that mutant, proving the check can fail.
+- `TLA+ stream ordering and mutant detection`: model checking of the bounded producer/consumer stream ordering discipline. The checker must satisfy the production model, then reject a mutant that removes the capacity backpressure edge.
+- `Wayland runtime smoke`: starts Weston with its headless backend, starts the real executable through SDL's Wayland driver, and requires it to remain alive without stderr output for a bounded startup window.
+- ASan/UBSan builds run the behavior tests when configured with `-Db_sanitize=address,undefined`.
 - `fuzz-core` consumes arbitrary bytes and checks terminal invariants after input and repeated resizes.
-- ASan/UBSan builds run the same behavior tests.
-- The GUI executable has been run on Linux/X11 with `/bin/sh`: typed input reached the shell, output rendered, colors rendered, and the cursor was visible.
 
-## What is not yet verified
+Manual GUI evidence on Linux/X11 additionally checked typed shell input/output, colors, cursor visibility, Unicode/emoji rendering, mouse reporting in `tmux`, alternate-screen behavior in `vim`, `less`, `htop`, and `tmux`, resize, and `/proc/<pid>/status` showing `Seccomp: 2` while the application remained functional.
 
-- Full VT100/xterm compatibility.
-- Grapheme clusters, ZWJ emoji sequences, shaping across complex scripts, and terminal-wide Unicode conformance.
-- Alternate screen, mouse reporting, bracketed paste, focus events, clipboard, scrollback UI, selection, tabs, and IME.
-- Wayland runtime behavior.
-- FreeBSD build and runtime behavior.
-- Formal verification. The intended targets are parser state transitions, grid/scrollback invariants, resize behavior, and lifecycle ordering.
-- Performance assertions in CI. Current benchmark output is diagnostic only.
+## Formal-verification scope and limits
+
+The current formal verification is foundational, not complete.
+
+- CBMC currently covers only bounded UTF-8 encode/decode properties in `src/core/unicode.c`. It does not cover the parser, terminal grid, allocator use, threads, FFI, SDL, fonts, or PTY lifecycle.
+- The TLA+ model covers the abstract ordering and bounded-capacity discipline of the PTY stream. It is not a proof of the C memory layout, atomic operations, Linux memory ordering, or thread implementation.
+- Both checks are meaningful because their scripts require mutant detection, but passing them must never be described as proof that the terminal is bug-free.
+
+## Platform status
+
+- Linux/X11 is the primary low-memory path. SDL framebuffer acceleration is explicitly disabled so the pixman framebuffer is presented through the X11 window framebuffer without loading Mesa/libLLVM.
+- Linux/Wayland starts successfully through SDL using Weston headless smoke coverage. Because SDL does not provide a Wayland software-window framebuffer path, the current Wayland fallback uses SDL's accelerated renderer. On the headless VM this loads the software GL stack and raises RSS substantially; this is measured evidence, not acceptance of that memory cost as final.
+- FreeBSD has a conditional Capsicum entry point, but FreeBSD build/runtime behavior remains unverified until a real FreeBSD machine or VM is available.
 
 ## Test quality rules
 
-- Tests assert user-visible state through `term.h` or external process behavior.
+- Tests assert user-visible state through `term.h`, real renderer pixels, process exit behavior, or external runtime behavior.
 - Tests must not assert private helper call order or implementation details.
 - A regression test must fail on the broken revision when practical.
-- Coverage is evidence about what was exercised, not proof of correctness. Mutation testing and formal checks are planned because line coverage alone is weak evidence.
+- Coverage is evidence about what was exercised, not proof of correctness. Mutation testing and broader formal checks are still required because line coverage alone is weak evidence.
+- Formal checks must demonstrate failure detection with an intentional mutant before their success is treated as evidence.
 
-Renderer smoke coverage is intentionally behavioral rather than pixel-hash based: it verifies that the real pixman/fcft pipeline changes output pixels for grapheme and preedit rendering without depending on a specific system font version. Exact glyph shape/font fallback remains environment-dependent and is not treated as a formally verified property.
+## Known unverified or incomplete behavior
 
-## Sandbox verification
-
-The Meson test `sandbox blocks new filesystem access` runs a separate executable that enters the same production seccomp filter used by the GUI, then attempts filesystem open and `execve`. The test is meaningful only because the violation process exits nonzero after printing proof that the sandbox was entered; it does not pass merely because the executable crashed for an unrelated reason. Live GUI smoke evidence also checked `/proc/<pid>/status` for `Seccomp: 2` while input, Unicode rendering, and resize continued to work.
+- Complete xterm/VT compatibility, including every private mode and modifyOtherKeys edge.
+- End-to-end behavior with a real ibus/fcitx IME daemon.
+- Complex-script shaping correctness beyond smoke-level pixel-change evidence.
+- Stable selection identity across scrollback insertion; current behavior conservatively invalidates selection after terminal content changes.
+- FreeBSD Capsicum behavior and platform-specific PTY semantics.
+- Performance assertions in CI. Current benchmark output is diagnostic only.
