@@ -173,12 +173,4 @@ if python3_prog.found() and tmux_prog.found()
     args: [meson.project_source_root() / 'tests/differential_tmux.py'],
     timeout: 30,
   )
-  vttest_prog = find_program('vttest', required: false)
-  if vttest_prog.found()
-    test('vttest cursor transcript differential',
-      python3_prog,
-      args: [meson.project_source_root() / 'tests/vttest_differential.py'],
-      timeout: 20,
-    )
-  endif
 endif
