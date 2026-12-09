@@ -420,10 +420,9 @@ static void draw_cell_text(TermRenderer *renderer, const TermTerminal *terminal,
 }
 
 
-static bool shaped_ascii_candidate(const TermTerminal *terminal, const TermCell *cell)
+static bool shaped_run_candidate(const TermTerminal *terminal, const TermCell *cell)
 {
-    if (cell == NULL || cell->continuation || cell->width != 1 ||
-        cell->scalar < 0x21 || cell->scalar > 0x7e) {
+    if (cell == NULL || cell->continuation || cell->width != 1 || cell->scalar < 0x21) {
         return false;
     }
     uint32_t scalars[2];
@@ -677,13 +676,13 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
             }
             int cell_pixel_width = renderer->cell_width * (cell->width == 2 ? 2 : 1);
 
-            if (renderer->ligatures && shaped_ascii_candidate(terminal, cell) &&
+            if (renderer->ligatures && shaped_run_candidate(terminal, cell) &&
                 (cell->attrs & TERM_ATTR_CONCEAL) == 0 &&
                 ((cell->attrs & TERM_ATTR_BLINK) == 0 || renderer->blink_visible)) {
                 uint16_t end_column = (uint16_t)(column + 1u);
                 while (end_column < terminal_columns) {
                     const TermCell *next = term_view_cell_at(terminal, row, end_column, scroll_offset);
-                    if (!shaped_ascii_candidate(terminal, next) || !same_shape_style(cell, next)) break;
+                    if (!shaped_run_candidate(terminal, next) || !same_shape_style(cell, next)) break;
                     end_column++;
                 }
                 if ((unsigned)(end_column - column) >= 2u) {
