@@ -40,6 +40,23 @@ try:
         time.sleep(0.05)
     if output.read_bytes() != b"remote-control-ok":
         raise AssertionError(f"remote input did not reach shell: {output.read_bytes()!r}")
+
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.connect(str(path))
+    client.sendall(b"N\n")
+    client.close()
+    time.sleep(0.7)
+    targeted_output = Path(temporary.name) / "targeted.txt"
+    targeted = f"printf targeted-tab-zero > {targeted_output}\n".encode().hex().encode()
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.connect(str(path))
+    client.sendall(b"T@0:" + targeted + b"\n")
+    client.close()
+    deadline = time.time() + 3.0
+    while time.time() < deadline and not targeted_output.exists():
+        time.sleep(0.05)
+    if targeted_output.read_bytes() != b"targeted-tab-zero":
+        raise AssertionError(f"targeted remote input did not reach tab zero: {targeted_output.read_bytes()!r}")
 finally:
     process.terminate()
     try:

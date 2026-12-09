@@ -13,7 +13,7 @@ def socket_directory():
 
 def main():
     if len(sys.argv) < 2:
-        print("usage: aegis-control new-tab|close-tab|next-tab|previous-tab|send-text TEXT", file=sys.stderr)
+        print("usage: aegis-control new-tab|close-tab|next-tab|previous-tab|focus-tab N|send-text TEXT|send-text-tab N TEXT", file=sys.stderr)
         return 2
     action = sys.argv[1]
     mapping = {
@@ -24,8 +24,12 @@ def main():
     }
     if action in mapping:
         payload = mapping[action]
+    elif action == "focus-tab" and len(sys.argv) == 3 and sys.argv[2].isdigit():
+        payload = b"F" + sys.argv[2].encode() + b"\n"
     elif action == "send-text" and len(sys.argv) == 3:
         payload = b"T" + sys.argv[2].encode().hex().encode() + b"\n"
+    elif action == "send-text-tab" and len(sys.argv) == 4 and sys.argv[2].isdigit():
+        payload = b"T@" + sys.argv[2].encode() + b":" + sys.argv[3].encode().hex().encode() + b"\n"
     else:
         print("invalid command", file=sys.stderr)
         return 2

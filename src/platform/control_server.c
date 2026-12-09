@@ -35,11 +35,13 @@ static void sanitize_and_submit(ControlServer *server, const uint8_t *bytes, siz
     if (bytes[0] == 'T') {
         command[out++] = 'T';
         bool colon = false;
+        bool at = false;
         for (size_t index = 1; index < length && out + 1u < sizeof(command); index++) {
             uint8_t byte = bytes[index];
             if ((byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') ||
-                (byte >= 'A' && byte <= 'F') || (byte == ':' && !colon)) {
+                (byte >= 'A' && byte <= 'F') || (byte == ':' && !colon) || (byte == '@' && !at)) {
                 if (byte == ':') colon = true;
+                if (byte == '@') at = true;
                 command[out++] = byte;
             }
         }

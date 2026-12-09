@@ -1738,7 +1738,8 @@ int aegis_platform_run(int argc, char **argv)
                 if (command_buffer[0] == 'T') {
                     size_t index = 1;
                     unsigned target = active_index;
-                    if (index < length && command_buffer[index] >= '0' && command_buffer[index] <= '9') {
+                    if (index < length && command_buffer[index] == '@') {
+                        index++;
                         target = 0;
                         while (index < length && command_buffer[index] >= '0' && command_buffer[index] <= '9') {
                             target = target * 10u + (unsigned)(command_buffer[index] - '0');
