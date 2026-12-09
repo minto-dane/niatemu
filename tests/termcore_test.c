@@ -787,6 +787,25 @@ static void test_left_right_margins(void)
     term_free(terminal);
 }
 
+static void test_protected_selective_erase(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\x1b[1\"qAB\x1b[0\"qCD\x1b[1;1H\x1b[?2K");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'A');
+    CHECK(term_cell_at(terminal, 0, 1)->scalar == 'B');
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 0, 3)->scalar == ' ');
+    CHECK((term_cell_at(terminal, 0, 0)->attrs & TERM_ATTR_PROTECTED) != 0);
+    term_free(terminal);
+
+    terminal = make_terminal(5, 2);
+    write_text(terminal, "one\ntwo\nthree\nfour");
+    CHECK(term_scrollback_count(terminal) > 0);
+    write_text(terminal, "\x1b[3J");
+    CHECK(term_scrollback_count(terminal) == 0);
+    term_free(terminal);
+}
+
 static void test_horizontal_column_shifting(void)
 {
     TermTerminal *terminal = make_terminal(8, 2);
@@ -1111,6 +1130,7 @@ int main(void)
     test_reverse_wrap_requires_wrapped_previous_line();
     test_wrapped_lines_copy_as_one_logical_line();
     test_left_right_margins();
+    test_protected_selective_erase();
     test_column_insert_delete_and_indexing();
     test_horizontal_column_shifting();
     test_left_right_margin_partial_scrolling();

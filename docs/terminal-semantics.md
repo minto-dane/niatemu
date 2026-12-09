@@ -72,6 +72,10 @@ The parser consumes CSI/OSC/DCS/APC/PM/SOS sequences as bounded strings or param
 
 Implemented mode-sensitive behavior includes autowrap, insert mode, origin mode, application cursor keys, cursor visibility/style, focus reporting, bracketed paste, mouse reporting, configurable tab stops, and DEC special graphics. OSC title changes are bounded and sanitized; clipboard-writing OSC sequences are not implicitly trusted.
 
+## Character protection and selective erasure
+
+`CSI Ps " q` (DECSCA) marks subsequently written characters as protected when `Ps` is 1; values 0 and 2 return to ordinary erasable characters. Selective erase in line/display (`CSI ? Ps K` and `CSI ? Ps J`) clears only unprotected cells and normalizes wide-character pairs exposed at partial erasure boundaries. `CSI 3 J` clears saved scrollback lines, matching xterm's erase-saved-lines operation; the selective form is treated equivalently because scrollback cells no longer participate in interactive protection state.
+
 ## Horizontal column shifting
 
 `CSI Ps SP @` (SL) and `CSI Ps SP A` (SR) shift the columns inside the active left/right and top/bottom margins. Following xterm's ISO-6429 behavior, the operation is ignored when the cursor is outside either marginal region, the cursor itself is not moved, and vacated cells use the current rendition. Wide-cell pairs broken at a margin boundary are normalized rather than left half-valid.

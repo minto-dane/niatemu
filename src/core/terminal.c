@@ -1005,6 +1005,53 @@ static void cursor_back(TermTerminal *terminal, uint16_t amount)
     terminal->events |= TERM_EVENT_CURSOR_CHANGED;
 }
 
+static void selective_clear_range(TermTerminal *terminal, uint16_t row, uint16_t first, uint16_t last)
+{
+    if (first > last) return;
+    for (uint16_t column = first; column <= last; column++) {
+        const TermCell *cell = &terminal->screen[terminal_index(terminal, row, column)];
+        if ((cell->attrs & TERM_ATTR_PROTECTED) == 0) {
+            terminal_clear_cell(terminal, row, column);
+        }
+        if (column == UINT16_MAX) break;
+    }
+    grid_normalize_wide_row(terminal, row);
+}
+
+static void selective_erase_line(TermTerminal *terminal, uint16_t mode)
+{
+    if (mode == 0) {
+        selective_clear_range(terminal, terminal->cursor.row, terminal->cursor.column, (uint16_t)(terminal->columns - 1));
+    } else if (mode == 1) {
+        selective_clear_range(terminal, terminal->cursor.row, 0, terminal->cursor.column);
+    } else if (mode == 2) {
+        selective_clear_range(terminal, terminal->cursor.row, 0, (uint16_t)(terminal->columns - 1));
+    }
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+}
+
+static void selective_erase_display(TermTerminal *terminal, uint16_t mode)
+{
+    if (mode == 0) {
+        selective_clear_range(terminal, terminal->cursor.row, terminal->cursor.column, (uint16_t)(terminal->columns - 1));
+        for (uint16_t row = (uint16_t)(terminal->cursor.row + 1); row < terminal->rows; row++) {
+            selective_clear_range(terminal, row, 0, (uint16_t)(terminal->columns - 1));
+        }
+    } else if (mode == 1) {
+        for (uint16_t row = 0; row < terminal->cursor.row; row++) {
+            selective_clear_range(terminal, row, 0, (uint16_t)(terminal->columns - 1));
+        }
+        selective_clear_range(terminal, terminal->cursor.row, 0, terminal->cursor.column);
+    } else if (mode == 2) {
+        for (uint16_t row = 0; row < terminal->rows; row++) {
+            selective_clear_range(terminal, row, 0, (uint16_t)(terminal->columns - 1));
+        }
+    } else if (mode == 3) {
+        grid_clear_scrollback(terminal);
+    }
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+}
+
 static void erase_display(TermTerminal *terminal, uint16_t mode)
 {
     if (mode == 0) {
@@ -1021,6 +1068,8 @@ static void erase_display(TermTerminal *terminal, uint16_t mode)
         for (uint16_t row = 0; row < terminal->rows; row++) {
             terminal_clear_range(terminal, row, 0, (uint16_t)(terminal->columns - 1));
         }
+    } else if (mode == 3) {
+        grid_clear_scrollback(terminal);
     }
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;
 }
@@ -1594,8 +1643,14 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             memset(terminal->tab_stops, 0, sizeof(terminal->tab_stops));
         }
         break;
-    case 'J': erase_display(terminal, param_or(terminal, 0, 0)); break;
-    case 'K': erase_line(terminal, param_or(terminal, 0, 0)); break;
+    case 'J':
+        if (terminal->parser.private_marker == '?') selective_erase_display(terminal, param_or(terminal, 0, 0));
+        else erase_display(terminal, param_or(terminal, 0, 0));
+        break;
+    case 'K':
+        if (terminal->parser.private_marker == '?') selective_erase_line(terminal, param_or(terminal, 0, 0));
+        else erase_line(terminal, param_or(terminal, 0, 0));
+        break;
     case 'L': grid_insert_lines(terminal, first); break;
     case 'M': grid_delete_lines(terminal, first); break;
     case 'P': grid_delete_cells(terminal, first); break;
@@ -1691,6 +1746,10 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             else if (style == 5 || style == 6) terminal->cursor_style = TERM_CURSOR_BAR;
             else terminal->cursor_style = TERM_CURSOR_BLOCK;
             terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+        } else if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '"') {
+            uint16_t protection = param_or(terminal, 0, 0);
+            if (protection == 1) terminal->pen.attrs |= TERM_ATTR_PROTECTED;
+            else terminal->pen.attrs &= (uint16_t)~TERM_ATTR_PROTECTED;
         }
         break;
     case '}':

@@ -178,6 +178,24 @@ static void push_scrollback_row(TermTerminal *terminal, uint16_t row)
     terminal->events |= TERM_EVENT_SCROLLBACK_CHANGED;
 }
 
+void grid_clear_scrollback(TermTerminal *terminal)
+{
+    for (uint16_t line = 0; line < terminal->scrollback_count; line++) {
+        uint16_t slot = (uint16_t)((terminal->scrollback_start + line) % terminal->scrollback_limit);
+        TermCell *cells = &terminal->scrollback[(size_t)slot * terminal->max_columns];
+        for (uint16_t column = 0; column < terminal->max_columns; column++) {
+            terminal_cell_unref(terminal, cells[column]);
+            cells[column] = terminal_blank_like(terminal);
+        }
+        terminal->scrollback_wrapped[slot] = 0;
+        terminal->scrollback_length[slot] = 0;
+    }
+    terminal->scrollback_start = 0;
+    terminal->scrollback_count = 0;
+    terminal->scrollback_epoch++;
+    terminal->events |= TERM_EVENT_SCROLLBACK_CHANGED;
+}
+
 static bool horizontal_scroll_full_width(const TermTerminal *terminal)
 {
     return (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) == 0 ||
