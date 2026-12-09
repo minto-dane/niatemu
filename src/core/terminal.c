@@ -152,6 +152,7 @@ void term_free(TermTerminal *terminal)
     free(terminal->scrollback);
     free(terminal->scrollback_length);
     free(terminal->scrollback_wrapped);
+    free(terminal->palette_stack);
     free(terminal);
 }
 
@@ -2465,6 +2466,78 @@ static void report_rectangle_checksum(TermTerminal *terminal)
     if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
 }
 
+static void palette_snapshot_capture(TermTerminal *terminal, TermPaletteSnapshot *snapshot)
+{
+    memcpy(snapshot->palette, terminal->palette, sizeof(snapshot->palette));
+    memcpy(snapshot->foreground_rgb, terminal->foreground_rgb, 3);
+    memcpy(snapshot->background_rgb, terminal->background_rgb, 3);
+    memcpy(snapshot->cursor_rgb, terminal->cursor_rgb, 3);
+}
+
+static bool palette_snapshot_restore(TermTerminal *terminal, const TermPaletteSnapshot *snapshot)
+{
+    bool changed = memcmp(terminal->palette, snapshot->palette, sizeof(terminal->palette)) != 0 ||
+        memcmp(terminal->foreground_rgb, snapshot->foreground_rgb, 3) != 0 ||
+        memcmp(terminal->background_rgb, snapshot->background_rgb, 3) != 0 ||
+        memcmp(terminal->cursor_rgb, snapshot->cursor_rgb, 3) != 0;
+    memcpy(terminal->palette, snapshot->palette, sizeof(terminal->palette));
+    memcpy(terminal->foreground_rgb, snapshot->foreground_rgb, 3);
+    memcpy(terminal->background_rgb, snapshot->background_rgb, 3);
+    memcpy(terminal->cursor_rgb, snapshot->cursor_rgb, 3);
+    if (changed) terminal->events |= TERM_EVENT_COLOR_CHANGED | TERM_EVENT_SCREEN_CHANGED;
+    return changed;
+}
+
+static TermPaletteStack *palette_stack_ensure(TermTerminal *terminal)
+{
+    if (terminal->palette_stack == NULL) {
+        terminal->palette_stack = calloc(1, sizeof(TermPaletteStack));
+    }
+    return terminal->palette_stack;
+}
+
+static void palette_stack_push(TermTerminal *terminal)
+{
+    unsigned count = terminal->parser.param_count == 0 ? 1u : terminal->parser.param_count;
+    for (unsigned index = 0; index < count; index++) {
+        int value = terminal->parser.param_count == 0 ? 0 : (int)param_raw(terminal, index);
+        TermPaletteStack *stack = palette_stack_ensure(terminal);
+        if (stack == NULL) return;
+        int actual = value <= 0 ? stack->used : value - 1;
+        if (actual < 0 || actual >= 10) continue;
+        palette_snapshot_capture(terminal, &stack->snapshots[actual]);
+        if (value <= 0) {
+            if (stack->used < 10) stack->used++;
+            if (stack->last < stack->used) stack->last = stack->used;
+        } else {
+            stack->used = (uint8_t)value;
+        }
+    }
+}
+
+static void palette_stack_pop(TermTerminal *terminal)
+{
+    unsigned count = terminal->parser.param_count == 0 ? 1u : terminal->parser.param_count;
+    for (unsigned index = 0; index < count; index++) {
+        int value = terminal->parser.param_count == 0 ? 0 : (int)param_raw(terminal, index);
+        TermPaletteStack *stack = terminal->palette_stack;
+        if (stack == NULL) return;
+        int actual = value <= 0 ? (int)stack->used - 1 : value - 1;
+        if (actual < 0 || actual >= 10) continue;
+        palette_snapshot_restore(terminal, &stack->snapshots[actual]);
+        stack->used = (uint8_t)actual;
+    }
+}
+
+static void palette_stack_report(TermTerminal *terminal)
+{
+    uint8_t used = terminal->palette_stack != NULL ? terminal->palette_stack->used : 0;
+    uint8_t last = terminal->palette_stack != NULL ? terminal->palette_stack->last : 0;
+    char response[48];
+    int length = snprintf(response, sizeof(response), "\x1b[?%u;%u#Q", (unsigned)used, (unsigned)last);
+    if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
+}
+
 static void terminal_execute_window_report(TermTerminal *terminal)
 {
     uint16_t operation = param_or(terminal, 0, 0);
@@ -2584,7 +2657,16 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         break;
     case 'L': grid_insert_lines(terminal, first); break;
     case 'M': grid_delete_lines(terminal, first); break;
-    case 'P': grid_delete_cells(terminal, first); break;
+    case 'P':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '#') palette_stack_push(terminal);
+        else grid_delete_cells(terminal, first);
+        break;
+    case 'Q':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '#') palette_stack_pop(terminal);
+        break;
+    case 'R':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '#') palette_stack_report(terminal);
+        break;
     case 'S': grid_scroll_up(terminal, first); break;
     case 'T': grid_scroll_down(terminal, first); break;
     case 'X': grid_erase_cells(terminal, first); break;

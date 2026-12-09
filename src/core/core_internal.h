@@ -104,6 +104,19 @@ typedef struct TermSavedSgr {
 #define TERM_XTSAVE_SLOTS 34u
 #define TERM_SGR_STACK_SIZE 10u
 
+typedef struct TermPaletteSnapshot {
+    uint8_t palette[256][3];
+    uint8_t foreground_rgb[3];
+    uint8_t background_rgb[3];
+    uint8_t cursor_rgb[3];
+} TermPaletteSnapshot;
+
+typedef struct TermPaletteStack {
+    TermPaletteSnapshot snapshots[10];
+    uint8_t used;
+    uint8_t last;
+} TermPaletteStack;
+
 struct TermTerminal {
     uint16_t columns;
     uint16_t rows;
@@ -180,6 +193,7 @@ struct TermTerminal {
     uint8_t base_background_rgb[3];
     uint8_t cursor_rgb[3];
     uint8_t base_cursor_rgb[3];
+    TermPaletteStack *palette_stack;
     char title[TERM_TITLE_CAPACITY];
     char title_stack[TERM_TITLE_STACK_SIZE][TERM_TITLE_CAPACITY];
     uint8_t title_stack_count;

@@ -273,6 +273,26 @@ static void test_overline_sgr_attribute(void)
     term_free(terminal);
 }
 
+static void test_palette_color_stack(void)
+{
+    TermTerminal *terminal = make_terminal(10, 3);
+    write_text(terminal, "\x1b]4;1;rgb:00/ff/ff\x07\x1b[#P");
+    write_text(terminal, "\x1b]4;1;rgb:ff/00/00\x07");
+    uint8_t palette[256][3];
+    term_copy_palette(terminal, palette);
+    CHECK(palette[1][0] == 0xff && palette[1][1] == 0 && palette[1][2] == 0);
+    write_text(terminal, "\x1b[#Q");
+    term_copy_palette(terminal, palette);
+    CHECK(palette[1][0] == 0 && palette[1][1] == 0xff && palette[1][2] == 0xff);
+    write_text(terminal, "\x1b[#R");
+    uint8_t output[64];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    const char expected[] = "\x1b[?0;1#Q";
+    CHECK(length == sizeof(expected) - 1);
+    CHECK(memcmp(output, expected, length) == 0);
+    term_free(terminal);
+}
+
 static void test_rectangle_sgr_report(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -1816,6 +1836,7 @@ int main(void)
     test_device_attributes_response();
     test_sgr21_double_underline();
     test_overline_sgr_attribute();
+    test_palette_color_stack();
     test_rectangle_sgr_report();
     test_decscpp_column_selection();
     test_rectangle_checksum_report();
