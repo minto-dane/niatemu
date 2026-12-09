@@ -2328,6 +2328,92 @@ static uint32_t checksum_cell_value(const TermCell *cell, uint8_t mode)
     return cell->scalar & 0xffu;
 }
 
+static void report_rectangle_sgr(TermTerminal *terminal)
+{
+    TermRect rect;
+    if (!parse_rectangle(terminal, 0, &rect)) return;
+    bool first = true;
+    uint16_t common_attrs = UINT16_MAX;
+    uint32_t common_foreground = 0;
+    uint32_t common_background = 0;
+    bool same_foreground = true;
+    bool same_background = true;
+    for (uint16_t row = rect.top; row <= rect.bottom; row++) {
+        for (uint16_t column = rect.left; column <= rect.right; column++) {
+            const TermCell *cell = &terminal->screen[terminal_index(terminal, row, column)];
+            if (first) {
+                common_attrs = cell->attrs;
+                common_foreground = cell->foreground;
+                common_background = cell->background;
+                first = false;
+            } else {
+                common_attrs &= cell->attrs;
+                if (common_foreground != cell->foreground) same_foreground = false;
+                if (common_background != cell->background) same_background = false;
+            }
+            if (column == UINT16_MAX) break;
+        }
+        if (row == UINT16_MAX) break;
+    }
+    if (first) return;
+
+    char response[192];
+    size_t used = 0;
+    int length = snprintf(response, sizeof(response), "\x1b[0");
+    if (length <= 0) return;
+    used = (size_t)length;
+#define APPEND_SGR(text) do { \
+        length = snprintf(response + used, sizeof(response) - used, text); \
+        if (length <= 0 || (size_t)length >= sizeof(response) - used) return; \
+        used += (size_t)length; \
+    } while (0)
+    if ((common_attrs & TERM_ATTR_BOLD) != 0) APPEND_SGR(";1");
+    if ((common_attrs & TERM_ATTR_UNDERLINE) != 0) APPEND_SGR(";4");
+    if ((common_attrs & TERM_ATTR_BLINK) != 0) APPEND_SGR(";5");
+    if ((common_attrs & TERM_ATTR_INVERSE) != 0) APPEND_SGR(";7");
+    if ((common_attrs & TERM_ATTR_CONCEAL) != 0) APPEND_SGR(";8");
+    if ((common_attrs & TERM_ATTR_FAINT) != 0) APPEND_SGR(";2");
+    if ((common_attrs & TERM_ATTR_ITALIC) != 0) APPEND_SGR(";3");
+    if ((common_attrs & TERM_ATTR_STRIKE) != 0) APPEND_SGR(";9");
+    if ((common_attrs & TERM_ATTR_UNDERLINE_DOUBLE) != 0) APPEND_SGR(";21");
+    if (same_foreground) {
+        TermColor color = term_color_unpack(common_foreground);
+        if (color.kind == TERM_COLOR_INDEXED) {
+            if (color.index < 8) length = snprintf(response + used, sizeof(response) - used, ";3%u", (unsigned)color.index);
+            else if (color.index < 16) length = snprintf(response + used, sizeof(response) - used, ";9%u", (unsigned)(color.index - 8u));
+            else length = snprintf(response + used, sizeof(response) - used, ";38:5:%u", (unsigned)color.index);
+            if (length <= 0 || (size_t)length >= sizeof(response) - used) return;
+            used += (size_t)length;
+        } else if (color.kind == TERM_COLOR_RGB) {
+            length = snprintf(response + used, sizeof(response) - used, ";38:2::%u:%u:%u",
+                              (unsigned)color.r, (unsigned)color.g, (unsigned)color.b);
+            if (length <= 0 || (size_t)length >= sizeof(response) - used) return;
+            used += (size_t)length;
+        }
+    }
+    if (same_background) {
+        TermColor color = term_color_unpack(common_background);
+        if (color.kind == TERM_COLOR_INDEXED) {
+            if (color.index < 8) length = snprintf(response + used, sizeof(response) - used, ";4%u", (unsigned)color.index);
+            else if (color.index < 16) length = snprintf(response + used, sizeof(response) - used, ";10%u", (unsigned)(color.index - 8u));
+            else length = snprintf(response + used, sizeof(response) - used, ";48:5:%u", (unsigned)color.index);
+            if (length <= 0 || (size_t)length >= sizeof(response) - used) return;
+            used += (size_t)length;
+        } else if (color.kind == TERM_COLOR_RGB) {
+            length = snprintf(response + used, sizeof(response) - used, ";48:2::%u:%u:%u",
+                              (unsigned)color.r, (unsigned)color.g, (unsigned)color.b);
+            if (length <= 0 || (size_t)length >= sizeof(response) - used) return;
+            used += (size_t)length;
+        }
+    }
+#undef APPEND_SGR
+    if (used + 2u < sizeof(response)) {
+        response[used++] = 'm';
+        response[used] = '\0';
+        terminal_queue_output(terminal, response);
+    }
+}
+
 static void report_rectangle_checksum(TermTerminal *terminal)
 {
     TermRect rect;
@@ -2697,7 +2783,9 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         }
         break;
     case '|':
-        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '#') {
+            report_rectangle_sgr(terminal);
+        } else if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {
             uint16_t requested = param_or(terminal, 0, 0);
             if (requested == 0 || requested == 80 || requested == 132) {
                 uint16_t target = requested == 132 ? 132u : 80u;

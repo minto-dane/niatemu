@@ -203,3 +203,5 @@ DECTABSR presentation-state reporting is implemented for DECRQPSR parameter 2. T
 DECRQCRA checksum reporting implements xterm's rectangular checksum algorithm for the single terminal page, including VT100 rendition weights, trailing-blank trimming, negated 16-bit results, and XTCHECKSUM option bits 1-4. Unicode behavior is exact for direct single-cell scalar values; composed grapheme clusters are outside the currently verified checksum semantics.
 
 DECSCPP (`CSI Ps $ |`) selects 80 or 132 columns independently of the DECCOLM permission mode, with omitted/zero selecting 80. If the cursor is beyond the new width it is clamped before resizing, and the column-mode state reflects the selected width.
+
+XTREPORTSGR (`CSI Pt ; Pl ; Pb ; Pr # |`) reports the rendition common to every cell in the rectangle as an SGR response beginning with reset (`CSI 0 ... m`). Supported common attributes include bold, faint, italic, underline, blink, inverse, conceal, strikeout, and double underline, plus common indexed/direct foreground and background colors using xterm's colon subparameter format.

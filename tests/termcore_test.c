@@ -273,6 +273,24 @@ static void test_overline_sgr_attribute(void)
     term_free(terminal);
 }
 
+static void test_rectangle_sgr_report(void)
+{
+    TermTerminal *terminal = make_terminal(10, 3);
+    write_text(terminal, "\x1b[1;31mAB\x1b[1;1;1;2#|");
+    uint8_t output[128];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    const char expected[] = "\x1b[0;1;31m";
+    CHECK(length == sizeof(expected) - 1);
+    CHECK(memcmp(output, expected, length) == 0);
+
+    write_text(terminal, "\x1b[0;31m\x1b[1;2HC\x1b[1;1;1;2#|");
+    length = term_take_output(terminal, output, sizeof(output));
+    const char color_only[] = "\x1b[0;31m";
+    CHECK(length == sizeof(color_only) - 1);
+    CHECK(memcmp(output, color_only, length) == 0);
+    term_free(terminal);
+}
+
 static void test_decscpp_column_selection(void)
 {
     TermTerminal *terminal = make_terminal(80, 3);
@@ -1798,6 +1816,7 @@ int main(void)
     test_device_attributes_response();
     test_sgr21_double_underline();
     test_overline_sgr_attribute();
+    test_rectangle_sgr_report();
     test_decscpp_column_selection();
     test_rectangle_checksum_report();
     test_tab_stop_report();
