@@ -63,3 +63,11 @@ The wide spread is retained rather than hidden; shared-machine frequency/noise r
 ## 2026-12-09 presentation-path memory observation
 
 With `SDL_FRAMEBUFFER_ACCELERATION=0`, the X11 pixman framebuffer path remained at about 15.8 MiB RSS and two threads even when linked against an SDL build that contains OpenGL support. The Wayland fallback cannot use an SDL software window framebuffer because SDL's Wayland backend does not implement one; on this VM it initializes the accelerated renderer and, under headless Weston/software GL, reached about 109 MiB RSS with driver helper threads. This is a platform dependency cost rather than terminal-core allocation, but it is a significant unresolved memory regression for Wayland.
+
+## 2026-12-09 scroll hot-path regression repair
+
+Benchmark: `taskset -c 0 ./build/bench-core 100000`, writing 7,300,000 bytes of repeated printable terminal lines on the same VM. Five consecutive runs are all included.
+
+Before repair, after the margin/rectangle feature series: 15.5–16.6 MiB/s CPU throughput, median 15.9 MiB/s. Profiling with a `-pg` build attributed the largest cost to per-glyph writes plus scrollback-row copying; inspection found two root causes rather than treating the number as noise: full-width scrolling was redundantly normalizing every row for wide-cell integrity even though whole-row moves cannot split a wide pair, and scrollback/row copies copied `max_columns` (160 cells in the benchmark) even though cells outside the active width are defined blank by resize/write discipline.
+
+After repairing those causes: 35.2–40.2 MiB/s CPU throughput, median 40.0 MiB/s, maximum RSS 5248 KiB. Partial-margin operations still normalize affected rows because column clipping there really can split wide pairs. This measurement is a development-machine microbenchmark, not a latency guarantee.
