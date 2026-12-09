@@ -140,6 +140,26 @@ static void test_resize_clamps_cursor(void)
     term_free(terminal);
 }
 
+static void test_vertical_resize_preserves_bottom_and_restores_scrollback(void)
+{
+    TermTerminal *terminal = make_terminal(8, 3);
+    write_text(terminal, "a\r\nb\r\nc");
+    CHECK(term_scrollback_count(terminal) == 0);
+    CHECK(term_resize(terminal, 8, 2));
+    CHECK(term_validate_invariants(terminal));
+    CHECK(term_scrollback_count(terminal) == 1);
+    CHECK(term_scrollback_cell_at(terminal, 0, 0)->scalar == 'a');
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'b');
+    CHECK(term_cell_at(terminal, 1, 0)->scalar == 'c');
+    CHECK(term_resize(terminal, 8, 3));
+    CHECK(term_validate_invariants(terminal));
+    CHECK(term_scrollback_count(terminal) == 0);
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'a');
+    CHECK(term_cell_at(terminal, 1, 0)->scalar == 'b');
+    CHECK(term_cell_at(terminal, 2, 0)->scalar == 'c');
+    term_free(terminal);
+}
+
 static void test_resize_never_leaves_half_wide_glyph(void)
 {
     TermTerminal *terminal = make_terminal(20, 4);
@@ -1171,6 +1191,7 @@ int main(void)
     test_invalid_utf8_becomes_replacement();
     test_device_attributes_response();
     test_resize_clamps_cursor();
+    test_vertical_resize_preserves_bottom_and_restores_scrollback();
     test_resize_never_leaves_half_wide_glyph();
     test_insert_delete_cells_keep_wide_glyph_invariant();
     test_scrollback_preserves_oldest_visible_lines();

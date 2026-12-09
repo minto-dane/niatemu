@@ -134,7 +134,9 @@ size_t term_write(TermTerminal *terminal, const uint8_t *bytes, size_t length)
     return length;
 }
 
-static void resize_grid_storage(TermTerminal *terminal, TermCell *buffer, uint16_t *order, uint8_t *wrapped, uint16_t columns, uint16_t rows)
+static void resize_grid_storage(TermTerminal *terminal, TermCell *buffer, uint16_t *order, uint8_t *wrapped,
+                                uint16_t columns, uint16_t rows, uint16_t source_offset,
+                                uint16_t output_offset, uint16_t pulled_lines)
 {
     size_t capacity = (size_t)terminal->max_columns * terminal->max_rows;
     TermCell *copy = calloc(capacity, sizeof(TermCell));
@@ -150,15 +152,33 @@ static void resize_grid_storage(TermTerminal *terminal, TermCell *buffer, uint16
         copy[i] = blank;
     }
 
-    uint16_t common_rows = rows < terminal->rows ? rows : terminal->rows;
     uint16_t common_columns = columns < terminal->columns ? columns : terminal->columns;
-    for (uint16_t row = 0; row < common_rows; row++) {
-        for (uint16_t column = 0; column < common_columns; column++) {
-            TermCell copied = buffer[(size_t)order[row] * terminal->max_columns + column];
+    for (uint16_t out_row = 0; out_row < pulled_lines && out_row < rows; out_row++) {
+        uint32_t logical = (uint32_t)terminal->scrollback_count - (uint32_t)pulled_lines + (uint32_t)out_row;
+        uint16_t slot = (uint16_t)((terminal->scrollback_start + logical) % terminal->scrollback_limit);
+        TermCell *source = &terminal->scrollback[(size_t)slot * terminal->max_columns];
+        uint16_t width = terminal->scrollback_length[slot];
+        uint16_t copy_columns = columns < width ? columns : width;
+        for (uint16_t column = 0; column < copy_columns; column++) {
+            TermCell copied = source[column];
             terminal_cell_ref(terminal, copied);
-            copy[(size_t)row * terminal->max_columns + column] = copied;
+            copy[(size_t)out_row * terminal->max_columns + column] = copied;
         }
-        copy_wrapped[row] = wrapped[order[row]];
+        copy_wrapped[out_row] = terminal->scrollback_wrapped[slot];
+    }
+
+    uint16_t available_rows = terminal->rows > source_offset ? (uint16_t)(terminal->rows - source_offset) : 0;
+    uint16_t copy_rows = rows > output_offset ? (uint16_t)(rows - output_offset) : 0;
+    if (copy_rows > available_rows) copy_rows = available_rows;
+    for (uint16_t row = 0; row < copy_rows; row++) {
+        uint16_t destination_row = (uint16_t)(output_offset + row);
+        uint16_t source_row = (uint16_t)(source_offset + row);
+        for (uint16_t column = 0; column < common_columns; column++) {
+            TermCell copied = buffer[(size_t)order[source_row] * terminal->max_columns + column];
+            terminal_cell_ref(terminal, copied);
+            copy[(size_t)destination_row * terminal->max_columns + column] = copied;
+        }
+        copy_wrapped[destination_row] = wrapped[order[source_row]];
     }
 
     for (size_t i = 0; i < capacity; i++) {
@@ -170,6 +190,34 @@ static void resize_grid_storage(TermTerminal *terminal, TermCell *buffer, uint16
     free(copy_wrapped);
     for (uint16_t row = 0; row < terminal->max_rows; row++) {
         order[row] = row;
+    }
+}
+
+static void discard_scrollback_tail(TermTerminal *terminal, uint16_t amount)
+{
+    if (amount > terminal->scrollback_count) amount = terminal->scrollback_count;
+    TermCell blank = terminal_blank_like(terminal);
+    for (uint16_t i = 0; i < amount; i++) {
+        terminal->scrollback_count--;
+        uint16_t slot = (uint16_t)((terminal->scrollback_start + terminal->scrollback_count) % terminal->scrollback_limit);
+        TermCell *cells = &terminal->scrollback[(size_t)slot * terminal->max_columns];
+        for (uint16_t column = 0; column < terminal->max_columns; column++) {
+            terminal_cell_unref(terminal, cells[column]);
+            cells[column] = blank;
+        }
+        terminal->scrollback_wrapped[slot] = 0;
+        terminal->scrollback_length[slot] = 0;
+    }
+    if (amount != 0) terminal->events |= TERM_EVENT_SCROLLBACK_CHANGED;
+}
+
+static void shift_cursor_for_vertical_resize(TermCellPoint *cursor, uint16_t removed_top, uint16_t added_top)
+{
+    if (removed_top != 0) {
+        cursor->row = cursor->row > removed_top ? (uint16_t)(cursor->row - removed_top) : 0;
+    }
+    if (added_top != 0) {
+        cursor->row = (uint16_t)(cursor->row + added_top);
     }
 }
 
@@ -189,8 +237,36 @@ bool term_resize(TermTerminal *terminal, uint16_t columns, uint16_t rows)
         return false;
     }
 
-    resize_grid_storage(terminal, terminal->normal_screen, terminal->normal_order, terminal->normal_wrapped, columns, rows);
-    resize_grid_storage(terminal, terminal->alternate_screen, terminal->alternate_order, terminal->alternate_wrapped, columns, rows);
+    uint16_t old_rows = terminal->rows;
+    uint16_t removed_top = 0;
+    uint16_t pulled_lines = 0;
+    if (rows < old_rows) {
+        removed_top = (uint16_t)(old_rows - rows);
+        for (uint16_t row = 0; row < removed_top; row++) {
+            grid_push_scrollback_row_source(terminal, terminal->normal_screen, terminal->normal_order,
+                                            terminal->normal_wrapped, row);
+        }
+    } else if (rows > old_rows && terminal->scrollback_limit != 0) {
+        uint16_t added = (uint16_t)(rows - old_rows);
+        pulled_lines = terminal->scrollback_count < added ? terminal->scrollback_count : added;
+    }
+
+    uint16_t alternate_removed_top = rows < old_rows ? (uint16_t)(old_rows - rows) : 0;
+    resize_grid_storage(terminal, terminal->normal_screen, terminal->normal_order, terminal->normal_wrapped,
+                        columns, rows, removed_top, pulled_lines, pulled_lines);
+    resize_grid_storage(terminal, terminal->alternate_screen, terminal->alternate_order, terminal->alternate_wrapped,
+                        columns, rows, alternate_removed_top, 0, 0);
+    if (pulled_lines != 0) {
+        discard_scrollback_tail(terminal, pulled_lines);
+    }
+
+    shift_cursor_for_vertical_resize(&terminal->normal_cursor, removed_top, pulled_lines);
+    shift_cursor_for_vertical_resize(&terminal->alternate_cursor, alternate_removed_top, 0);
+    if (terminal->active_screen == TERM_SCREEN_NORMAL) {
+        shift_cursor_for_vertical_resize(&terminal->cursor, removed_top, pulled_lines);
+    } else {
+        shift_cursor_for_vertical_resize(&terminal->cursor, alternate_removed_top, 0);
+    }
 
     terminal->columns = columns;
     terminal->rows = rows;

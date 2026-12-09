@@ -312,6 +312,8 @@ void grid_delete_lines(TermTerminal *terminal, uint16_t amount);
 void grid_insert_cells(TermTerminal *terminal, uint16_t amount);
 void grid_delete_cells(TermTerminal *terminal, uint16_t amount);
 void grid_erase_cells(TermTerminal *terminal, uint16_t amount);
+void grid_push_scrollback_row_source(TermTerminal *terminal, TermCell *screen,
+                                     uint16_t *order, uint8_t *wrapped, uint16_t row);
 void grid_clear_scrollback(TermTerminal *terminal);
 void grid_shift_columns(TermTerminal *terminal, uint16_t amount, bool left);
 void grid_shift_columns_at(TermTerminal *terminal, uint16_t amount, bool left, uint16_t first_column);

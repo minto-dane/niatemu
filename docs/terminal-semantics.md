@@ -100,7 +100,7 @@ DECSACE mode 2 selects exact-rectangle semantics for DECCARA (`... $ r`) and DEC
 
 ## Wrapped-line identity and reverse wrapping
 
-Rows that are continued by automatic wrapping are marked as wrapped logical-line fragments. Copying a selection joins such rows without inserting a newline; rows separated by an explicit line feed retain the newline. The wrapped mark is stored with the physical row content, so it follows rows through ring-buffer scrolling and is preserved when complete lines enter scrollback. Clearing the end of a row clears the mark. Resize currently preserves the mark with the clipped row content, but does not attempt to reflow logical lines.
+Rows that are continued by automatic wrapping are marked as wrapped logical-line fragments. Copying a selection joins such rows without inserting a newline; rows separated by an explicit line feed retain the newline. The wrapped mark is stored with the physical row content, so it follows rows through ring-buffer scrolling and is preserved when complete lines enter scrollback. Clearing the end of a row clears the mark. Vertical resize keeps the bottom of the visible normal screen: rows displaced above the new top enter scrollback, and rows at the tail of scrollback are pulled back when the screen grows. Horizontal resize still clips or blanks cells and does not reflow logical lines.
 
 Private mode 45 enables xterm-style reverse wrapping. Backspace or backward cursor movement at the left edge moves to the right edge of the immediately previous row only when autowrap is enabled and that row is marked wrapped. Private mode 1045 enables the extended variant: wrapping does not require the previous-row mark and, at the top of the vertical scroll region, continues at its bottom.
 

@@ -148,7 +148,8 @@ static void copy_screen_row(TermTerminal *terminal, uint16_t destination, uint16
     terminal->screen_wrapped[terminal->screen_order[destination]] = terminal->screen_wrapped[terminal->screen_order[source]];
 }
 
-static void push_scrollback_row(TermTerminal *terminal, uint16_t row)
+void grid_push_scrollback_row_source(TermTerminal *terminal, TermCell *screen,
+                                     uint16_t *order, uint8_t *wrapped, uint16_t row)
 {
     if (terminal->scrollback_limit == 0) {
         return;
@@ -164,7 +165,7 @@ static void push_scrollback_row(TermTerminal *terminal, uint16_t row)
     }
 
     TermCell *destination = &terminal->scrollback[(size_t)slot * terminal->max_columns];
-    TermCell *source = &terminal->screen[terminal_index(terminal, row, 0)];
+    TermCell *source = &screen[(size_t)order[row] * terminal->max_columns];
     for (uint16_t column = 0; column < terminal->max_columns; column++) {
         terminal_cell_ref(terminal, source[column]);
     }
@@ -172,10 +173,16 @@ static void push_scrollback_row(TermTerminal *terminal, uint16_t row)
         terminal_cell_unref(terminal, destination[column]);
     }
     memcpy(destination, source, (size_t)terminal->max_columns * sizeof(TermCell));
-    terminal->scrollback_wrapped[slot] = terminal->screen_wrapped[terminal->screen_order[row]];
+    terminal->scrollback_wrapped[slot] = wrapped[order[row]];
     terminal->scrollback_length[slot] = terminal->columns;
     terminal->scrollback_epoch++;
     terminal->events |= TERM_EVENT_SCROLLBACK_CHANGED;
+}
+
+static void push_scrollback_row(TermTerminal *terminal, uint16_t row)
+{
+    grid_push_scrollback_row_source(terminal, terminal->screen, terminal->screen_order,
+                                    terminal->screen_wrapped, row);
 }
 
 void grid_clear_scrollback(TermTerminal *terminal)
