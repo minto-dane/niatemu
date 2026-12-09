@@ -60,8 +60,9 @@ static bool parse_unsigned(const char *text, unsigned minimum, unsigned maximum,
     unsigned value = 0;
     for (const char *p = text; *p != '\0'; p++) {
         if (*p < '0' || *p > '9') return false;
-        value = value * 10u + (unsigned)(*p - '0');
-        if (value > maximum) return false;
+        unsigned digit = (unsigned)(*p - '0');
+        if (value > (maximum - digit) / 10u) return false;
+        value = value * 10u + digit;
     }
     if (value < minimum) return false;
     *out = value;
@@ -111,6 +112,8 @@ bool ui_config_load_file(UiConfig *config, const char *path)
             if (strcmp(value, "disabled") == 0) parsed.osc52_mode = UI_OSC52_DISABLED;
             else if (strcmp(value, "enabled") == 0) parsed.osc52_mode = UI_OSC52_ENABLED;
             else valid = false;
+        } else {
+            valid = false;
         }
         if (!valid) {
             break;

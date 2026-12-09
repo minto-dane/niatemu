@@ -33,13 +33,20 @@ int main(void)
 
     file = fopen(invalid_path, "we");
     CHECK(file != NULL);
-    fputs("font_size=20\nforeground=not-a-color\n", file);
+    fputs("font_size=999999999999999999999999\n", file);
     CHECK(fclose(file) == 0);
     ui_config_defaults(&config);
     CHECK(!ui_config_load_file(&config, invalid_path));
     CHECK(config.font_size == 12);
     CHECK(config.scrollback_lines == 1000);
     CHECK(config.osc52_mode == UI_OSC52_DISABLED);
+
+    file = fopen(invalid_path, "we");
+    CHECK(file != NULL);
+    fputs("unknown_setting=1\n", file);
+    CHECK(fclose(file) == 0);
+    ui_config_defaults(&config);
+    CHECK(!ui_config_load_file(&config, invalid_path));
 
     remove(valid_path);
     remove(invalid_path);
