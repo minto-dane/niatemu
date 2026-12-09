@@ -273,6 +273,22 @@ static void test_overline_sgr_attribute(void)
     term_free(terminal);
 }
 
+static void test_bell_window_modes(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\x1b[?1042h\x1b[?1043h");
+    CHECK((term_modes(terminal) & TERM_MODE_BELL_URGENT) != 0);
+    CHECK((term_modes(terminal) & TERM_MODE_BELL_RAISES_WINDOW) != 0);
+    write_text(terminal, "\x1b[?1042$p\x1b[?1043$p");
+    uint8_t output[96];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    CHECK(length == sizeof("\x1b[?1042;1$y\x1b[?1043;1$y") - 1);
+    CHECK(memcmp(output, "\x1b[?1042;1$y\x1b[?1043;1$y", length) == 0);
+    write_text(terminal, "\x1b[?1042l\x1b[?1043l");
+    CHECK((term_modes(terminal) & (TERM_MODE_BELL_URGENT | TERM_MODE_BELL_RAISES_WINDOW)) == 0);
+    term_free(terminal);
+}
+
 static void test_delete_key_mode1037(void)
 {
     TermTerminal *terminal = make_terminal(8, 2);
@@ -1656,6 +1672,7 @@ int main(void)
     test_device_attributes_response();
     test_sgr21_double_underline();
     test_overline_sgr_attribute();
+    test_bell_window_modes();
     test_delete_key_mode1037();
     test_keyboard_action_and_newline_modes();
     test_mode67_controls_backarrow_key();

@@ -1835,6 +1835,12 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
         case 1037:
             change_mode(terminal, TERM_MODE_DELETE_SENDS_DEL, enabled);
             break;
+        case 1042:
+            change_mode(terminal, TERM_MODE_BELL_URGENT, enabled);
+            break;
+        case 1043:
+            change_mode(terminal, TERM_MODE_BELL_RAISES_WINDOW, enabled);
+            break;
         case 1045:
             change_mode(terminal, TERM_MODE_REVERSE_WRAP_EXTENDED, enabled);
             break;
@@ -1907,7 +1913,7 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
 }
 
 static const uint16_t xtsave_mode_table[TERM_XTSAVE_SLOTS] = {
-    1, 3, 5, 6, 7, 9, 12, 25, 45, 47, 66, 67, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1007, 1010, 1011, 1037, 1015, 1016, 1046, 1047, 1049, 2004, 2026
+    1, 3, 5, 6, 7, 9, 12, 25, 45, 47, 66, 67, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1007, 1010, 1011, 1037, 1042, 1043, 1015, 1016, 1046, 1047, 1049, 2004, 2026
 };
 
 static int private_mode_slot(uint16_t mode)
@@ -1949,6 +1955,8 @@ static bool private_mode_state(const TermTerminal *terminal, uint16_t mode, bool
     case 1010: mask = TERM_MODE_SCROLL_ON_OUTPUT; break;
     case 1011: mask = TERM_MODE_SCROLL_ON_KEYPRESS; break;
     case 1037: mask = TERM_MODE_DELETE_SENDS_DEL; break;
+    case 1042: mask = TERM_MODE_BELL_URGENT; break;
+    case 1043: mask = TERM_MODE_BELL_RAISES_WINDOW; break;
     case 1015: mask = TERM_MODE_MOUSE_URXVT; break;
     case 1016: mask = TERM_MODE_MOUSE_PIXELS; break;
     case 1045: mask = TERM_MODE_REVERSE_WRAP_EXTENDED; break;

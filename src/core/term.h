@@ -148,6 +148,8 @@ typedef uint64_t TermMode;
 #define TERM_MODE_KEYBOARD_LOCKED ((TermMode)(UINT64_C(1) << 30))
 #define TERM_MODE_AUTOMATIC_NEWLINE ((TermMode)(UINT64_C(1) << 31))
 #define TERM_MODE_DELETE_SENDS_DEL ((TermMode)(UINT64_C(1) << 32))
+#define TERM_MODE_BELL_URGENT ((TermMode)(UINT64_C(1) << 33))
+#define TERM_MODE_BELL_RAISES_WINDOW ((TermMode)(UINT64_C(1) << 34))
 
 typedef enum TermOsc52Target {
     TERM_OSC52_TARGET_CLIPBOARD = 1u << 0,
