@@ -6,8 +6,14 @@ scrollback count. tmux is an oracle, not the specification; cases are chosen
 where xterm-compatible behavior is unambiguous.
 """
 
+import fcntl
 import os
+import pty
 import re
+import select
+import shutil
+import struct
+import termios
 import subprocess
 import sys
 import tempfile
@@ -43,6 +49,60 @@ def run(command, **kwargs):
 
 def normalized(lines):
     return [line.rstrip() for line in lines]
+
+
+def capture_vttest_cursor_border():
+    if shutil.which("vttest") is None:
+        return None
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    process = subprocess.Popen(
+        ["vttest"], stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+    )
+    os.close(slave)
+    os.set_blocking(master, False)
+    capture = bytearray()
+    answered = False
+
+    def pump(duration):
+        nonlocal answered
+        deadline = time.monotonic() + duration
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([master], [], [], max(0, deadline - time.monotonic()))
+            if not ready:
+                return
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                return
+            if not chunk:
+                return
+            capture.extend(chunk)
+            if not answered and b"\x1b[0c" in capture:
+                os.write(master, b"\x1b[?1;2c")
+                answered = True
+
+    deadline = time.monotonic() + 3.0
+    while b"Enter choice number" not in capture and time.monotonic() < deadline:
+        pump(0.2)
+    if b"Enter choice number" not in capture:
+        process.kill()
+        process.wait()
+        os.close(master)
+        return None
+    os.write(master, b"1\n")
+    deadline = time.monotonic() + 5.0
+    while b"Push <RETURN>" not in capture and time.monotonic() < deadline:
+        pump(0.2)
+    process.kill()
+    process.wait()
+    os.close(master)
+    if b"Push <RETURN>" not in capture:
+        return None
+    payload = bytes(capture)
+    if payload.startswith(b"\x1b[0c"):
+        payload = payload[len(b"\x1b[0c"):]
+    return payload
 
 
 def main():
@@ -116,11 +176,56 @@ def main():
                     f"{name}: scrollback aegis={meta.group(3)} tmux={fields[2]}"
                 )
 
+
+        vttest_payload = capture_vttest_cursor_border()
+        if vttest_payload is not None:
+            cols = 80
+            rows = 24
+            input_path = temp / "vttest-cursor-border.input"
+            ready_path = temp / "vttest-cursor-border.ready"
+            input_path.write_bytes(vttest_payload)
+            aegis_result = run([str(transcript), str(cols), str(rows)], input=vttest_payload)
+            aegis_lines = aegis_result.stdout.decode("utf-8", "replace").splitlines()
+            aegis_grid = normalized(aegis_lines[:rows])
+            meta = re.fullmatch(
+                r"cursor row=(\d+) column=(\d+) scrollback=(\d+)",
+                aegis_lines[rows] if len(aegis_lines) > rows else "",
+            )
+            command = f"cat {input_path}; touch {ready_path}; sleep 5"
+            run(["tmux", "-L", socket, "kill-server"])
+            created = run([
+                "tmux", "-L", socket, "new-session", "-d", "-x", str(cols), "-y", str(rows),
+                "-s", "diff", f"sh -c '{command}'",
+            ])
+            deadline = time.monotonic() + 2.0
+            while not ready_path.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            time.sleep(0.05)
+            captured = run(["tmux", "-L", socket, "capture-pane", "-p", "-t", "diff"])
+            tmux_meta = run([
+                "tmux", "-L", socket, "display-message", "-p", "-t", "diff",
+                "#{cursor_x} #{cursor_y}",
+            ])
+            run(["tmux", "-L", socket, "kill-server"])
+            tmux_grid = normalized(captured.stdout.decode("utf-8", "replace").splitlines()[:rows])
+            tmux_grid += [""] * (rows - len(tmux_grid))
+            aegis_grid += [""] * (rows - len(aegis_grid))
+            if aegis_result.returncode != 0 or meta is None or created.returncode != 0:
+                failures.append("vttest cursor border: harness failed")
+            elif aegis_grid != tmux_grid:
+                failures.append("vttest cursor border: visible grid differs")
+            else:
+                fields = tmux_meta.stdout.decode().split()
+                aegis_cursor = (int(meta.group(2)), int(meta.group(1)))
+                if len(fields) != 2 or aegis_cursor != (int(fields[0]), int(fields[1])):
+                    failures.append("vttest cursor border: cursor differs")
+
     if failures:
         for failure in failures:
             print(failure, file=sys.stderr)
         return 1
-    print(f"tmux differential cases passed: {len(CASES)}")
+    vttest_count = 1 if "vttest_payload" in locals() and vttest_payload is not None else 0
+    print(f"tmux differential cases passed: {len(CASES) + vttest_count}")
     return 0
 
 
