@@ -86,6 +86,7 @@ typedef struct UiConfig {
     UiOsc52Mode osc52_mode;
     UiPasteMultilineMode paste_multiline_mode;
     bool copy_on_select;
+    bool shell_integration;
     bool remote_control;
     float opacity;
     UiKeyBinding keybindings[UI_MAX_KEYBINDINGS];

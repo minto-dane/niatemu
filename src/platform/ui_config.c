@@ -32,6 +32,7 @@ void ui_config_defaults(UiConfig *config)
         .osc52_mode = UI_OSC52_DISABLED,
         .paste_multiline_mode = UI_PASTE_MULTILINE_CONFIRM,
         .copy_on_select = false,
+        .shell_integration = true,
         .remote_control = false,
         .opacity = 1.0f,
         .pager = "less -R",
@@ -322,6 +323,10 @@ bool ui_config_load_file(UiConfig *config, const char *path)
         } else if (strcmp(key, "copy_on_select") == 0) {
             if (strcmp(value, "enabled") == 0) parsed.copy_on_select = true;
             else if (strcmp(value, "disabled") == 0) parsed.copy_on_select = false;
+            else valid = false;
+        } else if (strcmp(key, "shell_integration") == 0) {
+            if (strcmp(value, "enabled") == 0) parsed.shell_integration = true;
+            else if (strcmp(value, "disabled") == 0) parsed.shell_integration = false;
             else valid = false;
         } else if (strcmp(key, "remote_control") == 0) {
             if (strcmp(value, "enabled") == 0) parsed.remote_control = true;

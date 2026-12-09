@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <string.h>
 
@@ -1094,6 +1095,63 @@ static void read_hub_stream(TerminalSession *session, PtyHub *hub)
     }
 }
 
+static const char AEGIS_BASH_INTEGRATION[] =
+    "# aegis-term shell integration (OSC 133 semantic prompts)\n"
+    "if [ -f /etc/bash.bashrc ]; then . /etc/bash.bashrc; fi\n"
+    "if [ -f /etc/bashrc ]; then . /etc/bashrc; fi\n"
+    "if [ -f ~/.bashrc ]; then . ~/.bashrc; fi\n"
+    "__aegis_pc() {\n"
+    "    local st=$?\n"
+    "    printf '\\033]133;D;%s\\033\\\\' \"$st\"\n"
+    "    printf '\\033]133;A\\033\\\\'\n"
+    "}\n"
+    "case \";$PROMPT_COMMAND\" in\n"
+    "    *__aegis_pc*) ;;\n"
+    "    *) PROMPT_COMMAND=\"__aegis_pc${PROMPT_COMMAND:+;$PROMPT_COMMAND}\" ;;\n"
+    "esac\n"
+    "PS0='\\[\\033]133;C\\033\\\\\\]'\n"
+    "PS1=\"${PS1}\\[\\033]133;B\\033\\\\\\]\"\n";
+
+static bool shell_integration_write_rc(char *path, size_t capacity)
+{
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    char dir[512];
+    if (runtime != NULL && runtime[0] != '\0') {
+        (void)snprintf(dir, sizeof(dir), "%s/aegis-term", runtime);
+    } else {
+        (void)snprintf(dir, sizeof(dir), "/tmp/aegis-term-%u", (unsigned)getuid());
+    }
+    if (mkdir(dir, 0700) != 0 && errno != EEXIST) return false;
+    (void)chmod(dir, 0700);
+    if ((size_t)snprintf(path, capacity, "%s/bash-integration.bash", dir) >= capacity) return false;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    const char *position = AEGIS_BASH_INTEGRATION;
+    size_t remaining = strlen(AEGIS_BASH_INTEGRATION);
+    while (remaining != 0) {
+        ssize_t written = write(fd, position, remaining);
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return false;
+        }
+        position += (size_t)written;
+        remaining -= (size_t)written;
+    }
+    close(fd);
+    return true;
+}
+
+static char g_integration_rc[512] = "";
+static char g_integration_command[1024] = "";
+
+static bool shell_is_bash(const char *shell)
+{
+    const char *base = strrchr(shell, '/');
+    base = base != NULL ? base + 1 : shell;
+    return strcmp(base, "bash") == 0;
+}
+
 static bool terminal_session_create(TerminalSession *session, const TermConfig *config,
                                     const UiConfig *ui_config, SessionBroker *broker,
                                     PtyHub *hub, uint16_t columns, uint16_t rows,
@@ -1106,8 +1164,12 @@ static bool terminal_session_create(TerminalSession *session, const TermConfig *
                             (const uint8_t (*)[3])ui_config->palette);
     term_set_color_scheme_dark(session->terminal, platform_color_scheme_dark(ui_config));
     session->pty = (PosixPty){.master = -1, .child = -1};
-    bool spawned = command != NULL
-        ? session_broker_spawn_command(broker, &session->pty, columns, rows, working_directory, command)
+    const char *effective_command = command;
+    if (effective_command == NULL && g_integration_command[0] != '\0') {
+        effective_command = g_integration_command;
+    }
+    bool spawned = effective_command != NULL
+        ? session_broker_spawn_command(broker, &session->pty, columns, rows, working_directory, effective_command)
         : session_broker_spawn_cwd(broker, &session->pty, columns, rows, working_directory);
     if (!spawned) {
         term_free(session->terminal);
@@ -2373,6 +2435,10 @@ int aegis_platform_run(int argc, char **argv)
             }
         }
     }
+    if (ui_config.shell_integration && shell_is_bash(shell) &&
+        shell_integration_write_rc(g_integration_rc, sizeof(g_integration_rc))) {
+        (void)snprintf(g_integration_command, sizeof(g_integration_command), "exec %s --rcfile %s", shell, g_integration_rc);
+    }
     PosixPty pty = {.master = -1, .child = -1};
     bool initial_spawned;
     if (ui_config.serial_device[0] != '\0') {
@@ -2380,6 +2446,11 @@ int aegis_platform_run(int argc, char **argv)
             session_broker_spawn_serial(&session_broker, &pty, INITIAL_COLUMNS, INITIAL_ROWS, ui_config.serial_device);
         if (!initial_spawned) {
             fprintf(stderr, "failed to open serial device '%s'\n", ui_config.serial_device);
+        }
+    } else if (g_integration_command[0] != '\0') {
+        initial_spawned = posix_pty_spawn_command(&pty, g_integration_command, INITIAL_COLUMNS, INITIAL_ROWS, initial_working_directory);
+        if (!initial_spawned) {
+            fprintf(stderr, "failed to spawn integrated shell on PTY\n");
         }
     } else {
         initial_spawned = posix_pty_spawn_cwd(&pty, shell, INITIAL_COLUMNS, INITIAL_ROWS, initial_working_directory);
