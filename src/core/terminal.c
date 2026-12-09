@@ -1808,6 +1808,15 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
         case 1016:
             change_mode(terminal, TERM_MODE_MOUSE_PIXELS, enabled);
             break;
+        case 1007:
+            change_mode(terminal, TERM_MODE_ALTERNATE_SCROLL, enabled);
+            break;
+        case 1010:
+            change_mode(terminal, TERM_MODE_SCROLL_ON_OUTPUT, enabled);
+            break;
+        case 1011:
+            change_mode(terminal, TERM_MODE_SCROLL_ON_KEYPRESS, enabled);
+            break;
         case 1045:
             change_mode(terminal, TERM_MODE_REVERSE_WRAP_EXTENDED, enabled);
             break;
@@ -1856,7 +1865,7 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
 }
 
 static const uint16_t xtsave_mode_table[TERM_XTSAVE_SLOTS] = {
-    1, 3, 5, 6, 7, 9, 25, 45, 47, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004
+    1, 3, 5, 6, 7, 9, 25, 45, 47, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1007, 1010, 1011, 1015, 1016, 1047, 1049, 2004
 };
 
 static int private_mode_slot(uint16_t mode)
@@ -1891,6 +1900,9 @@ static bool private_mode_state(const TermTerminal *terminal, uint16_t mode, bool
     case 1004: mask = (uint32_t)TERM_MODE_FOCUS_EVENTS; break;
     case 1005: mask = (uint32_t)TERM_MODE_MOUSE_UTF8; break;
     case 1006: mask = (uint32_t)TERM_MODE_MOUSE_SGR; break;
+    case 1007: mask = (uint32_t)TERM_MODE_ALTERNATE_SCROLL; break;
+    case 1010: mask = (uint32_t)TERM_MODE_SCROLL_ON_OUTPUT; break;
+    case 1011: mask = (uint32_t)TERM_MODE_SCROLL_ON_KEYPRESS; break;
     case 1015: mask = (uint32_t)TERM_MODE_MOUSE_URXVT; break;
     case 1016: mask = (uint32_t)TERM_MODE_MOUSE_PIXELS; break;
     case 1045: mask = (uint32_t)TERM_MODE_REVERSE_WRAP_EXTENDED; break;

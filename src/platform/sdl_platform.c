@@ -966,6 +966,10 @@ int aegis_platform_run(int argc, char **argv)
                 bool shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
                 uint16_t page = term_rows(terminal) > 1 ? (uint16_t)(term_rows(terminal) - 1) : 1;
                 bool ctrl = (event.key.mod & SDL_KMOD_CTRL) != 0;
+                if ((term_modes(terminal) & TERM_MODE_SCROLL_ON_KEYPRESS) != 0 && scroll_offset != 0) {
+                    scroll_offset = 0;
+                    dirty = true;
+                }
                 if (hyperlink_prompt.active) {
                     ime_key_suppresses_text = true;
                     if (event.key.key == SDLK_Y) {
@@ -1084,6 +1088,15 @@ int aegis_platform_run(int argc, char **argv)
                         report_mouse(terminal, &pty, code + mouse_modifier_bits(), event.wheel.mouse_x, event.wheel.mouse_y,
                                      term_renderer_cell_width(renderer), term_renderer_cell_height(renderer), false);
                     }
+                } else if ((term_modes(terminal) & TERM_MODE_ALTERNATE_SCROLL) != 0 &&
+                           term_screen(terminal) == TERM_SCREEN_ALTERNATE) {
+                    int amount = ticks < 0 ? -ticks : ticks;
+                    if (amount > 32) amount = 32;
+                    bool application = (term_modes(terminal) & TERM_MODE_APPLICATION_CURSOR) != 0;
+                    const char *sequence = ticks > 0
+                        ? (application ? "\x1bOA" : "\x1b[A")
+                        : (application ? "\x1bOB" : "\x1b[B");
+                    for (int i = 0; i < amount; i++) write_bytes(&pty, sequence, 3);
                 } else if (term_screen(terminal) == TERM_SCREEN_NORMAL) {
                     if (ticks > 0) {
                         uint16_t maximum = term_scrollback_count(terminal);
@@ -1150,6 +1163,11 @@ int aegis_platform_run(int argc, char **argv)
             scroll_offset = 0;
         } else if (scroll_offset > current_scrollback_count) {
             scroll_offset = current_scrollback_count;
+        }
+        if ((term_modes(terminal) & TERM_MODE_SCROLL_ON_OUTPUT) != 0 &&
+            (events & (TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_SCROLLBACK_CHANGED)) != 0 && scroll_offset != 0) {
+            scroll_offset = 0;
+            dirty = true;
         }
         if ((events & TERM_EVENT_BELL) != 0 && ui_config.bell_mode == UI_BELL_VISUAL) {
             bell_flash_frames = 2;

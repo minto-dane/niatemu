@@ -159,3 +159,7 @@ Private mode 40 is the xterm permission gate for DECCOLM and defaults off. With 
 ## Reverse video semantics
 
 Private mode 5 (DECSCNM) swaps the dynamic default foreground and default background for rendering. Explicit indexed/RGB cell colors are not rewritten, matching the terminal-color model in which reverse video is a default-presentation mode rather than an editing operation. Cells using SGR inverse still invert their own resolved foreground/background independently. Mode 5 participates in DECRQM and XTSAVE/XTRESTORE, and renderer damage is invalidated across the mode transition.
+
+## Scroll behavior modes
+
+Private mode 1007 enables xterm-style alternate scrolling: when the alternate screen is active and mouse reporting is off, wheel motion is translated into cursor up/down input using the terminal's current normal/application cursor-key encoding. Normal-screen wheel scrolling and explicit mouse reporting take precedence, so applications that enable mouse mode receive wheel events rather than synthetic cursor keys. Private modes 1010 and 1011 implement the rxvt/xterm scroll-to-bottom-on-output and scroll-to-bottom-on-keypress preferences. They affect only the UI viewport, never terminal grid content, and default off so scrollback reading position is stable unless the application or user configuration explicitly enables them.

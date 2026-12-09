@@ -255,6 +255,11 @@ static void test_deccolm_requires_permission_and_reports_size_change(void)
     write_text(terminal, "\x1b[?5h\x1b[?5$p");
     length = term_take_output(terminal, output, sizeof(output));
     CHECK(memcmp(output, "\x1b[?5;1$y", length) == 0);
+    write_text(terminal, "\x1b[?1007;1010;1011h\x1b[?1007$p\x1b[?1010$p\x1b[?1011$p");
+    length = term_take_output(terminal, output, sizeof(output));
+    const char scroll_modes[] = "\x1b[?1007;1$y\x1b[?1010;1$y\x1b[?1011;1$y";
+    CHECK(length == strlen(scroll_modes));
+    CHECK(memcmp(output, scroll_modes, length) == 0);
     term_free(terminal);
 }
 

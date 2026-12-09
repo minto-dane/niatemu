@@ -247,6 +247,39 @@ def run_deccolm_case(application: Path) -> None:
                 process.wait(timeout=1.0)
 
 
+def run_alternate_scroll_case(application: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="aegis-altscrolltest-") as directory:
+        root = Path(directory)
+        output = root / "input-bytes"
+        script = root / "read-input.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            "stty raw -echo\n"
+            "printf '\\033[?1049h\\033[?1007h'\n"
+            f"dd of={output} bs=1 count=8 2>/dev/null\n"
+        )
+        script.chmod(0o700)
+        process = subprocess.Popen(
+            [str(application), str(script)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            window = activate_window()
+            subprocess.run(["xdotool", "mousemove", "--window", window, "100", "100", "click", "4"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            data = wait_file(output, 3, time.time() + 3.0)
+            if data[:3] != b"\x1b[A":
+                raise AssertionError(f"alternate scroll: expected cursor-up bytes, got {data.hex() or 'no input'}")
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=1.0)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: gui_key_encoding.py /path/to/aegis-term", file=sys.stderr)
@@ -282,10 +315,14 @@ def main() -> int:
         run_deccolm_case(application)
     except Exception as error:
         failures.append(str(error))
+    try:
+        run_alternate_scroll_case(application)
+    except Exception as error:
+        failures.append(str(error))
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print(f"GUI behavior passed ({len(CASES)} key cases plus OSC 52, dynamic color, and DECCOLM)")
+    print(f"GUI behavior passed ({len(CASES)} key cases plus OSC 52, dynamic color, DECCOLM, and alternate scroll)")
     return 0
 
 
