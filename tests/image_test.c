@@ -122,6 +122,17 @@ int main(void)
     (void)term_take_events(terminal);
     CHECK(term_image_placement_count(terminal) == 0);
 
+    /* iterm2 OSC 1337 inline images create direct png placements */
+    feed(terminal, "\x1b]1337;File=inline=1:QUJD\x07");
+    CHECK((term_take_events(terminal) & TERM_EVENT_IMAGE) != 0);
+    CHECK(term_image_placement_count(terminal) == 1);
+    CHECK(!term_image_event_sixel(terminal));
+    CHECK(term_image_event_direct(terminal));
+    CHECK(term_image_payload_length(terminal) == 4u);
+    feed(terminal, "\x1b_Ga=d,d=a;\x1b\\");
+    (void)term_take_events(terminal);
+    CHECK(term_image_placement_count(terminal) == 0);
+
     /* malformed and unsupported commands are ignored */
     feed(terminal, "\x1b_Ga=X,t=d;AAAA\x1b\\");
     feed(terminal, "\x1b_Xnotimage\x1b\\");

@@ -230,6 +230,9 @@ static void resize_grid_storage(TermTerminal *terminal, TermCell *buffer, uint16
     }
 }
 
+static TermImagePlacement *terminal_place_image(TermTerminal *terminal, uint32_t image_id,
+                                                uint16_t rows_span, uint16_t cols_span);
+
 typedef struct TermReflowRow {
     TermCell *cells;
     uint32_t unit_output_row;
@@ -3608,9 +3611,33 @@ void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t l
             return;
         }
         command = command * 10u + (unsigned)(bytes[i] - '0');
-        if (command > 999u) {
+        if (command > 9999u) {
             return;
         }
+    }
+    if (command == 1337) {
+        const uint8_t *payload = bytes + separator + 1;
+        size_t payload_length = length - separator - 1;
+        size_t colon = 0;
+        while (colon < payload_length && payload[colon] != ':') colon++;
+        if (colon == payload_length || colon < 5u || memcmp(payload, "File=", 5) != 0) return;
+        const uint8_t *data = payload + colon + 1;
+        size_t data_length = payload_length - colon - 1u;
+        if (data_length == 0 || data_length > TERM_STRING_CAPACITY) return;
+        terminal->sixel_id_counter++;
+        uint32_t image_id = 0xfe000000u + (terminal->sixel_id_counter & 0x00ffffffu);
+        free(terminal->image_event_buffer);
+        terminal->image_event_buffer = malloc(data_length + 1u);
+        if (terminal->image_event_buffer == NULL) return;
+        memcpy(terminal->image_event_buffer, data, data_length);
+        terminal->image_event_buffer[data_length] = '\0';
+        terminal->image_event_length = data_length;
+        terminal->image_event_id = image_id;
+        terminal->image_event_direct = true;
+        terminal->image_event_sixel = false;
+        (void)terminal_place_image(terminal, image_id, 0, 0);
+        terminal->events |= TERM_EVENT_IMAGE;
+        return;
     }
     if (command == 0 || command == 2) {
         sanitize_osc_text(bytes + separator + 1, length - separator - 1, terminal->title);
@@ -3706,6 +3733,30 @@ void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t l
                                        payload_length - uri_separator - 1);
         }
     }
+}
+
+static TermImagePlacement *terminal_place_image(TermTerminal *terminal, uint32_t image_id,
+                                                uint16_t rows_span, uint16_t cols_span)
+{
+    TermImagePlacement *slot = NULL;
+    for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
+        if (!terminal->image_placements[index].used) {
+            slot = &terminal->image_placements[index];
+            break;
+        }
+    }
+    if (slot == NULL) {
+        slot = &terminal->image_placements[0];
+    }
+    memset(slot, 0, sizeof(*slot));
+    slot->used = true;
+    slot->logical_row = term_scrollback_count(terminal) + terminal->cursor.row;
+    slot->column = terminal->cursor.column;
+    slot->image_id = image_id;
+    slot->rows_span = rows_span;
+    slot->cols_span = cols_span;
+    slot->span_pending = rows_span == 0 || cols_span == 0;
+    return slot;
 }
 
 void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated)
@@ -3853,24 +3904,7 @@ void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t l
     terminal->image_event_direct = medium != 'f';
     terminal->image_event_sixel = false;
 
-    TermImagePlacement *slot = NULL;
-    for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
-        if (!terminal->image_placements[index].used) {
-            slot = &terminal->image_placements[index];
-            break;
-        }
-    }
-    if (slot == NULL) {
-        slot = &terminal->image_placements[0];
-    }
-    memset(slot, 0, sizeof(*slot));
-    slot->used = true;
-    slot->logical_row = term_scrollback_count(terminal) + terminal->cursor.row;
-    slot->column = terminal->cursor.column;
-    slot->image_id = image_id;
-    slot->rows_span = (uint16_t)rows_span;
-    slot->cols_span = (uint16_t)columns_span;
-    slot->span_pending = rows_span == 0 || columns_span == 0;
+    (void)terminal_place_image(terminal, image_id, (uint16_t)rows_span, (uint16_t)columns_span);
     terminal->events |= TERM_EVENT_IMAGE;
 }
 
