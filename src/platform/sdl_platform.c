@@ -61,6 +61,7 @@ typedef struct SelectionState {
     uint16_t anchor_column;
     uint32_t current_row;
     uint16_t current_column;
+    bool rectangular;
     char *text;
 } SelectionState;
 
@@ -1448,10 +1449,15 @@ static void selection_finish(SelectionState *selection, TermTerminal *terminal, 
         return;
     }
     (void)scroll_offset;
-    size_t required = term_logical_copy_text(terminal,
-                                             selection->anchor_row, selection->anchor_column,
-                                             selection->current_row, selection->current_column,
-                                             NULL, 0);
+    size_t required = selection->rectangular
+        ? term_logical_copy_rectangular(terminal,
+                                        selection->anchor_row, selection->anchor_column,
+                                        selection->current_row, selection->current_column,
+                                        NULL, 0)
+        : term_logical_copy_text(terminal,
+                                 selection->anchor_row, selection->anchor_column,
+                                 selection->current_row, selection->current_column,
+                                 NULL, 0);
     if (required == 0) {
         selection->active = false;
         return;
@@ -1465,10 +1471,17 @@ static void selection_finish(SelectionState *selection, TermTerminal *terminal, 
         selection->active = false;
         return;
     }
-    (void)term_logical_copy_text(terminal,
-                                 selection->anchor_row, selection->anchor_column,
-                                 selection->current_row, selection->current_column,
-                                 (uint8_t *)text, copy_length + 1u);
+    if (selection->rectangular) {
+        (void)term_logical_copy_rectangular(terminal,
+                                            selection->anchor_row, selection->anchor_column,
+                                            selection->current_row, selection->current_column,
+                                            (uint8_t *)text, copy_length + 1u);
+    } else {
+        (void)term_logical_copy_text(terminal,
+                                     selection->anchor_row, selection->anchor_column,
+                                     selection->current_row, selection->current_column,
+                                     (uint8_t *)text, copy_length + 1u);
+    }
     selection->text = text;
     (void)SDL_SetPrimarySelectionText(text);
     if (copy_to_clipboard || (term_modes(terminal) & TERM_MODE_SELECT_TO_CLIPBOARD) != 0) {
@@ -1714,6 +1727,10 @@ static void render_selection_overlay(TermRenderer *renderer,
         uint32_t visible_row = row - top;
         uint16_t first = row == start_row ? start_column : 0;
         uint16_t last = row == end_row ? end_column : (uint16_t)(term_columns(terminal) - 1);
+        if (selection->rectangular) {
+            first = selection->anchor_column < selection->current_column ? selection->anchor_column : selection->current_column;
+            last = selection->anchor_column < selection->current_column ? selection->current_column : selection->anchor_column;
+        }
         term_renderer_blend_rect(renderer,
                                  origin_x + (int)first * cell_width,
                                  origin_y + (int)visible_row * cell_height,
@@ -3509,15 +3526,16 @@ int aegis_platform_run(int argc, char **argv)
                 } else if (!focus_click && event.button.button == SDL_BUTTON_LEFT && (mode == 0 || shift_override)) {
                     selection.active = true;
                     selection.dragging = true;
+                    selection.rectangular = (SDL_GetModState() & SDL_KMOD_ALT) != 0;
                     selection.anchor_column = mouse_cell_coordinate(mouse_x, term_renderer_cell_width(renderer), term_columns(terminal));
                     uint16_t view_row = mouse_cell_coordinate(mouse_y, term_renderer_cell_height(renderer), term_rows(terminal));
                     selection.anchor_row = logical_row_for_view(terminal, scroll_offset, view_row);
                     selection.current_column = selection.anchor_column;
                     selection.current_row = selection.anchor_row;
-                    if (event.button.clicks == 2) {
+                    if (event.button.clicks == 2 && !selection.rectangular) {
                         select_word_at(&sessions[active_index], &selection, selection.anchor_row, selection.anchor_column);
                         selection_finish(&selection, terminal, scroll_offset, ui_config.copy_on_select);
-                    } else if (event.button.clicks >= 3) {
+                    } else if (event.button.clicks >= 3 && !selection.rectangular) {
                         uint32_t line_start = selection.anchor_row;
                         uint32_t line_end = selection.anchor_row;
                         uint32_t total_rows = term_scrollback_count(terminal) + term_rows(terminal);

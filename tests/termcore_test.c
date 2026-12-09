@@ -1467,6 +1467,29 @@ static void test_save_restore_restores_rendition_and_origin_mode(void)
     term_free(terminal);
 }
 
+static void test_rectangular_copy(void)
+{
+    TermTerminal *terminal = make_terminal(10, 3);
+    write_text(terminal, "aaaaaaaaaa\r\nbbbbbbbbbb\r\ncccccccccc");
+    uint8_t copy[64];
+    /* columns 2-4 across rows 0-2 -> "aaa\nbbb\nccc" */
+    size_t length = term_logical_copy_rectangular(terminal, 0, 2, 2, 4, copy, sizeof(copy));
+    CHECK(length == 11);
+    CHECK(memcmp(copy, "aaa\nbbb\nccc", 11) == 0);
+    /* reversed corners normalize */
+    length = term_logical_copy_rectangular(terminal, 2, 4, 0, 2, copy, sizeof(copy));
+    CHECK(length == 11);
+    CHECK(memcmp(copy, "aaa\nbbb\nccc", 11) == 0);
+    term_free(terminal);
+
+    /* sparse rows: trailing blanks trimmed per row */
+    terminal = make_terminal(10, 3);
+    write_text(terminal, "ab\r\ncd\r\nefgh");
+    length = term_logical_copy_rectangular(terminal, 0, 0, 2, 3, copy, sizeof(copy));
+    CHECK(memcmp(copy, "ab\ncd\nefgh", 10) == 0);
+    term_free(terminal);
+}
+
 static void test_wrapped_lines_copy_as_one_logical_line(void)
 {
     TermTerminal *terminal = make_terminal(5, 3);
@@ -2021,6 +2044,7 @@ int main(void)
     test_charset_locking_and_single_shifts();
     test_save_restore_restores_rendition_and_origin_mode();
     test_reverse_wrap_requires_wrapped_previous_line();
+    test_rectangular_copy();
     test_wrapped_lines_copy_as_one_logical_line();
     test_left_right_margins();
     test_sgr_push_pop_stack();

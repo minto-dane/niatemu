@@ -223,6 +223,10 @@ bool term_image_event_sixel(const TermTerminal *terminal);
 uint8_t *term_sixel_take_rgba(TermTerminal *terminal, int *width, int *height);
 
 bool term_logical_row_wrapped(const TermTerminal *terminal, uint32_t row);
+size_t term_logical_copy_rectangular(const TermTerminal *terminal,
+                                     uint32_t top_row, uint16_t left_column,
+                                     uint32_t bottom_row, uint16_t right_column,
+                                     uint8_t *destination, size_t capacity);
 size_t term_logical_copy_text(const TermTerminal *terminal,
                                uint32_t start_row, uint16_t start_column,
                                uint32_t end_row, uint16_t end_column,

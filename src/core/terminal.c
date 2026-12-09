@@ -881,6 +881,75 @@ bool term_logical_row_wrapped(const TermTerminal *terminal, uint32_t row)
     return terminal != NULL && logical_line_wrapped(terminal, row);
 }
 
+size_t term_logical_copy_rectangular(const TermTerminal *terminal,
+                                     uint32_t top_row, uint16_t left_column,
+                                     uint32_t bottom_row, uint16_t right_column,
+                                     uint8_t *destination, size_t capacity)
+{
+    if (terminal == NULL || left_column >= terminal->columns || right_column >= terminal->columns) {
+        return 0;
+    }
+    uint32_t total = (uint32_t)terminal->scrollback_count + terminal->rows;
+    if (top_row >= total || bottom_row >= total) {
+        return 0;
+    }
+    if (top_row > bottom_row) {
+        uint32_t swap = top_row;
+        top_row = bottom_row;
+        bottom_row = swap;
+    }
+    if (left_column > right_column) {
+        uint16_t swap = left_column;
+        left_column = right_column;
+        right_column = swap;
+    }
+    size_t required = 0;
+    for (uint32_t row = top_row; row <= bottom_row; row++) {
+        uint16_t used_last = left_column;
+        bool any = false;
+        for (uint16_t column = left_column; column <= right_column; column++) {
+            const TermCell *cell = logical_cell_at(terminal, row, column);
+            if (cell == NULL || cell->continuation) {
+                if (column == UINT16_MAX) break;
+                continue;
+            }
+            if (cell->scalar != ' ' && cell->scalar != 0) {
+                used_last = column;
+                any = true;
+            }
+            if (column == UINT16_MAX) break;
+        }
+        for (uint16_t column = left_column; any && column <= right_column && column <= used_last; column++) {
+            const TermCell *cell = logical_cell_at(terminal, row, column);
+            if (cell == NULL || cell->continuation) {
+                if (column == UINT16_MAX) break;
+                continue;
+            }
+            uint32_t scalars[TERM_COMPOSED_MAX_SCALARS];
+            size_t scalar_count = term_cell_grapheme(terminal, cell, scalars, TERM_COMPOSED_MAX_SCALARS);
+            for (size_t scalar_index = 0; scalar_index < scalar_count; scalar_index++) {
+                uint8_t encoded[4];
+                size_t length = term_utf8_encode(scalars[scalar_index], encoded);
+                if (destination != NULL && required + length < capacity) {
+                    memcpy(destination + required, encoded, length);
+                }
+                required += length;
+            }
+            if (column == UINT16_MAX) break;
+        }
+        if (row != bottom_row) {
+            if (destination != NULL && required < capacity) {
+                destination[required] = '\n';
+            }
+            required += 1u;
+        }
+    }
+    if (destination != NULL && required < capacity) {
+        destination[required] = '\0';
+    }
+    return required;
+}
+
 size_t term_logical_copy_text(const TermTerminal *terminal,
                               uint32_t start_row, uint16_t start_column,
                               uint32_t end_row, uint16_t end_column,
