@@ -6,6 +6,7 @@ synthetic key delivery and PTY raw mode are part of the observable behavior.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -94,6 +95,51 @@ def run_case(application: Path, name: str, setup: bytes, chord: str, expected: b
                 process.wait(timeout=1.0)
 
 
+def run_osc52_case(application: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="aegis-osc52test-") as directory:
+        root = Path(directory)
+        config = root / "config.ini"
+        config.write_text("osc52=enabled\n")
+        script = root / "write-clipboard.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            "printf '\\033]52;c;aGVsbG8=\\007'\n"
+            "sleep 5\n"
+        )
+        script.chmod(0o700)
+        environment = os.environ.copy()
+        environment["AEGIS_CONFIG"] = str(config)
+        process = subprocess.Popen(
+            [str(application), str(script)],
+            env=environment,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = time.time() + 4.0
+            clipboard = b""
+            while time.time() < deadline:
+                result = subprocess.run(
+                    ["xsel", "--clipboard", "--output"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+                clipboard = result.stdout
+                if clipboard == b"hello":
+                    break
+                time.sleep(0.1)
+            if clipboard != b"hello":
+                raise AssertionError(f"OSC 52 clipboard write: expected b'hello', got {clipboard!r}")
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=1.0)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: gui_key_encoding.py /path/to/aegis-term", file=sys.stderr)
@@ -111,10 +157,17 @@ def main() -> int:
             run_case(application, *case)
         except Exception as error:  # report all independent cases
             failures.append(str(error))
+    if shutil.which("xsel") is None:
+        failures.append("OSC 52 clipboard write: xsel is unavailable")
+    else:
+        try:
+            run_osc52_case(application)
+        except Exception as error:
+            failures.append(str(error))
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print(f"GUI key encoding behavior passed ({len(CASES)} cases)")
+    print(f"GUI key encoding behavior passed ({len(CASES)} key cases plus OSC 52)")
     return 0
 
 

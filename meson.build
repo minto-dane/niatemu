@@ -124,7 +124,8 @@ if sdl3.found() and fcft.found() and pixman.found()
 
   python3_prog = find_program('python3', required: false)
   xdotool_prog = find_program('xdotool', required: false)
-  if python3_prog.found() and xdotool_prog.found()
+  xsel_prog = find_program('xsel', required: false)
+  if python3_prog.found() and xdotool_prog.found() and xsel_prog.found()
     test('real GUI extended key encoding',
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_key_encoding.py', aegis_term_exe.full_path()],
