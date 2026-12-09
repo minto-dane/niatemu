@@ -18,11 +18,23 @@ GUI idle memory after forcing SDL's software renderer and building SDL without O
 
 An earlier default SDL build loaded Mesa/libLLVM even when rendering text and reached about 110 MiB RSS. The limiter was dependency loading, not terminal core memory. The current SDL dependency build disables OpenGL, OpenGL ES, Vulkan, audio, joystick, haptic, sensor, and camera support because the current architecture presents a pixman framebuffer through SDL's software renderer.
 
+## 2026-12-09 renderer damage-cache baseline
+
+`./build/bench-render`, five consecutive runs on the same VM, 80x24 cells, 1000 iterations each. The benchmark verifies each draw call succeeds and compares three workloads:
+
+- unchanged frame: 7.71–17.82 µs/frame
+- one newly written cell: 19.39–40.14 µs/frame
+- forced full-frame invalidation: 333.81–383.53 µs/frame
+
+The one-cell path is therefore about 17 times faster than forced full rasterization in the median of this small sample, but these are development-machine microbenchmarks rather than release latency guarantees. The last unchanged run is an outlier and is retained rather than hidden.
+
+The GUI now uses a blocking-`poll` PTY reader thread plus a bounded 256 KiB single-producer/single-consumer ring and SDL user-event wakeup. The old UI loop no longer wakes every 8 ms merely to inspect the PTY. A live GUI smoke test rendered typed output correctly while the idle process showed approximately 0% CPU and two native threads in `ps` on this VM.
+
 ## Known cost centers
 
 - Scrollback insertion necessarily preserves rows; row ownership may be optimized later.
-- Rendering currently redraws every cell when dirty. Damage tracking is intentionally not yet implemented.
-- The UI polls the PTY on a short timeout. This is simple and correct for the vertical slice, but a wakeup-driven design should replace it after measurement.
+- Exact row comparison still scans visible cells even when nothing changed, though it avoids glyph rasterization and pixman painting.
+- Grapheme segmentation reduced core throughput versus the pre-grapheme baseline and remains the main optimization target.
 
 ## 2026-12-09 grapheme-core baseline
 

@@ -21,6 +21,11 @@ static size_t differing_pixels(const uint32_t *before, const uint32_t *after, si
     return differences;
 }
 
+static bool pixels_equal(const uint32_t *before, const uint32_t *after, size_t count)
+{
+    return differing_pixels(before, after, count) == 0;
+}
+
 int main(void)
 {
     TermConfig config = {
@@ -47,6 +52,20 @@ int main(void)
 
     size_t width_before = differing_pixels(before, term_renderer_pixels(renderer), pixel_count);
     CHECK(width_before == 0);
+    CHECK(term_renderer_draw(renderer, terminal));
+    CHECK(pixels_equal(before, term_renderer_pixels(renderer), pixel_count));
+    memcpy(before, term_renderer_pixels(renderer), pixel_count * sizeof(uint32_t));
+    term_renderer_invalidate(renderer);
+    CHECK(term_renderer_draw(renderer, terminal));
+    CHECK(pixels_equal(before, term_renderer_pixels(renderer), pixel_count));
+
+    CHECK(term_write(terminal, (const uint8_t *)"x", 1) == 1);
+    CHECK(term_renderer_draw(renderer, terminal));
+    memcpy(before, term_renderer_pixels(renderer), pixel_count * sizeof(uint32_t));
+    term_renderer_invalidate(renderer);
+    CHECK(term_renderer_draw(renderer, terminal));
+    CHECK(pixels_equal(before, term_renderer_pixels(renderer), pixel_count));
+
     term_renderer_draw_preedit(renderer, 0, 0, "\xe3\x81\x82\xe3\x81\x84");
     size_t preedit_differences = differing_pixels(before, term_renderer_pixels(renderer), pixel_count);
     CHECK(preedit_differences > 20);

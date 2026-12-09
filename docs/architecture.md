@@ -10,12 +10,13 @@ Aegis Term is a C17 terminal emulator built as a small verified core behind repl
 
 The UI is intentionally replaceable. Core code never exposes SDL types, pixman types, file descriptors, or UI concepts.
 
-## Ownership
+## Ownership and wakeup path
 
-- The terminal state machine owns the screen grid and scrollback.
-- A future terminal thread will be the only writer of grid state.
-- The UI receives immutable render batches or read-only snapshots. It never mutates terminal state.
-- Input is encoded as commands sent back to the terminal owner.
+- The UI thread owns the terminal state machine, screen grid, scrollback, input encoding, and rendering decisions. There is no concurrent mutation of core state.
+- A single PTY reader thread performs blocking `poll(2)` wakeup on the PTY and copies bytes into a bounded single-producer/single-consumer ring buffer. It never parses terminal bytes or touches terminal state.
+- The reader wakes SDL through a user event only when data or EOF arrives. Terminal parsing occurs in the UI thread after it drains the ring, preserving a single-owner core.
+- When the ring is full the reader stops reading. This intentionally applies operating-system PTY backpressure instead of dropping output or allocating unbounded memory.
+- Renderer damage tracking uses exact per-row cell snapshots, not hashes. Rows whose cells or cursor state are unchanged are not rasterized again; any overlay invalidates the affected frame conservatively.
 
 ## Memory policy
 

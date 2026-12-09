@@ -77,13 +77,15 @@ fcft = dependency('fcft', version: '>=3.1.0', required: false)
 pixman = dependency('pixman-1', required: false)
 
 if sdl3.found() and fcft.found() and pixman.found()
+  threads_dep = dependency('threads')
   util_lib = cc.find_library('util', required: false)
   executable('aegis-term',
     'src/platform/main.c',
     'src/platform/sdl_platform.c',
     'src/platform/pty_posix.c',
+    'src/platform/pty_stream.c',
     'src/render/pixman_render.c',
-    dependencies: [termcore_dep, sdl3, fcft, pixman, util_lib],
+    dependencies: [termcore_dep, sdl3, fcft, pixman, util_lib, threads_dep],
     install: true,
   )
   render_smoke = executable('render-smoke',
@@ -92,6 +94,11 @@ if sdl3.found() and fcft.found() and pixman.found()
     dependencies: [termcore_dep, fcft, pixman],
   )
   test('renderer observable output', render_smoke)
+  executable('bench-render',
+    'tools/bench_render.c',
+    'src/render/pixman_render.c',
+    dependencies: [termcore_dep, fcft, pixman],
+  )
 else
   message('GUI executable disabled: requires sdl3, fcft, and pixman-1')
 endif

@@ -11,6 +11,7 @@ typedef struct TermRenderer TermRenderer;
 
 TermRenderer *term_renderer_new(uint16_t columns, uint16_t rows);
 void term_renderer_free(TermRenderer *renderer);
+void term_renderer_invalidate(TermRenderer *renderer);
 bool term_renderer_resize(TermRenderer *renderer, uint16_t columns, uint16_t rows);
 bool term_renderer_draw(TermRenderer *renderer, const TermTerminal *terminal);
 bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset);

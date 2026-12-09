@@ -3,6 +3,7 @@
 #include "core/unicode.h"
 #include "platform/platform.h"
 #include "platform/pty_posix.h"
+#include "platform/pty_stream.h"
 #include "render/render.h"
 
 #include <SDL3/SDL.h>
@@ -286,20 +287,13 @@ static void forward_terminal_responses(TermTerminal *terminal, PosixPty *pty)
     }
 }
 
-static void read_pty(TermTerminal *terminal, PosixPty *pty)
+static void read_pty_stream(TermTerminal *terminal, PosixPty *pty, PtyStream *stream)
 {
-    uint8_t input[4096];
-    for (unsigned iteration = 0; iteration < 16; iteration++) {
-        ssize_t length = posix_pty_read(pty, input, sizeof(input));
-        if (length > 0) {
-            term_write(terminal, input, (size_t)length);
-            forward_terminal_responses(terminal, pty);
-            if ((size_t)length < sizeof(input)) {
-                break;
-            }
-            continue;
-        }
-        break;
+    uint8_t input[8192];
+    size_t length;
+    while ((length = pty_stream_read(stream, input, sizeof(input))) != 0) {
+        term_write(terminal, input, length);
+        forward_terminal_responses(terminal, pty);
     }
 }
 
@@ -518,6 +512,15 @@ static void present(SDL_Renderer *sdl_renderer, SDL_Texture *texture, TermRender
     (void)SDL_RenderPresent(sdl_renderer);
 }
 
+static void wake_sdl_event_loop(void *userdata)
+{
+    uint32_t event_type = *(uint32_t *)userdata;
+    SDL_Event event;
+    SDL_zero(event);
+    event.type = event_type;
+    (void)SDL_PushEvent(&event);
+}
+
 int aegis_platform_run(int argc, char **argv)
 {
     (void)argc;
@@ -592,6 +595,35 @@ int aegis_platform_run(int argc, char **argv)
     }
     (void)SDL_StartTextInput(window);
 
+    uint32_t pty_event_type = SDL_RegisterEvents(1);
+    PtyStream *stream = calloc(1, sizeof(*stream));
+    PtyReader reader = {0};
+    if (pty_event_type == (uint32_t)-1 || stream == NULL) {
+        fprintf(stderr, "failed to initialize PTY stream\n");
+        free(stream);
+        SDL_DestroyTexture(texture);
+        SDL_DestroyRenderer(sdl_renderer);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        posix_pty_close(&pty);
+        term_renderer_free(renderer);
+        term_free(terminal);
+        return 1;
+    }
+    pty_stream_init(stream);
+    if (!pty_reader_start(&reader, &pty, stream, wake_sdl_event_loop, &pty_event_type)) {
+        fprintf(stderr, "failed to start PTY reader\n");
+        free(stream);
+        SDL_DestroyTexture(texture);
+        SDL_DestroyRenderer(sdl_renderer);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        posix_pty_close(&pty);
+        term_renderer_free(renderer);
+        term_free(terminal);
+        return 1;
+    }
+
     bool running = true;
     bool dirty = true;
     uint16_t scroll_offset = 0;
@@ -603,7 +635,7 @@ int aegis_platform_run(int argc, char **argv)
     bool ime_key_suppresses_text = false;
     while (running) {
         SDL_Event event;
-        bool have_event = SDL_WaitEventTimeout(&event, 8);
+        bool have_event = dirty ? SDL_PollEvent(&event) : SDL_WaitEvent(&event);
         do {
             if (!have_event) {
                 break;
@@ -788,7 +820,8 @@ int aegis_platform_run(int argc, char **argv)
             have_event = SDL_PollEvent(&event);
         } while (have_event);
 
-        read_pty(terminal, &pty);
+        pty_reader_clear_notification(&reader);
+        read_pty_stream(terminal, &pty, stream);
         uint32_t events = term_take_events(terminal);
         uint16_t current_scrollback_count = term_scrollback_count(terminal);
         if (scroll_offset != 0 && current_scrollback_count > previous_scrollback_count) {
@@ -831,6 +864,8 @@ int aegis_platform_run(int argc, char **argv)
         }
     }
 
+    pty_reader_stop(&reader);
+    free(stream);
     SDL_DestroyTexture(texture);
     SDL_DestroyRenderer(sdl_renderer);
     SDL_DestroyWindow(window);
