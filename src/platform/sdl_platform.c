@@ -1118,8 +1118,8 @@ static const char AEGIS_BASH_INTEGRATION[] =
     "    *__aegis_pc*) ;;\n"
     "    *) PROMPT_COMMAND=\"__aegis_pc${PROMPT_COMMAND:+;$PROMPT_COMMAND}\" ;;\n"
     "esac\n"
-    "PS0='\\[\\033]133;C\\033\\\\\\]'\n"
-    "PS1=\"${PS1}\\[\\033]133;B\\033\\\\\\]\"\n";
+    "PS0='\\033]133;C\\033\\\\'\n"
+    "PS1=\"${PS1}\"'\\[\\033]133;B\\033\\\\\\]'\n";
 
 typedef struct {
     const char *label;
