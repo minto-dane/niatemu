@@ -552,6 +552,42 @@ static void search_backspace(SearchState *search)
     search->query[search->query_length] = '\0';
 }
 
+static void jump_prompt(TermTerminal *terminal, uint16_t *scroll_offset, bool backward, bool *dirty)
+{
+    uint16_t count = term_prompt_mark_count(terminal);
+    if (count == 0) return;
+    uint32_t scrollback = term_scrollback_count(terminal);
+    uint32_t current_top = scrollback - *scroll_offset;
+    uint32_t target = 0;
+    bool found = false;
+    if (backward) {
+        for (uint16_t i = count; i > 0; i--) {
+            uint32_t mark = term_prompt_mark(terminal, (uint16_t)(i - 1u));
+            if (mark < current_top || (*scroll_offset == 0 && mark < scrollback + term_rows(terminal))) {
+                target = mark;
+                found = true;
+                break;
+            }
+        }
+    } else {
+        for (uint16_t i = 0; i < count; i++) {
+            uint32_t mark = term_prompt_mark(terminal, i);
+            if (mark > current_top) {
+                target = mark;
+                found = true;
+                break;
+            }
+        }
+    }
+    if (!found) return;
+    if (target < scrollback) {
+        *scroll_offset = (uint16_t)(scrollback - target);
+    } else {
+        *scroll_offset = 0;
+    }
+    *dirty = true;
+}
+
 static void update_search(TermTerminal *terminal, SearchState *search, uint16_t *scroll_offset)
 {
     search->match_valid = false;
@@ -1032,6 +1068,10 @@ int aegis_platform_run(int argc, char **argv)
                         update_search(terminal, &search, &scroll_offset);
                     }
                     dirty = true;
+                } else if (ctrl && shift && event.key.key == SDLK_Z) {
+                    jump_prompt(terminal, &scroll_offset, true, &dirty);
+                } else if (ctrl && shift && event.key.key == SDLK_X) {
+                    jump_prompt(terminal, &scroll_offset, false, &dirty);
                 } else if (ctrl && shift && event.key.key == SDLK_C) {
                     if (selection.text != NULL) (void)SDL_SetClipboardText(selection.text);
                 } else if (ctrl && shift && (event.key.key == SDLK_V || event.key.key == SDLK_INSERT)) {

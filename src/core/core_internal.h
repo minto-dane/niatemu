@@ -197,6 +197,8 @@ struct TermTerminal {
     char title[TERM_TITLE_CAPACITY];
     char title_stack[TERM_TITLE_STACK_SIZE][TERM_TITLE_CAPACITY];
     uint8_t title_stack_count;
+    uint32_t prompt_marks[256];
+    uint16_t prompt_mark_count;
 };
 
 void terminal_assign_cell(TermTerminal *terminal, uint16_t row, uint16_t column, TermCell cell);

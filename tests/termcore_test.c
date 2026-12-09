@@ -273,6 +273,21 @@ static void test_overline_sgr_attribute(void)
     term_free(terminal);
 }
 
+static void test_shell_integration_prompt_marks(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    CHECK(term_prompt_mark_count(terminal) == 0);
+    write_text(terminal, "\x1b]133;A\x07");
+    CHECK(term_prompt_mark_count(terminal) == 1);
+    CHECK(term_prompt_mark(terminal, 0) == 0);
+    write_text(terminal, "one\ntwo\x1b]133;A\x07");
+    CHECK(term_prompt_mark_count(terminal) == 2);
+    CHECK(term_prompt_mark(terminal, 1) == 1);
+    write_text(terminal, "\x1b]133;A\x07");
+    CHECK(term_prompt_mark_count(terminal) == 2);
+    term_free(terminal);
+}
+
 static void test_palette_color_stack(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -1836,6 +1851,7 @@ int main(void)
     test_device_attributes_response();
     test_sgr21_double_underline();
     test_overline_sgr_attribute();
+    test_shell_integration_prompt_marks();
     test_palette_color_stack();
     test_rectangle_sgr_report();
     test_decscpp_column_selection();

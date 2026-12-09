@@ -609,6 +609,18 @@ uint32_t term_scrollback_epoch(const TermTerminal *terminal)
     return terminal == NULL ? 0u : terminal->scrollback_epoch;
 }
 
+
+uint16_t term_prompt_mark_count(const TermTerminal *terminal)
+{
+    return terminal == NULL ? 0u : terminal->prompt_mark_count;
+}
+
+uint32_t term_prompt_mark(const TermTerminal *terminal, uint16_t index)
+{
+    if (terminal == NULL || index >= terminal->prompt_mark_count) return 0;
+    return terminal->prompt_marks[index];
+}
+
 const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t line_index, uint16_t column)
 {
     if (terminal == NULL || line_index >= terminal->scrollback_count || column >= terminal->max_columns) {
@@ -3433,6 +3445,16 @@ void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t l
         } else if (memcmp(terminal->cursor_rgb, terminal->base_cursor_rgb, 3) != 0) {
             memcpy(terminal->cursor_rgb, terminal->base_cursor_rgb, 3);
             terminal->events |= TERM_EVENT_COLOR_CHANGED;
+        }
+    } else if (command == 133) {
+        const uint8_t *payload = bytes + separator + 1;
+        size_t payload_length = length - separator - 1;
+        if (payload_length != 0 && payload[0] == 'A' && terminal->prompt_mark_count < 256u) {
+            uint32_t logical_row = term_scrollback_count(terminal) + terminal->cursor.row;
+            if (terminal->prompt_mark_count == 0 ||
+                terminal->prompt_marks[terminal->prompt_mark_count - 1u] != logical_row) {
+                terminal->prompt_marks[terminal->prompt_mark_count++] = logical_row;
+            }
         }
     } else if (command == 52) {
         terminal_store_osc52(terminal, bytes + separator + 1, length - separator - 1);

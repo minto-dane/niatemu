@@ -188,6 +188,8 @@ size_t term_osc52_copy_text(const TermTerminal *terminal, char *destination, siz
 size_t term_take_output(TermTerminal *terminal, uint8_t *destination, size_t capacity);
 uint16_t term_scrollback_count(const TermTerminal *terminal);
 uint32_t term_scrollback_epoch(const TermTerminal *terminal);
+uint16_t term_prompt_mark_count(const TermTerminal *terminal);
+uint32_t term_prompt_mark(const TermTerminal *terminal, uint16_t index);
 const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t line_index, uint16_t column);
 const TermCell *term_view_cell_at(const TermTerminal *terminal, uint16_t row, uint16_t column, uint16_t scroll_offset);
 size_t term_line_copy_text(const TermTerminal *terminal, uint32_t line_index,
