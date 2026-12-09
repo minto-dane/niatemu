@@ -8,7 +8,7 @@ Sources reviewed: [WezTerm features](https://wezterm.org/features.html), [WezTer
 | splits/panes/layouts | WezTerm, kitty, Ghostty | implemented: binary-tree splits, directional/cycling focus, adjustable ratios, close contraction, separators, full layout persistence in workspace v2 | done-core |
 | multiple OS windows | WezTerm, kitty, Ghostty | absent | high |
 | session files/startup layouts | kitty sessions, WezTerm multiplexing domains | bounded workspace save/restore and autosave implemented | done/basic |
-| session/tab state save and restore | partial platform-specific support in competitors; tmux-like persistence in WezTerm | bounded titles/cwd/active-tab/scrollback restore implemented | done/basic |
+| session/tab state save and restore | partial platform-specific support in competitors; tmux-like persistence in WezTerm | full split layout tree, ratios, per-pane scrollback/cwd, titles and active tab restore implemented (v2) | done-core |
 | persistent scrollback/history export | kitty scrollback pager, WezTerm searchable scrollback | bounded plaintext scrollback snapshots and persistent history file; no pager handoff | partial |
 | scrollback search | all serious competitors | implemented | done |
 | scrollback pager/editor handoff | kitty, Alacritty pipes | plaintext pager handoff in a new tab implemented | done/basic |
@@ -16,7 +16,7 @@ Sources reviewed: [WezTerm features](https://wezterm.org/features.html), [WezTer
 | keyboard-driven URL/text hints | Alacritty, kitty hints | visible OSC8 URL hints implemented, maximum 26 one-key labels | done/basic |
 | image protocols | kitty graphics, iTerm2 images, Sixel in WezTerm/kitty | absent | high, but security isolation required |
 | ligatures/font features/variable fonts | Ghostty, kitty, WezTerm | partial grapheme/fallback rendering; no correct text-run shaping | critical |
-| font zoom | all mainstream terminals | absent because sandboxed font loading needs redesign | critical |
+| font zoom | all mainstream terminals | implemented: runtime zoom via sandboxed font broker passing read-only mmap fds | done-core |
 | configurable keybindings | kitty, Ghostty, Alacritty, WezTerm | configurable bounded action/key subset implemented | done/basic |
 | shell integration/prompt marks | kitty, Ghostty, WezTerm, modern OSC 133 ecosystem | OSC 133 prompt navigation and command-output copy implemented | done/basic |
 | notification protocols | OSC 9/777 in modern terminals; bell urgency in xterm | OSC 9/777 overlay notifications plus bell flash implemented | done/basic |
