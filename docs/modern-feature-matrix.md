@@ -26,6 +26,12 @@ Sources reviewed: [WezTerm features](https://wezterm.org/features.html), [WezTer
 | true color/unicode/grapheme/emoji | all modern competitors | implemented: true color, grapheme clusters, ZWJ emoji, combining marks, shaped runs for complex scripts | done-core |
 | hyperlinks | all modern competitors | OSC 8 plus confirmed opening implemented | done/basic |
 | mouse reporting | all modern competitors | xterm modes implemented | done/basic |
+| pane zoom | tmux zoom-style maximize is standard in multiplexing terminals | zoom toggle implemented: active pane fills the tab with full PTY resize propagation (ctrl+shift+y), restores on toggle-off | done-core |
+| drag-and-drop | file drop to paste path is common in modern GUI terminals | drop file/text paste implemented with shell-safe single-quote escaping verified against real shell round-trips including adversarial inputs | done-core |
+| tab bar mouse interaction | clicking tabs to switch is expected in GUI terminals | tab bar hit testing implemented: variable-width segments, click switches both directions | done-core |
+| unicode codepoint input | ctrl+shift+u hex input is standard on Linux desktops | implemented with preedit overlay, hex accumulation, surrogate/range validation, verified end-to-end via PTY echo | done-core |
+| progress reporting | OSC 9;4 progress is emerging standard (Windows Terminal, ConEmu, WezTerm) | full state machine (normal/error/indeterminate/warning + clear), bottom progress bar rendering, percent clamping | done-core |
+| scrollbar | visual scroll position is common in GUI terminals | per-pane scrollbar with proportional thumb and position tracking implemented | done-core |
 | IME | expected in modern desktop terminals | SDL IME pipeline implemented, daemon end-to-end unverified | partial |
 | serial ports | rare in modern terminals; present in some embedded-focused ones | serial device transport implemented (`serial_device=/dev/ttyUSB0:baud` in config): broker-mediated open, raw termios, configurable baud, full-duplex verified end-to-end | done-core |
 | remote SSH/multiplexer domains | WezTerm, kitty remote-control ecosystem | opt-in local Unix-socket remote control implemented; SSH intentionally out of scope (runs as shell command like alacritty/foot); workspace persistence covers multiplexer restoration | partial |
