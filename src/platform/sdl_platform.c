@@ -102,6 +102,8 @@ typedef struct PastePrompt {
 } PastePrompt;
 
 typedef struct SessionUiState {
+    bool attention;
+    uint32_t pending_events;
     uint16_t scroll_offset;
     uint16_t previous_scrollback_count;
     uint32_t previous_scrollback_epoch;
@@ -786,7 +788,7 @@ static void read_hub_stream(TerminalSession *session, PtyHub *hub)
 static bool terminal_session_create(TerminalSession *session, const TermConfig *config,
                                     const UiConfig *ui_config, SessionBroker *broker,
                                     PtyHub *hub, uint16_t columns, uint16_t rows,
-                                    const char *working_directory)
+                                    const char *working_directory, const char *command)
 {
     TermError error = TERM_ERROR_NONE;
     session->terminal = term_new(config, &error);
@@ -795,7 +797,10 @@ static bool terminal_session_create(TerminalSession *session, const TermConfig *
                             (const uint8_t (*)[3])ui_config->palette);
     term_set_color_scheme_dark(session->terminal, platform_color_scheme_dark(ui_config));
     session->pty = (PosixPty){.master = -1, .child = -1};
-    if (!session_broker_spawn_cwd(broker, &session->pty, columns, rows, working_directory)) {
+    bool spawned = command != NULL
+        ? session_broker_spawn_command(broker, &session->pty, columns, rows, working_directory, command)
+        : session_broker_spawn_cwd(broker, &session->pty, columns, rows, working_directory);
+    if (!spawned) {
         term_free(session->terminal);
         session->terminal = NULL;
         return false;
@@ -1197,6 +1202,27 @@ static void workspace_replay_scrollback(TermTerminal *terminal, const WorkspaceT
     }
 }
 
+static bool shell_quote_single(const char *input, char *output, size_t capacity)
+{
+    size_t used = 0;
+    if (capacity < 3) return false;
+    output[used++] = '\'';
+    for (const char *cursor = input; *cursor != '\0'; cursor++) {
+        if (*cursor == '\'') {
+            if (used + 4u >= capacity) return false;
+            memcpy(output + used, "'\"'\"'", 4);
+            used += 4u;
+        } else {
+            if (used + 1u >= capacity) return false;
+            output[used++] = *cursor;
+        }
+    }
+    if (used + 2u > capacity) return false;
+    output[used++] = '\'';
+    output[used] = '\0';
+    return true;
+}
+
 static void build_workspace_snapshot(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
                                      unsigned active_index, WorkspaceSnapshot *snapshot)
 {
@@ -1256,8 +1282,9 @@ static void format_tab_bar(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
         if (!sessions[index].active) continue;
         char item[72];
         const char *title = term_title(sessions[index].terminal);
-        int length = snprintf(item, sizeof(item), "%c%u:%.48s ", index == active_index ? '*' : ' ',
-                              index + 1u, title[0] != '\0' ? title : "shell");
+        int length = snprintf(item, sizeof(item), "%c%c%u:%.46s ", index == active_index ? '*' : ' ',
+                              sessions[index].ui.attention ? '!' : ' ', index + 1u,
+                              title[0] != '\0' ? title : "shell");
         if (length <= 0) continue;
         size_t item_length = (size_t)length < sizeof(item) ? (size_t)length : sizeof(item) - 1u;
         if (used + item_length >= capacity) break;
@@ -1693,7 +1720,7 @@ int aegis_platform_run(int argc, char **argv)
                 ? restore_snapshot.tabs[slot].working_directory : initial_process_directory;
             if (terminal_session_create(&sessions[slot], &tab_config, &ui_config,
                                         &session_broker, &pty_hub,
-                                        INITIAL_COLUMNS, INITIAL_ROWS, directory)) {
+                                        INITIAL_COLUMNS, INITIAL_ROWS, directory, NULL)) {
                 session_restore_title(&sessions[slot], restore_snapshot.tabs[slot].title);
                 workspace_replay_scrollback(sessions[slot].terminal, &restore_snapshot.tabs[slot]);
             }
@@ -1788,7 +1815,7 @@ int aegis_platform_run(int argc, char **argv)
                             }
                             if (terminal_session_create(&sessions[slot], &tab_config, &ui_config,
                                                         &session_broker, &pty_hub,
-                                                        tab_config.columns, tab_config.rows, directory)) {
+                                                        tab_config.columns, tab_config.rows, directory, NULL)) {
                                 snprintf(sessions[slot].fallback_working_directory,
                                          sizeof(sessions[slot].fallback_working_directory), "%s", directory);
                                 pending_switch = (int)slot;
@@ -1975,7 +2002,7 @@ int aegis_platform_run(int argc, char **argv)
                             }
                             if (terminal_session_create(&sessions[slot], &tab_config, &ui_config,
                                                         &session_broker, &pty_hub,
-                                                        tab_config.columns, tab_config.rows, directory)) {
+                                                        tab_config.columns, tab_config.rows, directory, NULL)) {
                                 snprintf(sessions[slot].fallback_working_directory,
                                          sizeof(sessions[slot].fallback_working_directory), "%s", directory);
                                 pending_switch = (int)slot;
@@ -2094,6 +2121,39 @@ int aegis_platform_run(int argc, char **argv)
                 } else if (key_action == UI_ACTION_EXPORT_SCROLLBACK) {
                     if (!export_scrollback_lines(terminal, scrollback_export_fd)) {
                         fprintf(stderr, "failed to export scrollback\n");
+                    }
+                } else if (key_action == UI_ACTION_SCROLLBACK_PAGER) {
+                    if (!export_scrollback_lines(terminal, scrollback_export_fd)) {
+                        fprintf(stderr, "failed to export scrollback for pager\n");
+                    } else {
+                        char quoted_path[1024];
+                        char command[512];
+                        unsigned slot = PTY_HUB_MAX_SESSIONS;
+                        for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
+                            if (!sessions[session_index].active) {
+                                slot = session_index;
+                                break;
+                            }
+                        }
+                        if (slot == PTY_HUB_MAX_SESSIONS) {
+                            fprintf(stderr, "maximum tab count reached\n");
+                        } else if (!shell_quote_single(ui_config.scrollback_export_file, quoted_path, sizeof(quoted_path)) ||
+                                   snprintf(command, sizeof(command), "%s -- %s", ui_config.pager, quoted_path) >= (int)sizeof(command)) {
+                            fprintf(stderr, "scrollback pager command is too long\n");
+                        } else {
+                            TermConfig tab_config = config;
+                            tab_config.columns = term_columns(terminal);
+                            tab_config.rows = term_rows(terminal);
+                            if (terminal_session_create(&sessions[slot], &tab_config, &ui_config,
+                                                        &session_broker, &pty_hub,
+                                                        tab_config.columns, tab_config.rows,
+                                                        sessions[active_index].fallback_working_directory,
+                                                        command)) {
+                                pending_switch = (int)slot;
+                            } else {
+                                fprintf(stderr, "failed to open scrollback pager\n");
+                            }
+                        }
                     }
                 } else if (shift && event.key.key == SDLK_PAGEUP && term_screen(terminal) == TERM_SCREEN_NORMAL) {
                     uint16_t maximum = term_scrollback_count(terminal);
@@ -2270,9 +2330,21 @@ int aegis_platform_run(int argc, char **argv)
             if (sessions[session_index].active && sessions[session_index].hub_slot >= 0) {
                 pty_hub_clear_notification(&pty_hub, (unsigned)sessions[session_index].hub_slot);
                 read_hub_stream(&sessions[session_index], &pty_hub);
+                uint32_t taken_events = term_take_events(sessions[session_index].terminal);
+                if (session_index == active_index) {
+                    ui.pending_events |= taken_events;
+                } else {
+                    sessions[session_index].ui.pending_events |= taken_events;
+                    if ((sessions[session_index].ui.pending_events & (TERM_EVENT_BELL | TERM_EVENT_NOTIFICATION)) != 0) {
+                        sessions[session_index].ui.attention = true;
+                        dirty = true;
+                    }
+                }
             }
         }
-        uint32_t events = term_take_events(terminal);
+        ui.attention = false;
+        uint32_t events = ui.pending_events;
+        ui.pending_events = 0;
         uint16_t current_scrollback_count = term_scrollback_count(terminal);
         uint32_t current_scrollback_epoch = term_scrollback_epoch(terminal);
         uint32_t pushes = current_scrollback_epoch - previous_scrollback_epoch;

@@ -11,7 +11,7 @@ Sources reviewed: [WezTerm features](https://wezterm.org/features.html), [WezTer
 | session/tab state save and restore | partial platform-specific support in competitors; tmux-like persistence in WezTerm | bounded titles/cwd/active-tab/scrollback restore implemented | done/basic |
 | persistent scrollback/history export | kitty scrollback pager, WezTerm searchable scrollback | bounded plaintext scrollback snapshots and persistent history file; no pager handoff | partial |
 | scrollback search | all serious competitors | implemented | done |
-| scrollback pager/editor handoff | kitty, Alacritty pipes | absent | high |
+| scrollback pager/editor handoff | kitty, Alacritty pipes | plaintext pager handoff in a new tab implemented | done/basic |
 | vi-style keyboard navigation/selection | Alacritty, kitty | bounded navigation/selection/copy subset implemented | done/basic |
 | keyboard-driven URL/text hints | Alacritty, kitty hints | visible OSC8 URL hints implemented, maximum 26 one-key labels | done/basic |
 | image protocols | kitty graphics, iTerm2 images, Sixel in WezTerm/kitty | absent | high, but security isolation required |

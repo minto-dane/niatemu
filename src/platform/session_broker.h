@@ -16,6 +16,7 @@ void session_broker_init(SessionBroker *broker);
 bool session_broker_start(SessionBroker *broker, const char *shell);
 bool session_broker_spawn(SessionBroker *broker, PosixPty *pty, uint16_t columns, uint16_t rows);
 bool session_broker_spawn_cwd(SessionBroker *broker, PosixPty *pty, uint16_t columns, uint16_t rows, const char *working_directory);
+bool session_broker_spawn_command(SessionBroker *broker, PosixPty *pty, uint16_t columns, uint16_t rows, const char *working_directory, const char *command);
 void session_broker_stop(SessionBroker *broker);
 
 #endif

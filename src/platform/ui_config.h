@@ -38,6 +38,7 @@ typedef enum UiAction {
     UI_ACTION_FULLSCREEN_TOGGLE,
     UI_ACTION_COPY_LAST_COMMAND_OUTPUT,
     UI_ACTION_EXPORT_SCROLLBACK,
+    UI_ACTION_SCROLLBACK_PAGER,
 } UiAction;
 
 typedef struct UiKeyBinding {
@@ -62,6 +63,7 @@ typedef struct UiConfig {
     char history_file[512];
     char session_file[512];
     char scrollback_export_file[512];
+    char pager[128];
     UiBellMode bell_mode;
     UiOsc52Mode osc52_mode;
     UiPasteMultilineMode paste_multiline_mode;

@@ -34,6 +34,7 @@ void ui_config_defaults(UiConfig *config)
         .copy_on_select = false,
         .remote_control = false,
         .opacity = 1.0f,
+        .pager = "less -R",
     };
     default_keybinding(config, 0, ' ', UI_ACTION_VI_TOGGLE);
     default_keybinding(config, 1, 'f', UI_ACTION_SEARCH_TOGGLE);
@@ -50,7 +51,8 @@ void ui_config_defaults(UiConfig *config)
     config->keybindings[12] = (UiKeyBinding){.key = 0x10000006u, .modifiers = 0, .action = UI_ACTION_FULLSCREEN_TOGGLE};
     default_keybinding(config, 13, 'g', UI_ACTION_COPY_LAST_COMMAND_OUTPUT);
     default_keybinding(config, 14, 'e', UI_ACTION_EXPORT_SCROLLBACK);
-    config->keybinding_count = 15;
+    default_keybinding(config, 15, 'p', UI_ACTION_SCROLLBACK_PAGER);
+    config->keybinding_count = 16;
 }
 
 static char *trim(char *text)
@@ -121,6 +123,7 @@ static bool parse_action(const char *text, UiAction *action)
         {"fullscreen_toggle", UI_ACTION_FULLSCREEN_TOGGLE},
         {"copy_last_command_output", UI_ACTION_COPY_LAST_COMMAND_OUTPUT},
         {"export_scrollback", UI_ACTION_EXPORT_SCROLLBACK},
+        {"scrollback_pager", UI_ACTION_SCROLLBACK_PAGER},
     };
     for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
         if (strcmp(text, names[index].name) == 0) {
@@ -252,8 +255,15 @@ bool ui_config_load_file(UiConfig *config, const char *path)
             if (valid) {
                 memcpy(parsed.scrollback_export_file, value, strlen(value) + 1u);
             }
+        } else if (strcmp(key, "pager") == 0) {
+            valid = strlen(value) < sizeof(parsed.pager) && strchr(value, ';') == NULL &&
+                    strchr(value, '|') == NULL && strchr(value, '&') == NULL && strchr(value, '`') == NULL &&
+                    strstr(value, "$(") == NULL;
+            if (valid) {
+                memcpy(parsed.pager, value, strlen(value) + 1u);
+            }
         } else if (strcmp(key, "keybind") == 0) {
-            static const unsigned first_custom_marker = 15u;
+            static const unsigned first_custom_marker = 16u;
             if (parsed.keybinding_count == first_custom_marker &&
                 parsed.keybindings[0].action == UI_ACTION_VI_TOGGLE) {
                 parsed.keybinding_count = 0;

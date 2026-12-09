@@ -20,6 +20,7 @@ typedef struct SessionBrokerRequest {
     uint16_t columns;
     uint16_t rows;
     char working_directory[512];
+    char command[512];
 } SessionBrokerRequest;
 
 typedef struct SessionBrokerResponse {
@@ -112,9 +113,12 @@ static void broker_loop(int socket, const char *shell)
         if (!read_all(socket, &request, sizeof(request))) break;
         if (request.magic != SESSION_BROKER_MAGIC || request.columns == 0 || request.rows == 0) continue;
         request.working_directory[sizeof(request.working_directory) - 1u] = '\0';
+        request.command[sizeof(request.command) - 1u] = '\0';
 
         PosixPty pty = {.master = -1, .child = -1};
-        bool spawned = posix_pty_spawn_cwd(&pty, shell, request.columns, request.rows, request.working_directory);
+        bool spawned = request.command[0] != '\0'
+            ? posix_pty_spawn_command(&pty, request.command, request.columns, request.rows, request.working_directory)
+            : posix_pty_spawn_cwd(&pty, shell, request.columns, request.rows, request.working_directory);
         SessionBrokerResponse response = {
             .magic = SESSION_BROKER_RESPONSE_MAGIC,
             .status = spawned ? 0 : -1,
@@ -165,7 +169,7 @@ bool session_broker_start(SessionBroker *broker, const char *shell)
     return true;
 }
 
-bool session_broker_spawn_cwd(SessionBroker *broker, PosixPty *pty, uint16_t columns, uint16_t rows, const char *working_directory)
+static bool session_broker_spawn_internal(SessionBroker *broker, PosixPty *pty, uint16_t columns, uint16_t rows, const char *working_directory, const char *command)
 {
     if (broker->socket < 0) return false;
     SessionBrokerRequest request = {
@@ -178,6 +182,11 @@ bool session_broker_spawn_cwd(SessionBroker *broker, PosixPty *pty, uint16_t col
         if (length >= sizeof(request.working_directory)) return false;
         memcpy(request.working_directory, working_directory, length + 1u);
     }
+    if (command != NULL) {
+        size_t length = strlen(command);
+        if (length >= sizeof(request.command)) return false;
+        memcpy(request.command, command, length + 1u);
+    }
     if (!write_all(broker->socket, &request, sizeof(request))) return false;
     SessionBrokerResponse response;
     int master = -1;
@@ -189,6 +198,16 @@ bool session_broker_spawn_cwd(SessionBroker *broker, PosixPty *pty, uint16_t col
     pty->master = master;
     pty->child = (pid_t)response.child;
     return true;
+}
+
+bool session_broker_spawn_cwd(SessionBroker *broker, PosixPty *pty, uint16_t columns, uint16_t rows, const char *working_directory)
+{
+    return session_broker_spawn_internal(broker, pty, columns, rows, working_directory, NULL);
+}
+
+bool session_broker_spawn_command(SessionBroker *broker, PosixPty *pty, uint16_t columns, uint16_t rows, const char *working_directory, const char *command)
+{
+    return session_broker_spawn_internal(broker, pty, columns, rows, working_directory, command);
 }
 
 bool session_broker_spawn(SessionBroker *broker, PosixPty *pty, uint16_t columns, uint16_t rows)

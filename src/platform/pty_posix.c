@@ -49,6 +49,30 @@ bool posix_pty_spawn_cwd(PosixPty *pty, const char *shell, uint16_t columns, uin
     return true;
 }
 
+bool posix_pty_spawn_command(PosixPty *pty, const char *command, uint16_t columns, uint16_t rows, const char *working_directory)
+{
+    struct winsize size = {
+        .ws_col = columns,
+        .ws_row = rows,
+        .ws_xpixel = 0,
+        .ws_ypixel = 0,
+    };
+    pty->master = -1;
+    pid_t child = forkpty(&pty->master, NULL, NULL, &size);
+    if (child < 0) return false;
+    if (child == 0) {
+        setenv("TERM", "xterm-256color", 1);
+        setenv("COLORTERM", "truecolor", 1);
+        if (working_directory != NULL && working_directory[0] != '\0' && chdir(working_directory) != 0) _exit(127);
+        execlp("/bin/sh", "sh", "-c", command != NULL ? command : "cat", (char *)NULL);
+        _exit(127);
+    }
+    int flags = fcntl(pty->master, F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(pty->master, F_SETFL, flags | O_NONBLOCK);
+    pty->child = child;
+    return true;
+}
+
 bool posix_pty_spawn(PosixPty *pty, const char *shell, uint16_t columns, uint16_t rows)
 {
     return posix_pty_spawn_cwd(pty, shell, columns, rows, NULL);
