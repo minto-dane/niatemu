@@ -273,6 +273,22 @@ static void test_overline_sgr_attribute(void)
     term_free(terminal);
 }
 
+static void test_mode67_controls_backarrow_key(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    CHECK((term_modes(terminal) & TERM_MODE_BACKARROW_SENDS_BACKSPACE) == 0);
+    write_text(terminal, "\x1b[?67h");
+    CHECK((term_modes(terminal) & TERM_MODE_BACKARROW_SENDS_BACKSPACE) != 0);
+    write_text(terminal, "\x1b[?67$p");
+    uint8_t output[64];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    CHECK(length == sizeof("\x1b[?67;1$y") - 1);
+    CHECK(memcmp(output, "\x1b[?67;1$y", length) == 0);
+    write_text(terminal, "\x1b[?67l");
+    CHECK((term_modes(terminal) & TERM_MODE_BACKARROW_SENDS_BACKSPACE) == 0);
+    term_free(terminal);
+}
+
 static void test_mode66_controls_application_keypad(void)
 {
     TermTerminal *terminal = make_terminal(8, 2);
@@ -1590,6 +1606,7 @@ int main(void)
     test_device_attributes_response();
     test_sgr21_double_underline();
     test_overline_sgr_attribute();
+    test_mode67_controls_backarrow_key();
     test_mode66_controls_application_keypad();
     test_mode1046_gates_alternate_screen_switching();
     test_synchronized_output_mode_state_and_completion_event();

@@ -64,6 +64,7 @@ typedef struct TermSpecialKeyOptions {
     uint8_t ignore_function_modifiers;
     bool format_cursor_keys;
     bool format_function_keys;
+    bool backarrow_sends_backspace;
 } TermSpecialKeyOptions;
 
 size_t term_encode_key(TermKey key, uint8_t modifiers, bool application_cursor,

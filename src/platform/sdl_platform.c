@@ -324,6 +324,7 @@ static bool write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardE
         .ignore_function_modifiers = (uint8_t)term_modify_key_ignore(terminal, TERM_KEY_CATEGORY_FUNCTION),
         .format_cursor_keys = term_format_key_mode(terminal, TERM_KEY_CATEGORY_CURSOR) != 0,
         .format_function_keys = term_format_key_mode(terminal, TERM_KEY_CATEGORY_FUNCTION) != 0,
+        .backarrow_sends_backspace = (term_modes(terminal) & TERM_MODE_BACKARROW_SENDS_BACKSPACE) != 0,
     };
     size_t length = term_encode_key_options(mapped, modifiers,
                                             (term_modes(terminal) & TERM_MODE_APPLICATION_CURSOR) != 0,

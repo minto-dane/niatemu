@@ -27,6 +27,12 @@ CASES = [
         "shift+Escape",
         b"\x1b[27;2;57883~",
     ),
+    (
+        "backarrow mode 67",
+        b"\x1b[?67h",
+        "BackSpace",
+        b"\x08",
+    ),
 ]
 
 

@@ -144,6 +144,7 @@ typedef enum TermMode {
     TERM_MODE_SYNCHRONIZED_OUTPUT = 1u << 26,
     TERM_MODE_CURSOR_BLINK_CONTROL = 1u << 27,
     TERM_MODE_ALTERNATE_SCREEN_SWITCH = 1u << 28,
+    TERM_MODE_BACKARROW_SENDS_BACKSPACE = 1u << 29,
 } TermMode;
 
 typedef enum TermOsc52Target {
