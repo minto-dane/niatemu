@@ -1112,6 +1112,103 @@ static const char AEGIS_BASH_INTEGRATION[] =
     "PS0='\\[\\033]133;C\\033\\\\\\]'\n"
     "PS1=\"${PS1}\\[\\033]133;B\\033\\\\\\]\"\n";
 
+typedef struct {
+    const char *label;
+    UiAction action;
+} ContextMenuItem;
+
+typedef struct {
+    bool active;
+    float x;
+    float y;
+    int hover;
+} ContextMenu;
+
+static const ContextMenuItem CONTEXT_MENU_ITEMS[] = {
+    { "Copy", UI_ACTION_COPY },
+    { "Paste", UI_ACTION_PASTE },
+    { "Copy Last Command Output", UI_ACTION_COPY_LAST_COMMAND_OUTPUT },
+    { "New Tab", UI_ACTION_NEW_TAB },
+    { "Close Tab", UI_ACTION_CLOSE_TAB },
+    { "Split Right", UI_ACTION_SPLIT_RIGHT },
+    { "Split Down", UI_ACTION_SPLIT_DOWN },
+    { "Zoom Pane", UI_ACTION_ZOOM_TOGGLE },
+    { "Focus Next Pane", UI_ACTION_FOCUS_NEXT_PANE },
+    { "Search", UI_ACTION_SEARCH_TOGGLE },
+    { "Font Zoom In", UI_ACTION_FONT_ZOOM_IN },
+    { "Font Zoom Out", UI_ACTION_FONT_ZOOM_OUT },
+    { "Font Zoom Reset", UI_ACTION_FONT_ZOOM_RESET },
+    { "Fullscreen", UI_ACTION_FULLSCREEN_TOGGLE },
+    { "New Window", UI_ACTION_NEW_WINDOW },
+    { "Save Workspace", UI_ACTION_SAVE_WORKSPACE },
+    { "Export Scrollback", UI_ACTION_EXPORT_SCROLLBACK },
+};
+
+#define CONTEXT_MENU_COUNT (sizeof(CONTEXT_MENU_ITEMS) / sizeof(CONTEXT_MENU_ITEMS[0]))
+
+static unsigned context_menu_width_cells(void)
+{
+    unsigned width = 0;
+    for (unsigned index = 0; index < CONTEXT_MENU_COUNT; index++) {
+        unsigned length = (unsigned)strlen(CONTEXT_MENU_ITEMS[index].label);
+        if (length > width) width = length;
+    }
+    return width + 2u;
+}
+
+static bool context_menu_geometry(const ContextMenu *menu, int cell_width, int cell_height,
+                                  int pixel_width, int pixel_height,
+                                  int *x_pixels, int *y_pixels, int *width_pixels, int *row_height)
+{
+    unsigned width_cells = context_menu_width_cells();
+    int width = (int)width_cells * cell_width;
+    int height = (int)CONTEXT_MENU_COUNT * cell_height;
+    int x = (int)menu->x;
+    int y = (int)menu->y;
+    if (x + width > pixel_width) x = pixel_width - width;
+    if (y + height > pixel_height) y = pixel_height - height;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    *x_pixels = x;
+    *y_pixels = y;
+    *width_pixels = width;
+    *row_height = cell_height;
+    return true;
+}
+
+static int context_menu_hit(const ContextMenu *menu, int cell_width, int cell_height,
+                            int pixel_width, int pixel_height, float px, float py)
+{
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int row_height = 0;
+    if (!context_menu_geometry(menu, cell_width, cell_height, pixel_width, pixel_height,
+                               &x, &y, &width, &row_height)) return -1;
+    if (px < (float)x || px >= (float)(x + width)) return -1;
+    if (py < (float)y || py >= (float)(y + row_height * (int)CONTEXT_MENU_COUNT)) return -1;
+    return (int)(py - (float)y) / row_height;
+}
+
+static bool context_menu_push_action(const UiConfig *config, UiAction action)
+{
+    for (unsigned index = 0; index < config->keybinding_count; index++) {
+        const UiKeyBinding *binding = &config->keybindings[index];
+        if (binding->action != action) continue;
+        SDL_Event synthetic;
+        SDL_zero(synthetic);
+        synthetic.type = SDL_EVENT_KEY_DOWN;
+        synthetic.key.key = (SDL_Keycode)binding->key;
+        synthetic.key.mod = 0;
+        if ((binding->modifiers & UI_KEY_MODIFIER_CTRL) != 0) synthetic.key.mod |= SDL_KMOD_CTRL;
+        if ((binding->modifiers & UI_KEY_MODIFIER_SHIFT) != 0) synthetic.key.mod |= SDL_KMOD_SHIFT;
+        if ((binding->modifiers & UI_KEY_MODIFIER_ALT) != 0) synthetic.key.mod |= SDL_KMOD_ALT;
+        synthetic.key.down = true;
+        return SDL_PushEvent(&synthetic);
+    }
+    return false;
+}
+
 static bool shell_integration_write_rc(char *path, size_t capacity)
 {
     const char *runtime = getenv("XDG_RUNTIME_DIR");
@@ -2074,7 +2171,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                     const SearchState *search, const HyperlinkPrompt *hyperlink_prompt,
                     const PastePrompt *paste_prompt, const UrlHintState *url_hints, const ViState *vi,
                     const char *notification, const char *tab_bar, bool bell_flash,
-                    const UnicodeInputState *unicode_input)
+                    const UnicodeInputState *unicode_input, const ContextMenu *context_menu)
 {
     unsigned tab_index = active_tab_index(sessions, active_index);
     TerminalTab *tab = &tabs[tab_index];
@@ -2195,6 +2292,26 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         term_renderer_blend_rect(renderer, 0, 0,
                                  term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
                                  255, 255, 255, 60);
+    }
+    if (context_menu != NULL && context_menu->active) {
+        int menu_x = 0;
+        int menu_y = 0;
+        int menu_width = 0;
+        int row_height = 0;
+        context_menu_geometry(context_menu, cell_width, cell_height,
+                              term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
+                              &menu_x, &menu_y, &menu_width, &row_height);
+        term_renderer_blend_rect(renderer, menu_x, menu_y, menu_width,
+                                 row_height * (int)CONTEXT_MENU_COUNT, 28, 30, 40, 255);
+        for (unsigned index = 0; index < CONTEXT_MENU_COUNT; index++) {
+            int row_y = menu_y + (int)index * row_height;
+            if ((int)index == context_menu->hover) {
+                term_renderer_blend_rect(renderer, menu_x, row_y, menu_width, row_height, 62, 68, 90, 255);
+            }
+            char label[64];
+            (void)snprintf(label, sizeof(label), " %s", CONTEXT_MENU_ITEMS[index].label);
+            term_renderer_draw_preedit(renderer, menu_x / cell_width, row_y / row_height, label);
+        }
     }
     return present_frame(presenter, renderer);
 }
@@ -2686,6 +2803,7 @@ int aegis_platform_run(int argc, char **argv)
     uint32_t mouse_buttons = 0;
     bool blink_visible = true;
     SessionUiState ui = sessions[0].ui;
+    ContextMenu context_menu = {0};
 #define scroll_offset ui.scroll_offset
 #define previous_scrollback_count ui.previous_scrollback_count
 #define previous_scrollback_epoch ui.previous_scrollback_epoch
@@ -2872,6 +2990,14 @@ int aegis_platform_run(int argc, char **argv)
                 }
             } else if (event.type == SDL_EVENT_KEY_DOWN) {
                 ime_key_suppresses_text = false;
+                if (context_menu.active) {
+                    context_menu.active = false;
+                    dirty = true;
+                    if (event.key.key == SDLK_ESCAPE) {
+                        have_event = SDL_PollEvent(&event);
+                        continue;
+                    }
+                }
                 bool shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
                 uint16_t page = term_rows(terminal) > 1 ? (uint16_t)(term_rows(terminal) - 1) : 1;
                 bool ctrl = (event.key.mod & SDL_KMOD_CTRL) != 0;
@@ -3259,6 +3385,28 @@ int aegis_platform_run(int argc, char **argv)
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 unsigned mode = mouse_reporting_modes(terminal);
                 bool shift_override = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
+                if (context_menu.active) {
+                    int hit = context_menu_hit(&context_menu, term_renderer_cell_width(renderer),
+                                               term_renderer_cell_height(renderer),
+                                               term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
+                                               event.button.x, event.button.y);
+                    context_menu.active = false;
+                    dirty = true;
+                    if (event.button.button == SDL_BUTTON_LEFT && hit >= 0) {
+                        (void)context_menu_push_action(&ui_config, CONTEXT_MENU_ITEMS[hit].action);
+                    }
+                    have_event = SDL_PollEvent(&event);
+                    continue;
+                }
+                if (event.button.button == SDL_BUTTON_RIGHT && (mode == 0 || shift_override)) {
+                    context_menu.active = true;
+                    context_menu.x = event.button.x;
+                    context_menu.y = event.button.y;
+                    context_menu.hover = -1;
+                    dirty = true;
+                    have_event = SDL_PollEvent(&event);
+                    continue;
+                }
                 bool ctrl_click = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
                 int mouse_cell_w = term_renderer_cell_width(renderer);
                 int mouse_cell_h = term_renderer_cell_height(renderer);
@@ -3361,6 +3509,13 @@ int aegis_platform_run(int argc, char **argv)
                 }
                 mouse_buttons &= ~(1u << event.button.button);
             } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                if (context_menu.active) {
+                    context_menu.hover = context_menu_hit(&context_menu, term_renderer_cell_width(renderer),
+                                                          term_renderer_cell_height(renderer),
+                                                          term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
+                                                          event.motion.x, event.motion.y);
+                    dirty = true;
+                }
                 float pane_ox = 0.0f;
                 float pane_oy = 0.0f;
                 active_pane_mouse_origin(renderer, sessions, tabs, active_index, content_columns, content_rows, &pane_ox, &pane_oy);
@@ -3604,7 +3759,7 @@ int aegis_platform_run(int argc, char **argv)
             if (!present(&presenter, renderer, sessions, tabs, active_index, content_columns, content_rows,
                          scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &paste_prompt, &url_hints, &vi,
                          notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0,
-                         &unicode_input)) {
+                         &unicode_input, &context_menu)) {
                 fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());
                 running = false;
             }
