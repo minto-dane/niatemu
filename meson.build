@@ -111,13 +111,13 @@ m_dep = cc.find_library('m', required: false)
   render_smoke = executable('render-smoke',
     'tools/render_smoke.c',
     'src/render/pixman_render.c',
-    dependencies: [termcore_dep, fcft, pixman],
+    dependencies: [termcore_dep, fcft, pixman, m_dep],
   )
   test('renderer observable output', render_smoke)
   ligature_test = executable('ligature-test',
     'tests/ligature_test.c',
     'src/render/pixman_render.c',
-    dependencies: [termcore_dep, fcft, pixman],
+    dependencies: [termcore_dep, fcft, pixman, m_dep],
   )
   test('JetBrains Mono ligature shaping changes only ligature pixels', ligature_test)
   sandbox_violation = executable('sandbox-violation',
@@ -337,7 +337,7 @@ m_dep = cc.find_library('m', required: false)
   executable('bench-render',
     'tools/bench_render.c',
     'src/render/pixman_render.c',
-    dependencies: [termcore_dep, fcft, pixman],
+    dependencies: [termcore_dep, fcft, pixman, m_dep],
   )
 else
   message('GUI executable disabled: requires sdl3, fcft, and pixman-1')

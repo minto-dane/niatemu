@@ -71,6 +71,7 @@ typedef struct UiKeyBinding {
 
 typedef struct UiConfig {
     unsigned font_size;
+    unsigned minimum_contrast_x10;
     unsigned window_columns;
     unsigned window_rows;
     char font_family[128];

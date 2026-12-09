@@ -5,6 +5,7 @@
 #include <pixman.h>
 
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,6 +39,7 @@ struct TermRenderer {
     const TermTerminal *cache_terminal;
     uint16_t cache_columns;
     uint16_t cache_rows;
+    unsigned minimum_contrast_x10;
     int cache_origin_x;
     int cache_origin_y;
     int origin_x;
@@ -71,6 +73,55 @@ static pixman_color_t indexed_color(const TermRenderer *renderer, uint8_t index)
 {
     return rgb_color(renderer->palette[index][0], renderer->palette[index][1], renderer->palette[index][2]);
 }
+static double contrast_channel_luminance(uint16_t value)
+{
+    double channel = (double)value / 65535.0;
+    if (channel <= 0.04045) return channel / 12.92;
+    double base = (channel + 0.055) / 1.055;
+    return pow(base, 2.4);
+}
+
+static double contrast_luminance(pixman_color_t color)
+{
+    return 0.2126 * contrast_channel_luminance(color.red) +
+           0.7152 * contrast_channel_luminance(color.green) +
+           0.0722 * contrast_channel_luminance(color.blue);
+}
+
+static pixman_color_t apply_minimum_contrast(pixman_color_t foreground, pixman_color_t background,
+                                             unsigned minimum_contrast_x10)
+{
+    if (minimum_contrast_x10 <= 10u) return foreground;
+    double target = (double)minimum_contrast_x10 / 10.0;
+    double bg_lum = contrast_luminance(background);
+    double fg_lum = contrast_luminance(foreground);
+    double lighter = fg_lum > bg_lum ? fg_lum : bg_lum;
+    double darker = fg_lum > bg_lum ? bg_lum : fg_lum;
+    if ((lighter + 0.05) / (darker + 0.05) >= target) return foreground;
+    bool lighten = bg_lum < 0.179;
+    for (unsigned step = 1; step <= 20u; step++) {
+        double fraction = (double)step / 20.0;
+        pixman_color_t adjusted;
+        if (lighten) {
+            adjusted.red = (uint16_t)((double)foreground.red + ((double)65535.0 - (double)foreground.red) * fraction);
+            adjusted.green = (uint16_t)((double)foreground.green + ((double)65535.0 - (double)foreground.green) * fraction);
+            adjusted.blue = (uint16_t)((double)foreground.blue + ((double)65535.0 - (double)foreground.blue) * fraction);
+        } else {
+            adjusted.red = (uint16_t)((double)foreground.red * (1.0 - fraction));
+            adjusted.green = (uint16_t)((double)foreground.green * (1.0 - fraction));
+            adjusted.blue = (uint16_t)((double)foreground.blue * (1.0 - fraction));
+        }
+        adjusted.alpha = foreground.alpha;
+        fg_lum = contrast_luminance(adjusted);
+        lighter = fg_lum > bg_lum ? fg_lum : bg_lum;
+        darker = fg_lum > bg_lum ? bg_lum : fg_lum;
+        if ((lighter + 0.05) / (darker + 0.05) >= target) return adjusted;
+    }
+    pixman_color_t fallback = lighten ? rgb_color(255, 255, 255) : rgb_color(0, 0, 0);
+    fallback.alpha = foreground.alpha;
+    return fallback;
+}
+
 static pixman_color_t resolve_color(const TermRenderer *renderer, TermColor color, bool foreground)
 {
     if (color.kind == TERM_COLOR_INDEXED) {
@@ -161,6 +212,7 @@ TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, cons
     }
     memcpy(renderer->cursor_rgb, renderer->default_foreground_rgb, sizeof(renderer->cursor_rgb));
     renderer->ligatures = config == NULL || config->ligatures;
+    renderer->minimum_contrast_x10 = config != NULL ? config->minimum_contrast_x10 : 10u;
     const char *family = config != NULL && config->font_family[0] != '\0' ? config->font_family : "monospace";
     char font_pattern[192];
     (void)snprintf(font_pattern, sizeof(font_pattern), "%s:size=%u", family, font_size);
@@ -697,6 +749,7 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
                             part_background = temporary;
                         }
                         if ((part_cell->attrs & TERM_ATTR_FAINT) != 0) part_foreground = dim_color(part_foreground);
+                        part_foreground = apply_minimum_contrast(part_foreground, part_background, renderer->minimum_contrast_x10);
                         fill_cell(renderer, part_x, y, renderer->cell_width, renderer->cell_height, part_background);
                     }
                     pixman_color_t run_foreground = resolve_color(renderer, term_color_unpack(cell->foreground), true);
@@ -744,6 +797,7 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
             if ((cell->attrs & TERM_ATTR_FAINT) != 0) {
                 foreground = dim_color(foreground);
             }
+            foreground = apply_minimum_contrast(foreground, background, renderer->minimum_contrast_x10);
             fill_cell(renderer, x, y, cell_pixel_width, renderer->cell_height, background);
 
             if (!cell->continuation && cell->scalar >= 0x20 && cell->scalar != 0x7f &&

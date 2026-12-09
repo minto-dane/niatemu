@@ -2409,6 +2409,7 @@ static Uint32 blink_timer_callback(void *userdata, SDL_TimerID timer_id, Uint32 
 static void renderer_config_from_ui(const UiConfig *ui_config, TermRendererConfig *renderer_config)
 {
     *renderer_config = (TermRendererConfig){
+        .minimum_contrast_x10 = ui_config->minimum_contrast_x10,
         .font_size = ui_config->font_size,
         .font_family = "",
         .ligatures = ui_config->ligatures,

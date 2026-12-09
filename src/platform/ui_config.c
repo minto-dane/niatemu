@@ -17,6 +17,7 @@ void ui_config_defaults(UiConfig *config)
 {
     *config = (UiConfig){
         .font_size = 12,
+        .minimum_contrast_x10 = 10,
         .window_columns = 80,
         .window_rows = 24,
         .font_family = "monospace",
@@ -261,7 +262,9 @@ bool ui_config_load_file(UiConfig *config, const char *path)
         *equals = '\0';
         char *key = trim(text);
         char *value = trim(equals + 1);
-        if (strcmp(key, "window_columns") == 0) {
+        if (strcmp(key, "minimum_contrast") == 0) {
+            valid = parse_unsigned(value, 10, 210, &parsed.minimum_contrast_x10);
+        } else if (strcmp(key, "window_columns") == 0) {
             valid = parse_unsigned(value, 20, 500, &parsed.window_columns);
         } else if (strcmp(key, "window_rows") == 0) {
             valid = parse_unsigned(value, 4, 200, &parsed.window_rows);
