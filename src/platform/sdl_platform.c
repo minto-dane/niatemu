@@ -1772,6 +1772,13 @@ static void control_server_publish_tabs(ControlServer *server,
     control_server_publish_state(server, state);
 }
 
+static int format_tab_item(char *destination, size_t capacity, bool active, bool attention,
+                           unsigned index, const char *label)
+{
+    return snprintf(destination, capacity, "%c%c%u:%.46s ", active ? '*' : ' ',
+                    attention ? '!' : ' ', index + 1u, label);
+}
+
 static void format_tab_bar(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
                            const TerminalTab tabs[PTY_HUB_MAX_SESSIONS], unsigned active_index,
                            char *destination, size_t capacity)
@@ -1792,9 +1799,8 @@ static void format_tab_bar(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
             if (tabs[index].layout.nodes[node].active && leaf_pane >= 0 &&
                 (unsigned)leaf_pane < PTY_HUB_MAX_SESSIONS && sessions[leaf_pane].ui.attention) attention = true;
         }
-        int length = snprintf(item, sizeof(item), "%c%c%u:%.46s ", index == active_tab ? '*' : ' ',
-                              attention ? '!' : ' ', index + 1u,
-                              title[0] != '\0' ? title : "shell");
+        int length = format_tab_item(item, sizeof(item), index == active_tab, attention, index,
+                                     title[0] != '\0' ? title : "shell");
         if (length <= 0) continue;
         size_t item_length = (size_t)length < sizeof(item) ? (size_t)length : sizeof(item) - 1u;
         if (used + item_length >= capacity) break;
@@ -1802,6 +1808,32 @@ static void format_tab_bar(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
         used += item_length;
         destination[used] = '\0';
     }
+}
+
+static int tab_bar_hit(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                       const TerminalTab tabs[PTY_HUB_MAX_SESSIONS], unsigned cell_column)
+{
+    unsigned x = 0;
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        if (!tabs[index].active) continue;
+        int pane = tab_active_pane(tabs, sessions, index);
+        if (pane < 0) continue;
+        char item[72];
+        const char *title = term_title(sessions[pane].terminal);
+        bool attention = false;
+        for (unsigned node = 0; node < SPLIT_LAYOUT_MAX_NODES; node++) {
+            int leaf_pane = tabs[index].layout.nodes[node].pane;
+            if (tabs[index].layout.nodes[node].active && leaf_pane >= 0 &&
+                (unsigned)leaf_pane < PTY_HUB_MAX_SESSIONS && sessions[leaf_pane].ui.attention) attention = true;
+        }
+        int length = format_tab_item(item, sizeof(item), false, attention, index,
+                                     title[0] != '\0' ? title : "shell");
+        if (length <= 0) continue;
+        size_t item_length = (size_t)length < sizeof(item) ? (size_t)length : sizeof(item) - 1u;
+        if (cell_column >= x && cell_column < x + item_length) return pane;
+        x += (unsigned)item_length;
+    }
+    return -1;
 }
 
 static void url_hints_scan(TermTerminal *terminal, uint16_t scroll_offset, UrlHintState *state)
@@ -3162,6 +3194,16 @@ int aegis_platform_run(int argc, char **argv)
                 float mouse_x = event.button.x;
                 float mouse_y = event.button.y;
                 bool focus_click = false;
+                if (event.button.button == SDL_BUTTON_LEFT &&
+                    mouse_y >= (float)(content_rows * (uint16_t)mouse_cell_h)) {
+                    unsigned bar_column = (unsigned)(mouse_x / (float)mouse_cell_w);
+                    int hit_pane = tab_bar_hit(sessions, tabs, bar_column);
+                    if (hit_pane >= 0 && (unsigned)hit_pane != active_index) {
+                        pending_switch = hit_pane;
+                        dirty = true;
+                    }
+                    focus_click = true;
+                }
                 if (event.button.button == SDL_BUTTON_LEFT && mouse_y < (float)(content_rows * (uint16_t)mouse_cell_h)) {
                     unsigned clicked_tab = active_tab_index(sessions, active_index);
                     uint16_t cell_column = (uint16_t)(mouse_x / (float)mouse_cell_w);
@@ -3193,7 +3235,7 @@ int aegis_platform_run(int argc, char **argv)
                         hyperlink_prompt.active = true;
                         dirty = true;
                     }
-                } else if (event.button.button == SDL_BUTTON_LEFT && (mode == 0 || shift_override)) {
+                } else if (!focus_click && event.button.button == SDL_BUTTON_LEFT && (mode == 0 || shift_override)) {
                     selection.active = true;
                     selection.dragging = true;
                     selection.anchor_column = mouse_cell_coordinate(mouse_x, term_renderer_cell_width(renderer), term_columns(terminal));
@@ -3218,9 +3260,9 @@ int aegis_platform_run(int argc, char **argv)
                         selection_finish(&selection, terminal, scroll_offset, ui_config.copy_on_select);
                     }
                     dirty = true;
-                } else if (event.button.button == SDL_BUTTON_MIDDLE && (mode == 0 || shift_override)) {
+                } else if (!focus_click && event.button.button == SDL_BUTTON_MIDDLE && (mode == 0 || shift_override)) {
                     paste_primary_selection(terminal, &pty);
-                } else if (mode != 0) {
+                } else if (!focus_click && mode != 0) {
                     unsigned code = mouse_button_code(event.button.button) + mouse_modifier_bits();
                     report_mouse(terminal, &pty, code, mouse_x, mouse_y,
                                  term_renderer_cell_width(renderer), term_renderer_cell_height(renderer), false);
