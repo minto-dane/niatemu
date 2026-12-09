@@ -276,7 +276,7 @@ static void test_overline_sgr_attribute(void)
 static void test_displayed_extent_and_terminal_parameter_reports(void)
 {
     TermTerminal *terminal = make_terminal(10, 4);
-    write_text(terminal, "\x1b\"v\x1b[0x");
+    write_text(terminal, "\x1b[\"v\x1b[0x");
     uint8_t output[128];
     size_t length = term_take_output(terminal, output, sizeof(output));
     const char expected[] = "\x1b[4;10;0;0;0\"w\x1b[2;1;1;1;1;1;0x";

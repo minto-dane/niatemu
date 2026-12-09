@@ -2613,7 +2613,7 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             if (parse_rectangle(terminal, 0, &rect)) rectangle_copy(terminal, &rect);
         } else if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '"') {
             char response[64];
-            int length = snprintf(response, sizeof(response), "\x1b[%u;%u;0;0;0"w",
+            int length = snprintf(response, sizeof(response), "\x1b[%u;%u;0;0;0\"w",
                                   (unsigned)terminal->rows, (unsigned)terminal->columns);
             if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
         }
