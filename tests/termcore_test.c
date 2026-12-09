@@ -612,6 +612,48 @@ static void test_clipboard_and_hyperlink_osc_are_not_trusted(void)
     term_free(terminal);
 }
 
+
+static void test_modify_other_keys_encoding(void)
+{
+    uint8_t encoded[64];
+    CHECK(term_encode_modified_key('a', TERM_KEYMOD_ALT, 0, encoded, sizeof(encoded)) == 0);
+    size_t length = term_encode_modified_key('a', TERM_KEYMOD_ALT, 1, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[27;3;97~"));
+    CHECK(memcmp(encoded, "\x1b[27;3;97~", length) == 0);
+    CHECK(term_encode_modified_key('a', TERM_KEYMOD_CTRL, 1, encoded, sizeof(encoded)) == 0);
+    length = term_encode_modified_key('a', TERM_KEYMOD_CTRL, 2, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[27;5;97~"));
+    CHECK(memcmp(encoded, "\x1b[27;5;97~", length) == 0);
+    length = term_encode_modified_key('A', TERM_KEYMOD_CTRL | TERM_KEYMOD_SHIFT, 2, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[27;6;65~"));
+    CHECK(memcmp(encoded, "\x1b[27;6;65~", length) == 0);
+    length = term_encode_modified_key(13, TERM_KEYMOD_SHIFT, 2, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[27;2;13~"));
+    CHECK(memcmp(encoded, "\x1b[27;2;13~", length) == 0);
+    length = term_encode_modified_key(' ', 0, 3, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[27;1;32~"));
+    CHECK(memcmp(encoded, "\x1b[27;1;32~", length) == 0);
+}
+
+static void test_xtmodkeys_is_not_sgr_and_reports_state(void)
+{
+    TermTerminal *terminal = make_terminal(10, 3);
+    write_text(terminal, "\x1b[>4;2m");
+    CHECK(term_modify_other_keys(terminal) == 2);
+    write_text(terminal, "x");
+    const TermCell *cell = term_cell_at(terminal, 0, 0);
+    CHECK(cell->scalar == 'x');
+    CHECK(cell->attrs == TERM_ATTR_NONE);
+    write_text(terminal, "\x1b[?4m");
+    uint8_t output[64];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    CHECK(length == strlen("\x1b[>4;2m"));
+    CHECK(memcmp(output, "\x1b[>4;2m", length) == 0);
+    write_text(terminal, "\x1b[>4m");
+    CHECK(term_modify_other_keys(terminal) == 0);
+    term_free(terminal);
+}
+
 int main(void)
 {
     test_plain_text();
@@ -657,6 +699,8 @@ int main(void)
     test_absolute_line_text_supports_scrollback_and_graphemes();
     test_output_overflow_drops_whole_response_not_partial_sequence();
     test_clipboard_and_hyperlink_osc_are_not_trusted();
+    test_modify_other_keys_encoding();
+    test_xtmodkeys_is_not_sgr_and_reports_state();
     puts("termcore behavior tests passed");
     return 0;
 }

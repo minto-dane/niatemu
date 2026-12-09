@@ -44,6 +44,8 @@ enum {
 
 size_t term_encode_mouse(uint32_t modes, unsigned code, unsigned column, unsigned row, bool release,
                          uint8_t *destination, size_t capacity);
+size_t term_encode_modified_key(uint32_t scalar, uint8_t modifiers, unsigned modify_other_keys,
+                                uint8_t *destination, size_t capacity);
 size_t term_encode_key(TermKey key, uint8_t modifiers, bool application_cursor,
                        uint8_t *destination, size_t capacity);
 

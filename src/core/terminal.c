@@ -401,6 +401,11 @@ uint32_t term_modes(const TermTerminal *terminal)
     return terminal == NULL ? 0u : terminal->modes;
 }
 
+unsigned term_modify_other_keys(const TermTerminal *terminal)
+{
+    return terminal->modify_other_keys;
+}
+
 TermScreen term_screen(const TermTerminal *terminal)
 {
     return terminal == NULL ? TERM_SCREEN_NORMAL : terminal->active_screen;
@@ -621,6 +626,7 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal->pen.foreground = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->pen.background = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE;
+    terminal->modify_other_keys = 0;
     terminal->cursor_style = TERM_CURSOR_BLOCK;
     terminal->g0_charset = 'B';
     terminal->g1_charset = 'B';
@@ -1131,7 +1137,27 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             change_mode(terminal, TERM_MODE_INSERT, false);
         }
         break;
-    case 'm': apply_sgr(terminal); break;
+    case 'm':
+        if (terminal->parser.private_marker == '>') {
+            if (terminal->parser.param_count == 0) {
+                terminal->modify_other_keys = 0;
+            } else if (param_raw(terminal, 0) == 4) {
+                uint16_t value = 0;
+                terminal->modify_other_keys = param_value(terminal, 1, &value) && value <= 3 ? (uint8_t)value : 0;
+            }
+        } else if (terminal->parser.private_marker == '?') {
+            if (param_raw(terminal, 0) == 4) {
+                char response[32];
+                int length = snprintf(response, sizeof(response), "\x1b[>4;%um",
+                                      (unsigned)terminal->modify_other_keys);
+                if (length > 0 && (size_t)length < sizeof(response)) {
+                    terminal_queue_output(terminal, response);
+                }
+            }
+        } else {
+            apply_sgr(terminal);
+        }
+        break;
     case 'r': {
         uint16_t top = param_or(terminal, 0, 1);
         uint16_t bottom = param_or(terminal, 1, terminal->rows);

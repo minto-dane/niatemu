@@ -92,6 +92,32 @@ size_t term_encode_mouse(uint32_t modes, unsigned code, unsigned column, unsigne
     return sizeof(packed);
 }
 
+
+size_t term_encode_modified_key(uint32_t scalar, uint8_t modifiers, unsigned modify_other_keys,
+                                uint8_t *destination, size_t capacity)
+{
+    if ((modifiers & ~(TERM_KEYMOD_SHIFT | TERM_KEYMOD_ALT | TERM_KEYMOD_CTRL)) != 0 ||
+        scalar == 0 || scalar > 0x10ffffu || modify_other_keys == 0) {
+        return 0;
+    }
+    bool encode = false;
+    if (modify_other_keys == 1) {
+        encode = (modifiers & TERM_KEYMOD_ALT) != 0;
+    } else if (modify_other_keys == 2) {
+        encode = modifiers != 0;
+    } else if (modify_other_keys >= 3) {
+        encode = true;
+    }
+    if (!encode) {
+        return 0;
+    }
+    unsigned modifier = xterm_modifier(modifiers);
+    if (modifier == 0) modifier = 1;
+    char formatted[48];
+    int length = snprintf(formatted, sizeof(formatted), "\x1b[27;%u;%u~", modifier, scalar);
+    return length < 0 ? 0 : write_bytes(destination, capacity, formatted, (size_t)length);
+}
+
 size_t term_encode_key(TermKey key, uint8_t modifiers, bool application_cursor,
                        uint8_t *destination, size_t capacity)
 {

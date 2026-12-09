@@ -90,6 +90,36 @@ static bool keypad_key(uint32_t key, char *normal, char *application)
     return false;
 }
 
+
+static bool ordinary_key_scalar(const SDL_KeyboardEvent *key, uint32_t *scalar_out)
+{
+    if ((key->key & (SDLK_EXTENDED_MASK | SDLK_SCANCODE_MASK)) != 0) {
+        return false;
+    }
+    uint32_t scalar = key->key;
+    if (scalar != SDLK_TAB && scalar != SDLK_RETURN && scalar != SDLK_SPACE &&
+        (scalar < 0x21u || scalar > 0x10ffffu)) {
+        return false;
+    }
+    bool shift = (key->mod & SDL_KMOD_SHIFT) != 0;
+    if (shift) {
+        if (scalar >= 'a' && scalar <= 'z') {
+            scalar = scalar - 'a' + 'A';
+        } else {
+            static const char plain[] = "1234567890-=[]\\;',./`";
+            static const char shifted[] = "!@#$%^&*()_+{}|:\"<>?~";
+            for (size_t i = 0; i < sizeof(plain) - 1u; i++) {
+                if (scalar == (uint32_t)plain[i]) {
+                    scalar = (uint32_t)shifted[i];
+                    break;
+                }
+            }
+        }
+    }
+    *scalar_out = scalar;
+    return true;
+}
+
 static bool write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardEvent *key, bool *suppress_text_input)
 {
     bool ctrl = (key->mod & SDL_KMOD_CTRL) != 0;
@@ -107,6 +137,23 @@ static bool write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardE
         }
         if (suppress_text_input != NULL) *suppress_text_input = true;
         return true;
+    }
+
+    uint8_t key_modifiers = 0;
+    if (shift) key_modifiers |= TERM_KEYMOD_SHIFT;
+    if (alt) key_modifiers |= TERM_KEYMOD_ALT;
+    if (ctrl) key_modifiers |= TERM_KEYMOD_CTRL;
+    uint32_t ordinary_scalar = 0;
+    if (ordinary_key_scalar(key, &ordinary_scalar)) {
+        uint8_t encoded[48];
+        size_t encoded_length = term_encode_modified_key(ordinary_scalar, key_modifiers,
+                                                         term_modify_other_keys(terminal),
+                                                         encoded, sizeof(encoded));
+        if (encoded_length != 0) {
+            write_bytes(pty, encoded, encoded_length);
+            if (suppress_text_input != NULL) *suppress_text_input = true;
+            return true;
+        }
     }
 
     if (ctrl && key->key >= SDLK_A && key->key <= SDLK_Z) {
