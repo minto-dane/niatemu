@@ -828,6 +828,46 @@ static void test_horizontal_column_shifting(void)
     term_free(terminal);
 }
 
+static void test_rectangular_area_operations(void)
+{
+    TermTerminal *terminal = make_terminal(6, 3);
+    write_text(terminal, "abcdef\x1b[2;1Hghijkl\x1b[3;1Hmnopqr");
+    write_text(terminal, "\x1b[1;2;2;4$z");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'a');
+    CHECK(term_cell_at(terminal, 0, 1)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 0, 3)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 0, 4)->scalar == 'e');
+    CHECK(term_cell_at(terminal, 1, 1)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 1, 4)->scalar == 'k');
+
+    write_text(terminal, "\x1b[88;2;3;3;4$x");
+    CHECK(term_cell_at(terminal, 1, 2)->scalar == 'X');
+    CHECK(term_cell_at(terminal, 2, 2)->scalar == 'X');
+    CHECK(term_cell_at(terminal, 2, 3)->scalar == 'X');
+    CHECK(term_cell_at(terminal, 2, 4)->scalar == 'q');
+
+    write_text(terminal, "\x1b[1;1;1;3;1;3;1;1$v");
+    CHECK(term_cell_at(terminal, 2, 0)->scalar == 'a');
+    CHECK(term_cell_at(terminal, 2, 1)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 2, 2)->scalar == ' ');
+    term_free(terminal);
+
+    terminal = make_terminal(4, 1);
+    write_text(terminal, "\x1b[1mA\x1b[0m\x1b[2*x\x1b[1;1;1;1;7$t");
+    CHECK((term_cell_at(terminal, 0, 0)->attrs & TERM_ATTR_INVERSE) != 0);
+    write_text(terminal, "\x1b[1;1;1;1;4$r");
+    CHECK((term_cell_at(terminal, 0, 0)->attrs & TERM_ATTR_UNDERLINE) != 0);
+    term_free(terminal);
+
+    terminal = make_terminal(4, 1);
+    write_text(terminal, "\x1b[1\"qAB\x1b[0\"qCD\x1b[1;1;1;4${");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'A');
+    CHECK(term_cell_at(terminal, 0, 1)->scalar == 'B');
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 0, 3)->scalar == ' ');
+    term_free(terminal);
+}
+
 static void test_sgr_push_pop_stack(void)
 {
     TermTerminal *terminal = make_terminal(8, 2);
@@ -1148,6 +1188,7 @@ int main(void)
     test_wrapped_lines_copy_as_one_logical_line();
     test_left_right_margins();
     test_sgr_push_pop_stack();
+    test_rectangular_area_operations();
     test_protected_selective_erase();
     test_column_insert_delete_and_indexing();
     test_horizontal_column_shifting();

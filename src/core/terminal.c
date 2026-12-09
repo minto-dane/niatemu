@@ -1604,6 +1604,152 @@ static void queue_format_key_report(TermTerminal *terminal, unsigned category)
     if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
 }
 
+typedef struct TermRect {
+    uint16_t top;
+    uint16_t left;
+    uint16_t bottom;
+    uint16_t right;
+} TermRect;
+
+static uint16_t rect_coordinate(TermTerminal *terminal, unsigned index, bool row, bool upper)
+{
+    bool origin = (terminal->modes & TERM_MODE_ORIGIN) != 0;
+    int minimum = row ? (origin ? terminal->scroll_top : 0)
+                      : (origin ? terminal->left_margin : 0);
+    int maximum = row ? (origin ? terminal->scroll_bottom : (int)terminal->rows - 1)
+                      : (origin ? terminal->right_margin : (int)terminal->columns - 1);
+    int margin = row ? (origin ? terminal->scroll_top : 0)
+                     : (origin ? terminal->left_margin : 0);
+    int value = param_raw(terminal, index);
+    if (value <= 0) {
+        value = (upper ? minimum : maximum) + 1;
+    } else {
+        value += margin;
+    }
+    if (value < minimum + 1) value = minimum + 1;
+    if (value > maximum + 1) value = maximum + 1;
+    return (uint16_t)(value - 1);
+}
+
+static bool parse_rectangle(TermTerminal *terminal, unsigned first_param, TermRect *rect)
+{
+    rect->top = rect_coordinate(terminal, first_param, true, true);
+    rect->left = rect_coordinate(terminal, first_param + 1u, false, true);
+    rect->bottom = rect_coordinate(terminal, first_param + 2u, true, false);
+    rect->right = rect_coordinate(terminal, first_param + 3u, false, false);
+    return rect->top <= rect->bottom && rect->left <= rect->right;
+}
+
+static void rectangle_fill(TermTerminal *terminal, const TermRect *rect, uint32_t scalar, bool selective)
+{
+    int width = scalar < 0x110000u ? term_unicode_width(scalar) : 0;
+    if (width <= 0) {
+        scalar = ' ';
+        width = 1;
+    }
+    for (uint16_t row = rect->top; row <= rect->bottom; row++) {
+        for (uint16_t column = rect->left; column <= rect->right; column++) {
+            const TermCell *existing = &terminal->screen[terminal_index(terminal, row, column)];
+            if (selective && (existing->attrs & TERM_ATTR_PROTECTED) != 0) {
+                if (column == UINT16_MAX) break;
+                continue;
+            }
+            TermCell cell = terminal_blank_like(terminal);
+            cell.foreground = existing->foreground;
+            cell.background = existing->background;
+            if (width == 2 && column < rect->right) {
+                cell.scalar = scalar;
+                cell.width = 2;
+                terminal_assign_cell(terminal, row, column, cell);
+                TermCell continuation = terminal_blank_like(terminal);
+                continuation.width = 0;
+                continuation.continuation = true;
+                terminal_assign_cell(terminal, row, (uint16_t)(column + 1u), continuation);
+                column++;
+            } else {
+                cell.scalar = width == 2 ? ' ' : scalar;
+                cell.width = 1;
+                terminal_assign_cell(terminal, row, column, cell);
+            }
+            if (column == UINT16_MAX) break;
+        }
+        grid_normalize_wide_row(terminal, row);
+        if (row == UINT16_MAX) break;
+    }
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+}
+
+static void rectangle_copy(TermTerminal *terminal, const TermRect *source)
+{
+    TermRect target;
+    target.top = rect_coordinate(terminal, 5, true, true);
+    target.left = rect_coordinate(terminal, 6, false, true);
+    target.bottom = target.top;
+    target.right = target.left;
+    uint16_t height = (uint16_t)(source->bottom - source->top + 1u);
+    uint16_t width = (uint16_t)(source->right - source->left + 1u);
+    size_t count = (size_t)height * width;
+    TermCell *copy = calloc(count, sizeof(TermCell));
+    if (copy == NULL) return;
+
+    for (uint16_t row = 0; row < height; row++) {
+        for (uint16_t column = 0; column < width; column++) {
+            TermCell cell = terminal->screen[terminal_index(terminal, (uint16_t)(source->top + row), (uint16_t)(source->left + column))];
+            terminal_cell_ref(terminal, cell);
+            copy[(size_t)row * width + column] = cell;
+        }
+    }
+
+    bool origin = (terminal->modes & TERM_MODE_ORIGIN) != 0;
+    uint16_t max_row = origin ? terminal->scroll_bottom : (uint16_t)(terminal->rows - 1);
+    uint16_t max_column = origin ? terminal->right_margin : (uint16_t)(terminal->columns - 1);
+    for (uint16_t row = 0; row < height && target.top + row <= max_row; row++) {
+        for (uint16_t column = 0; column < width && target.left + column <= max_column; column++) {
+            terminal_assign_cell(terminal, (uint16_t)(target.top + row), (uint16_t)(target.left + column),
+                                 copy[(size_t)row * width + column]);
+        }
+        grid_normalize_wide_row(terminal, (uint16_t)(target.top + row));
+    }
+    for (size_t i = 0; i < count; i++) {
+        terminal_cell_unref(terminal, copy[i]);
+    }
+    free(copy);
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+}
+
+static uint16_t rectangle_attr_mask(uint16_t value)
+{
+    switch (value) {
+    case 0: return TERM_ATTR_BOLD | TERM_ATTR_UNDERLINE | TERM_ATTR_BLINK | TERM_ATTR_INVERSE;
+    case 1: return TERM_ATTR_BOLD;
+    case 4: return TERM_ATTR_UNDERLINE;
+    case 5: return TERM_ATTR_BLINK;
+    case 7: return TERM_ATTR_INVERSE;
+    case 8: return TERM_ATTR_CONCEAL;
+    default: return 0;
+    }
+}
+
+static void rectangle_change_attributes(TermTerminal *terminal, const TermRect *rect, bool reverse)
+{
+    if (terminal->decsace != 2) return;
+    for (uint16_t row = rect->top; row <= rect->bottom; row++) {
+        for (uint16_t column = rect->left; column <= rect->right; column++) {
+            TermCell cell = terminal->screen[terminal_index(terminal, row, column)];
+            for (unsigned index = 4; index < terminal->parser.param_count; index++) {
+                uint16_t mask = rectangle_attr_mask(param_raw(terminal, index));
+                if (reverse) cell.attrs ^= mask;
+                else if (param_raw(terminal, index) == 0) cell.attrs &= (uint16_t)~mask;
+                else cell.attrs |= mask;
+            }
+            terminal_assign_cell(terminal, row, column, cell);
+            if (column == UINT16_MAX) break;
+        }
+        if (row == UINT16_MAX) break;
+    }
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+}
+
 void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
 {
     uint16_t first = param_or(terminal, 0, 1);
@@ -1756,7 +1902,10 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         }
         break;
     case 'r':
-        if (terminal->parser.private_marker == '?') {
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {
+            TermRect rect;
+            if (parse_rectangle(terminal, 0, &rect)) rectangle_change_attributes(terminal, &rect, false);
+        } else if (terminal->parser.private_marker == '?') {
             restore_private_modes(terminal);
         } else {
             uint16_t top = param_or(terminal, 0, 1);
@@ -1813,6 +1962,9 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
     case '{':
         if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '#') {
             push_sgr(terminal);
+        } else if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {
+            TermRect rect;
+            if (parse_rectangle(terminal, 0, &rect)) rectangle_fill(terminal, &rect, ' ', true);
         }
         break;
     case '}':
@@ -1825,6 +1977,33 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
     case '~':
         if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '\'') {
             grid_shift_columns_at(terminal, first, true, terminal->cursor.column);
+        }
+        break;
+    case 't':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {
+            TermRect rect;
+            if (parse_rectangle(terminal, 0, &rect)) rectangle_change_attributes(terminal, &rect, true);
+        }
+        break;
+    case 'v':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {
+            TermRect rect;
+            if (parse_rectangle(terminal, 0, &rect)) rectangle_copy(terminal, &rect);
+        }
+        break;
+    case 'x':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {
+            TermRect rect;
+            uint32_t scalar = param_or(terminal, 0, ' ');
+            if (parse_rectangle(terminal, 1, &rect)) rectangle_fill(terminal, &rect, scalar, false);
+        } else if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '*') {
+            terminal->decsace = (uint8_t)param_or(terminal, 0, 0);
+        }
+        break;
+    case 'z':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {
+            TermRect rect;
+            if (parse_rectangle(terminal, 0, &rect)) rectangle_fill(terminal, &rect, ' ', false);
         }
         break;
     case 'p':

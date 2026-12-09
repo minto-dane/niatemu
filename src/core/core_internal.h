@@ -133,6 +133,7 @@ struct TermTerminal {
     bool alternate_wrap_pending;
     uint32_t modes;
     int8_t modify_key_modes[8];
+    uint8_t decsace;
     uint8_t modify_key_ignore[8];
     uint8_t format_key_modes[8];
     uint8_t xt_saved_modes[TERM_XTSAVE_SLOTS];
