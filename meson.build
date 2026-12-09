@@ -80,7 +80,7 @@ pixman = dependency('pixman-1', required: false)
 if sdl3.found() and fcft.found() and pixman.found()
   threads_dep = dependency('threads')
   util_lib = cc.find_library('util', required: false)
-  executable('aegis-term',
+  aegis_term_exe = executable('aegis-term',
     'src/platform/main.c',
     'src/platform/sdl_platform.c',
     'src/platform/pty_posix.c',
@@ -121,6 +121,16 @@ if sdl3.found() and fcft.found() and pixman.found()
     include_directories: core_inc,
   )
   test('URL broker accepts only strict HTTP(S) URIs', url_broker_test)
+
+  python3_prog = find_program('python3', required: false)
+  xdotool_prog = find_program('xdotool', required: false)
+  if python3_prog.found() and xdotool_prog.found()
+    test('real GUI extended key encoding',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_key_encoding.py', aegis_term_exe.full_path()],
+      timeout: 15,
+    )
+  endif
 
   executable('bench-render',
     'tools/bench_render.c',
