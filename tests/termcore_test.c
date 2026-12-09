@@ -235,6 +235,36 @@ static void test_device_attributes_response(void)
     term_free(terminal);
 }
 
+static void collect_visible_terminal_text(TermTerminal *terminal, char *destination, size_t capacity)
+{
+    size_t used = 0;
+    uint16_t lines = (uint16_t)(term_scrollback_count(terminal) + term_rows(terminal));
+    for (uint16_t line = 0; line < lines; line++) {
+        char fragment[1024];
+        size_t length = term_line_copy_text(terminal, line, (uint8_t *)fragment, sizeof(fragment));
+        if (length >= sizeof(fragment)) length = sizeof(fragment) - 1u;
+        for (size_t i = 0; i < length && used + 1u < capacity; i++) {
+            if (fragment[i] != ' ') destination[used++] = fragment[i];
+        }
+    }
+    destination[used] = '\0';
+}
+
+static void test_repeated_horizontal_reflow_preserves_text_order(void)
+{
+    TermTerminal *terminal = make_terminal(10, 4);
+    write_text(terminal, "abc\r\nabcdefghijkl\r\nxy");
+    static const uint16_t widths[] = {5, 20, 7, 10};
+    for (unsigned i = 0; i < sizeof(widths) / sizeof(widths[0]); i++) {
+        CHECK(term_resize(terminal, widths[i], 4));
+        CHECK(term_validate_invariants(terminal));
+        char text[1024];
+        collect_visible_terminal_text(terminal, text, sizeof(text));
+        CHECK(strcmp(text, "abcabcdefghijklxy") == 0);
+    }
+    term_free(terminal);
+}
+
 static void test_deccolm_requires_permission_and_reports_size_change(void)
 {
     TermTerminal *terminal = make_terminal(100, 4);
@@ -1463,6 +1493,7 @@ int main(void)
     test_repeat_preceding_graphic();
     test_repeat_preceding_grapheme_cluster();
     test_device_attributes_response();
+    test_repeated_horizontal_reflow_preserves_text_order();
     test_deccolm_requires_permission_and_reports_size_change();
     test_deccolm_no_clear_mode_preserves_content();
     test_dynamic_colors_set_query_and_reset();
