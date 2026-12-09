@@ -268,3 +268,92 @@ bool split_layout_adjust_ratio(SplitLayout *layout, int leaf_node, bool width, i
         node = parent;
     }
 }
+
+static int divider_hit_node(const SplitLayout *layout, int node,
+                            uint16_t column, uint16_t row, uint16_t columns, uint16_t rows,
+                            uint16_t hit_column, uint16_t hit_row)
+{
+    if (node < 0) return -1;
+    const SplitLayoutNode *current = &layout->nodes[node];
+    if (!current->active) return -1;
+    if (current->pane >= 0) return -1;
+    if (hit_column < column || hit_column >= (uint16_t)(column + columns) ||
+        hit_row < row || hit_row >= (uint16_t)(row + rows)) return -1;
+    if (current->vertical) {
+        if (columns < 3) return divider_hit_node(layout, current->first, column, row, columns, rows, hit_column, hit_row);
+        uint16_t left = (uint16_t)(((unsigned)(columns - 1u) * current->ratio) / 100u);
+        if (left == 0) left = 1;
+        uint16_t right = (uint16_t)(columns - 1u - left);
+        if (hit_column == (uint16_t)(column + left)) return node;
+        if (hit_column < (uint16_t)(column + left)) {
+            return divider_hit_node(layout, current->first, column, row, left, rows, hit_column, hit_row);
+        }
+        return divider_hit_node(layout, current->second, (uint16_t)(column + left + 1u), row, right, rows, hit_column, hit_row);
+    }
+    if (rows < 3) return divider_hit_node(layout, current->first, column, row, columns, rows, hit_column, hit_row);
+    uint16_t top = (uint16_t)(((unsigned)(rows - 1u) * current->ratio) / 100u);
+    if (top == 0) top = 1;
+    uint16_t bottom = (uint16_t)(rows - 1u - top);
+    if (hit_row == (uint16_t)(row + top)) return node;
+    if (hit_row < (uint16_t)(row + top)) {
+        return divider_hit_node(layout, current->first, column, row, columns, top, hit_column, hit_row);
+    }
+    return divider_hit_node(layout, current->second, column, (uint16_t)(row + top + 1u), columns, bottom, hit_column, hit_row);
+}
+
+int split_layout_divider_hit(const SplitLayout *layout, uint16_t columns, uint16_t rows,
+                             uint16_t column, uint16_t row)
+{
+    if (layout == NULL || layout->root < 0 || split_layout_leaf_valid(layout, layout->zoomed_leaf)) return -1;
+    return divider_hit_node(layout, layout->root, 0, 0, columns, rows, column, row);
+}
+
+static bool node_region_recursive(const SplitLayout *layout, int node,
+                                  uint16_t column, uint16_t row, uint16_t columns, uint16_t rows,
+                                  int target, uint16_t *out_column, uint16_t *out_row,
+                                  uint16_t *out_columns, uint16_t *out_rows)
+{
+    if (node < 0) return false;
+    const SplitLayoutNode *current = &layout->nodes[node];
+    if (!current->active) return false;
+    if (node == target) {
+        *out_column = column;
+        *out_row = row;
+        *out_columns = columns;
+        *out_rows = rows;
+        return true;
+    }
+    if (current->pane >= 0) return false;
+    if (current->vertical) {
+        if (columns < 3) return node_region_recursive(layout, current->first, column, row, columns, rows, target, out_column, out_row, out_columns, out_rows);
+        uint16_t left = (uint16_t)(((unsigned)(columns - 1u) * current->ratio) / 100u);
+        if (left == 0) left = 1;
+        uint16_t right = (uint16_t)(columns - 1u - left);
+        return node_region_recursive(layout, current->first, column, row, left, rows, target, out_column, out_row, out_columns, out_rows) ||
+               node_region_recursive(layout, current->second, (uint16_t)(column + left + 1u), row, right, rows, target, out_column, out_row, out_columns, out_rows);
+    }
+    if (rows < 3) return node_region_recursive(layout, current->first, column, row, columns, rows, target, out_column, out_row, out_columns, out_rows);
+    uint16_t top = (uint16_t)(((unsigned)(rows - 1u) * current->ratio) / 100u);
+    if (top == 0) top = 1;
+    uint16_t bottom = (uint16_t)(rows - 1u - top);
+    return node_region_recursive(layout, current->first, column, row, columns, top, target, out_column, out_row, out_columns, out_rows) ||
+           node_region_recursive(layout, current->second, column, (uint16_t)(row + top + 1u), columns, bottom, target, out_column, out_row, out_columns, out_rows);
+}
+
+bool split_layout_node_region(const SplitLayout *layout, int node, uint16_t columns, uint16_t rows,
+                              uint16_t *column, uint16_t *row, uint16_t *out_columns, uint16_t *out_rows)
+{
+    if (layout == NULL || node < 0) return false;
+    return node_region_recursive(layout, layout->root, 0, 0, columns, rows, node, column, row, out_columns, out_rows);
+}
+
+bool split_layout_set_ratio(SplitLayout *layout, int node, uint8_t ratio)
+{
+    if (layout == NULL || node < 0 || (unsigned)node >= SPLIT_LAYOUT_MAX_NODES) return false;
+    if (!layout->nodes[node].active || layout->nodes[node].pane >= 0) return false;
+    if (ratio < 10u) ratio = 10u;
+    if (ratio > 90u) ratio = 90u;
+    if (layout->nodes[node].ratio == ratio) return false;
+    layout->nodes[node].ratio = ratio;
+    return true;
+}

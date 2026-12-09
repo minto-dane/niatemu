@@ -2827,6 +2827,7 @@ int aegis_platform_run(int argc, char **argv)
     bool blink_visible = true;
     SessionUiState ui = sessions[0].ui;
     ContextMenu context_menu = {0};
+    int divider_drag_node = -1;
 #define scroll_offset ui.scroll_offset
 #define previous_scrollback_count ui.previous_scrollback_count
 #define previous_scrollback_epoch ui.previous_scrollback_epoch
@@ -3478,6 +3479,20 @@ int aegis_platform_run(int argc, char **argv)
                         mouse_y -= (float)((int)hit_rect.row * mouse_cell_h);
                     }
                 }
+                if (!focus_click && event.button.button == SDL_BUTTON_LEFT &&
+                    mouse_y < (float)(content_rows * (uint16_t)mouse_cell_h)) {
+                    unsigned drag_tab = active_tab_index(sessions, active_index);
+                    uint16_t hit_column = (uint16_t)(mouse_x / (float)mouse_cell_w);
+                    uint16_t hit_row = (uint16_t)(mouse_y / (float)mouse_cell_h);
+                    if (hit_column < content_columns && hit_row < content_rows) {
+                        int divider = split_layout_divider_hit(&tabs[drag_tab].layout, content_columns, content_rows, hit_column, hit_row);
+                        if (divider >= 0) {
+                            divider_drag_node = divider;
+                            focus_click = true;
+                            dirty = true;
+                        }
+                    }
+                }
                 if (!focus_click && event.button.button == SDL_BUTTON_LEFT && ctrl_click) {
                     uint16_t column = mouse_cell_coordinate(mouse_x, term_renderer_cell_width(renderer), term_columns(terminal));
                     uint16_t row = mouse_cell_coordinate(mouse_y, term_renderer_cell_height(renderer), term_rows(terminal));
@@ -3525,6 +3540,10 @@ int aegis_platform_run(int argc, char **argv)
                 }
                 mouse_buttons |= 1u << event.button.button;
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                if (divider_drag_node >= 0) {
+                    divider_drag_node = -1;
+                    dirty = true;
+                }
                 unsigned mode = mouse_reporting_modes(terminal);
                 bool shift_override = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
                 float pane_ox = 0.0f;
@@ -3552,6 +3571,37 @@ int aegis_platform_run(int argc, char **argv)
                                                           term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
                                                           event.motion.x, event.motion.y);
                     dirty = true;
+                }
+                if (divider_drag_node >= 0) {
+                    unsigned drag_tab = active_tab_index(sessions, active_index);
+                    uint16_t node_column = 0;
+                    uint16_t node_row = 0;
+                    uint16_t node_columns = 0;
+                    uint16_t node_rows = 0;
+                    int mouse_cell_w2 = term_renderer_cell_width(renderer);
+                    int mouse_cell_h2 = term_renderer_cell_height(renderer);
+                    if (split_layout_node_region(&tabs[drag_tab].layout, divider_drag_node, content_columns, content_rows,
+                                                 &node_column, &node_row, &node_columns, &node_rows)) {
+                        bool vertical = tabs[drag_tab].layout.nodes[divider_drag_node].vertical;
+                        uint8_t ratio = tabs[drag_tab].layout.nodes[divider_drag_node].ratio;
+                        if (vertical && node_columns > 1u) {
+                            float cell = event.motion.x / (float)mouse_cell_w2 - (float)node_column;
+                            int value = (int)((cell * 100.0f) / (float)(node_columns - 1u) + 0.5f);
+                            if (value < 10) value = 10;
+                            if (value > 90) value = 90;
+                            ratio = (uint8_t)value;
+                        } else if (!vertical && node_rows > 1u) {
+                            float cell = event.motion.y / (float)mouse_cell_h2 - (float)node_row;
+                            int value = (int)((cell * 100.0f) / (float)(node_rows - 1u) + 0.5f);
+                            if (value < 10) value = 10;
+                            if (value > 90) value = 90;
+                            ratio = (uint8_t)value;
+                        }
+                        if (split_layout_set_ratio(&tabs[drag_tab].layout, divider_drag_node, ratio)) {
+                            sync_tab_layout(tabs, drag_tab, sessions, content_columns, content_rows);
+                            dirty = true;
+                        }
+                    }
                 }
                 float pane_ox = 0.0f;
                 float pane_oy = 0.0f;

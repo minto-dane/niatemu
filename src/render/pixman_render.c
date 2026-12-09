@@ -365,8 +365,8 @@ static void composite_glyph(TermRenderer *renderer, pixman_color_t foreground,
         renderer->image,
         0, 0,
         0, 0,
-        x + glyph->x,
-        y + renderer->baseline - glyph->y,
+        x + renderer->origin_x + glyph->x,
+        y + renderer->origin_y + renderer->baseline - glyph->y,
         glyph->width,
         glyph->height);
     pixman_image_unref(fg);

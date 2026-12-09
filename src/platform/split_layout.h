@@ -44,5 +44,10 @@ bool split_layout_leaf_valid(const SplitLayout *layout, int node);
 int split_layout_find_leaf(const SplitLayout *layout, int pane);
 int split_layout_directional_leaf(const SplitLayout *layout, int leaf_node, int dx, int dy);
 bool split_layout_adjust_ratio(SplitLayout *layout, int leaf_node, bool width, int delta);
+int split_layout_divider_hit(const SplitLayout *layout, uint16_t columns, uint16_t rows,
+                             uint16_t column, uint16_t row);
+bool split_layout_node_region(const SplitLayout *layout, int node, uint16_t columns, uint16_t rows,
+                              uint16_t *column, uint16_t *row, uint16_t *out_columns, uint16_t *out_rows);
+bool split_layout_set_ratio(SplitLayout *layout, int node, uint8_t ratio);
 
 #endif
