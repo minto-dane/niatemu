@@ -8,10 +8,10 @@
 #include <sys/resource.h>
 #include <time.h>
 
-static double monotonic_seconds(void)
+static double clock_seconds(clockid_t clock)
 {
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+    if (clock_gettime(clock, &now) != 0) {
         return 0.0;
     }
     return (double)now.tv_sec + (double)now.tv_nsec / 1000000000.0;
@@ -37,14 +37,19 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    const char chunk[] = "abcdefghij klmnop qrstuv wxyz 0123456789 terminal output benchmark line\r\n";
+    const char ascii_chunk[] = "abcdefghij klmnop qrstuv wxyz 0123456789 terminal output benchmark line\r\n";
+    const char grapheme_chunk[] = "e\xcc\x81 terminal \xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb grapheme benchmark line\r\n";
+    bool grapheme_workload = argc > 2 && strcmp(argv[2], "grapheme") == 0;
+    const char *chunk = grapheme_workload ? grapheme_chunk : ascii_chunk;
     size_t chunk_length = strlen(chunk);
-    double start = monotonic_seconds();
+    double start = clock_seconds(CLOCK_MONOTONIC);
+    double cpu_start = clock_seconds(CLOCK_PROCESS_CPUTIME_ID);
     size_t bytes = 0;
     for (unsigned i = 0; i < iterations; i++) {
         bytes += term_write(terminal, (const uint8_t *)chunk, chunk_length);
     }
-    double elapsed = monotonic_seconds() - start;
+    double elapsed = clock_seconds(CLOCK_MONOTONIC) - start;
+    double cpu_elapsed = clock_seconds(CLOCK_PROCESS_CPUTIME_ID) - cpu_start;
     if (!term_validate_invariants(terminal)) {
         fprintf(stderr, "invariant failure\n");
         term_free(terminal);
@@ -57,10 +62,12 @@ int main(int argc, char **argv)
         max_rss_kib = usage.ru_maxrss;
     }
 
-    printf("bytes=%zu elapsed=%.6f throughput=%.1fMiB/s maxrss=%ldKiB\n",
+    printf("bytes=%zu elapsed=%.6f throughput=%.1fMiB/s cpu=%.6f cpu_throughput=%.1fMiB/s maxrss=%ldKiB\n",
            bytes,
            elapsed,
            elapsed > 0.0 ? (double)bytes / elapsed / (1024.0 * 1024.0) : 0.0,
+           cpu_elapsed,
+           cpu_elapsed > 0.0 ? (double)bytes / cpu_elapsed / (1024.0 * 1024.0) : 0.0,
            max_rss_kib);
     term_free(terminal);
     return 0;

@@ -13,6 +13,7 @@
 #define TERM_OUTPUT_CAPACITY 4096u
 #define TERM_COMPOSED_BASE 0x110000u
 #define TERM_COMPOSED_POOL_SIZE 4096u
+#define TERM_COMPOSED_HASH_SIZE 4096u
 #define TERM_HYPERLINK_POOL_SIZE 1024u
 #define TERM_HYPERLINK_CAPACITY 256u
 #define TERM_COMPOSED_MAX_SCALARS 16u
@@ -43,6 +44,7 @@ typedef struct TermGraphemeEntry {
     uint32_t references;
     uint8_t length;
     uint8_t width;
+    uint16_t hash_next;
 } TermGraphemeEntry;
 
 typedef struct TermHyperlinkEntry {
@@ -114,6 +116,9 @@ struct TermTerminal {
     TermCell pen;
     TermParser parser;
     TermGraphemeEntry graphemes[TERM_COMPOSED_POOL_SIZE];
+    uint16_t grapheme_hash_buckets[TERM_COMPOSED_HASH_SIZE];
+    uint16_t grapheme_free[TERM_COMPOSED_POOL_SIZE];
+    uint16_t grapheme_free_count;
     TermHyperlinkEntry hyperlinks[TERM_HYPERLINK_POOL_SIZE];
 
     uint8_t output[TERM_OUTPUT_CAPACITY];
@@ -125,11 +130,56 @@ struct TermTerminal {
 void terminal_assign_cell(TermTerminal *terminal, uint16_t row, uint16_t column, TermCell cell);
 uint32_t terminal_compose_scalars(TermTerminal *terminal, const uint32_t *scalars, size_t length);
 void terminal_break_grapheme(TermTerminal *terminal);
-int terminal_scalar_width(const TermTerminal *terminal, uint32_t scalar);
+static inline int terminal_scalar_width(const TermTerminal *terminal, uint32_t scalar)
+{
+    if (scalar >= 0x20u && scalar < 0x7fu) {
+        return 1;
+    }
+    int width = term_unicode_width(scalar);
+    if (width == 1 && terminal != NULL && terminal->ambiguous_width_wide &&
+        term_unicode_ambiguous_width(scalar)) {
+        return 2;
+    }
+    return width;
+}
 
 static inline bool terminal_composed_scalar(TermScalar scalar)
 {
     return scalar >= TERM_COMPOSED_BASE && scalar < TERM_COMPOSED_BASE + TERM_COMPOSED_POOL_SIZE;
+}
+
+static inline uint32_t terminal_grapheme_hash(const uint32_t *scalars, size_t length)
+{
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < length; i++) {
+        hash ^= scalars[i];
+        hash *= 16777619u;
+    }
+    return hash & (TERM_COMPOSED_HASH_SIZE - 1u);
+}
+
+static inline void terminal_grapheme_hash_insert(TermTerminal *terminal, uint16_t index)
+{
+    TermGraphemeEntry *entry = &terminal->graphemes[index];
+    uint32_t bucket = terminal_grapheme_hash(entry->scalars, entry->length);
+    entry->hash_next = terminal->grapheme_hash_buckets[bucket];
+    terminal->grapheme_hash_buckets[bucket] = (uint16_t)(index + 1u);
+}
+
+static inline void terminal_grapheme_hash_remove(TermTerminal *terminal, uint16_t index)
+{
+    TermGraphemeEntry *entry = &terminal->graphemes[index];
+    uint32_t bucket = terminal_grapheme_hash(entry->scalars, entry->length);
+    uint16_t *link = &terminal->grapheme_hash_buckets[bucket];
+    while (*link != 0) {
+        uint16_t current = (uint16_t)(*link - 1u);
+        if (current == index) {
+            *link = entry->hash_next;
+            entry->hash_next = 0;
+            return;
+        }
+        link = &terminal->graphemes[current].hash_next;
+    }
 }
 
 static inline void terminal_grapheme_ref(TermTerminal *terminal, TermScalar scalar)
@@ -145,9 +195,18 @@ static inline void terminal_grapheme_unref(TermTerminal *terminal, TermScalar sc
     if (!terminal_composed_scalar(scalar)) {
         return;
     }
-    TermGraphemeEntry *entry = &terminal->graphemes[scalar - TERM_COMPOSED_BASE];
+    uint16_t index = (uint16_t)(scalar - TERM_COMPOSED_BASE);
+    TermGraphemeEntry *entry = &terminal->graphemes[index];
     if (entry->references != 0) {
         entry->references--;
+    }
+    if (entry->references == 0 && entry->length != 0) {
+        terminal_grapheme_hash_remove(terminal, index);
+        entry->length = 0;
+        entry->hash_next = 0;
+        if (terminal->grapheme_free_count < TERM_COMPOSED_POOL_SIZE) {
+            terminal->grapheme_free[terminal->grapheme_free_count++] = index;
+        }
     }
 }
 

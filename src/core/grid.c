@@ -2,15 +2,6 @@
 
 #include <string.h>
 
-int terminal_scalar_width(const TermTerminal *terminal, uint32_t scalar)
-{
-    int width = term_unicode_width(scalar);
-    if (width == 1 && terminal != NULL && terminal->ambiguous_width_wide &&
-        term_unicode_ambiguous_width(scalar)) {
-        return 2;
-    }
-    return width;
-}
 
 size_t terminal_index(const TermTerminal *terminal, uint16_t row, uint16_t column)
 {
@@ -30,8 +21,14 @@ TermCell terminal_blank_like(const TermTerminal *terminal)
 void terminal_assign_cell(TermTerminal *terminal, uint16_t row, uint16_t column, TermCell cell)
 {
     size_t index = terminal_index(terminal, row, column);
-    terminal_cell_ref(terminal, cell);
     TermCell old_cell = terminal->screen[index];
+    bool new_shared = terminal_composed_scalar(cell.scalar) || cell.hyperlink != 0;
+    bool old_shared = terminal_composed_scalar(old_cell.scalar) || old_cell.hyperlink != 0;
+    if (!new_shared && !old_shared) {
+        terminal->screen[index] = cell;
+        return;
+    }
+    terminal_cell_ref(terminal, cell);
     terminal->screen[index] = cell;
     terminal_cell_unref(terminal, old_cell);
 }
@@ -483,7 +480,11 @@ void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar)
 
     uint16_t row = terminal->cursor.row;
     uint16_t column = terminal->cursor.column;
-    terminal_clear_cell(terminal, row, column);
+    const TermCell existing = terminal->screen[terminal_index(terminal, row, column)];
+    /* A preliminary erase is only needed when overwriting part of a wide-cell pair. */
+    if (existing.continuation || existing.width == 2) {
+        terminal_clear_cell(terminal, row, column);
+    }
 
     TermCell cell = terminal->pen;
     cell.scalar = scalar;

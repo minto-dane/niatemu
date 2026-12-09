@@ -68,6 +68,11 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     terminal->g0_charset = 'B';
     terminal->g1_charset = 'B';
 
+    terminal->grapheme_free_count = TERM_COMPOSED_POOL_SIZE;
+    for (uint16_t i = 0; i < TERM_COMPOSED_POOL_SIZE; i++) {
+        terminal->grapheme_free[i] = i;
+    }
+
     terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE;
     for (uint16_t row = 0; row < terminal->max_rows; row++) {
         terminal->normal_order[row] = row;
@@ -568,6 +573,42 @@ bool term_validate_invariants(const TermTerminal *terminal)
             return false;
         }
     }
+
+    uint8_t free_seen[TERM_COMPOSED_POOL_SIZE] = {0};
+    if (terminal->grapheme_free_count > TERM_COMPOSED_POOL_SIZE) {
+        return false;
+    }
+    for (uint16_t i = 0; i < terminal->grapheme_free_count; i++) {
+        uint16_t index = terminal->grapheme_free[i];
+        if (index >= TERM_COMPOSED_POOL_SIZE || free_seen[index] != 0) {
+            return false;
+        }
+        free_seen[index] = 1;
+    }
+    uint8_t hash_seen[TERM_COMPOSED_POOL_SIZE] = {0};
+    for (uint32_t bucket = 0; bucket < TERM_COMPOSED_HASH_SIZE; bucket++) {
+        unsigned chain_length = 0;
+        for (uint16_t id = terminal->grapheme_hash_buckets[bucket]; id != 0;
+             id = terminal->graphemes[id - 1u].hash_next) {
+            if (id > TERM_COMPOSED_POOL_SIZE || ++chain_length > TERM_COMPOSED_POOL_SIZE) {
+                return false;
+            }
+            uint16_t index = (uint16_t)(id - 1u);
+            const TermGraphemeEntry *entry = &terminal->graphemes[index];
+            if (hash_seen[index] != 0 || entry->references == 0 ||
+                terminal_grapheme_hash(entry->scalars, entry->length) != bucket) {
+                return false;
+            }
+            hash_seen[index] = 1;
+        }
+    }
+    for (size_t i = 0; i < TERM_COMPOSED_POOL_SIZE; i++) {
+        bool active = terminal->graphemes[i].references != 0;
+        if (active && hash_seen[i] == 0) return false;
+        if (!active && hash_seen[i] != 0) return false;
+        if (!active && free_seen[i] == 0) return false;
+        if (active && free_seen[i] != 0) return false;
+    }
     for (size_t i = 0; i < TERM_HYPERLINK_POOL_SIZE; i++) {
         if (terminal->hyperlinks[i].references != observed_links[i]) {
             return false;
@@ -667,24 +708,27 @@ uint32_t terminal_compose_scalars(TermTerminal *terminal, const uint32_t *scalar
         return UINT32_MAX;
     }
 
-    for (size_t i = 0; i < TERM_COMPOSED_POOL_SIZE; i++) {
-        TermGraphemeEntry *entry = &terminal->graphemes[i];
-        if (entry->references != 0 && entry->length == length &&
+    uint32_t bucket = terminal_grapheme_hash(scalars, length);
+    for (uint16_t id = terminal->grapheme_hash_buckets[bucket]; id != 0;
+         id = terminal->graphemes[id - 1u].hash_next) {
+        TermGraphemeEntry *entry = &terminal->graphemes[id - 1u];
+        if (entry->length == length &&
             memcmp(entry->scalars, scalars, length * sizeof(uint32_t)) == 0) {
-            return TERM_COMPOSED_BASE + (uint32_t)i;
+            return TERM_COMPOSED_BASE + (uint32_t)(id - 1u);
         }
     }
-    for (size_t i = 0; i < TERM_COMPOSED_POOL_SIZE; i++) {
-        TermGraphemeEntry *entry = &terminal->graphemes[i];
-        if (entry->references == 0) {
-            memcpy(entry->scalars, scalars, length * sizeof(uint32_t));
-            entry->length = (uint8_t)length;
-            entry->width = grapheme_width(terminal, scalars, length);
-            entry->references = 0;
-            return TERM_COMPOSED_BASE + (uint32_t)i;
-        }
+    if (terminal->grapheme_free_count == 0) {
+        return UINT32_MAX;
     }
-    return UINT32_MAX;
+
+    uint16_t index = terminal->grapheme_free[--terminal->grapheme_free_count];
+    TermGraphemeEntry *entry = &terminal->graphemes[index];
+    memcpy(entry->scalars, scalars, length * sizeof(uint32_t));
+    entry->length = (uint8_t)length;
+    entry->width = grapheme_width(terminal, scalars, length);
+    entry->references = 0;
+    terminal_grapheme_hash_insert(terminal, index);
+    return TERM_COMPOSED_BASE + (uint32_t)index;
 }
 
 size_t term_cell_grapheme(const TermTerminal *terminal, const TermCell *cell, uint32_t *scalars_out, size_t capacity)

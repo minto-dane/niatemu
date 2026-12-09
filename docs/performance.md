@@ -34,13 +34,31 @@ The GUI now uses a blocking-`poll` PTY reader thread plus a bounded 256 KiB sing
 
 - Scrollback insertion necessarily preserves rows; row ownership may be optimized later.
 - Exact row comparison still scans visible cells even when nothing changed, though it avoids glyph rasterization and pixman painting.
-- Grapheme segmentation reduced core throughput versus the pre-grapheme baseline and remains the main optimization target.
+- Grapheme segmentation still adds work; the write path is optimized for the common non-combining printable case without removing grapheme correctness.
 
 ## 2026-12-09 grapheme-core baseline
 
 After adding bounded reference-counted grapheme storage and utf8proc segmentation, five consecutive `./build/bench-core` runs on the same VM produced a noisy range of about 17.5–28.7 MiB/s. A later 100,000-iteration run wrote 7,300,000 bytes in about 0.24 seconds (about 29 MiB/s) with 99% CPU and maximum RSS 4992 KiB. The large spread is currently machine noise; no stronger performance claim is made. This regression versus the pre-grapheme 44–46 MiB/s baseline is a known optimization target, not accepted as final.
 
 GUI memory after loading color emoji shaping remained low in the same manually measured window: RSS about 16.7 MiB, PSS about 10.5 MiB. With the pre-sandbox URL broker enabled, the main GUI measured about 15.8 MiB RSS and the mostly copy-on-write broker child about 0.7 MiB RSS on this VM.
+
+## 2026-12-09 grapheme write-path optimization measurement
+
+Benchmark: `./build/bench-core 200000`, writing 14,600,000 bytes of repeated printable terminal lines on the same VM, pinned to CPU 0 with `taskset`. The pre-optimization comparison binary was rebuilt from commit `1509c3c` with equivalent compiler/visibility flags. Ten interleaved runs used the benchmark's process-CPU-time measurement to reduce scheduler noise; frequency scaling and shared-machine noise remain. All outliers are included in these ranges:
+
+- pre-optimization CPU throughput: 23.7–34.7 MiB/s, median 32.6 MiB/s
+- optimized CPU throughput: 34.0–48.2 MiB/s, median 45.0 MiB/s
+- max RSS in both implementations: 4608 KiB
+
+The optimization avoids a redundant preliminary blank-cell write unless the overwritten cell is part of a wide-cell pair, uses a combined shared-cell fast path for ordinary unshared cells, inlines the ASCII width fast path, and hides static-core symbols so position-independent compilation does not force hot internal calls through interposition-safe out-of-line paths. This restores the printable-ASCII throughput range to approximately the pre-grapheme 44–46 MiB/s baseline while preserving grapheme storage semantics; it is not a claim about complex-script throughput.
+
+A second interleaved measurement used `./build/bench-core 100000 grapheme`, writing 5,000,000 bytes containing repeated combining-acute and woman-technologist ZWJ clusters. The comparison binary differed only by using the prior linear grapheme-pool scan rather than the hash/free-list interning structure. Ten runs on the same pinned CPU produced:
+
+- linear-scan CPU throughput: 14.7–20.2 MiB/s, median 17.8 MiB/s
+- hash/free-list CPU throughput: 17.8–34.9 MiB/s, median 26.9 MiB/s
+- max RSS in the optimized implementation: 4864 KiB
+
+The wide spread is retained rather than hidden; shared-machine frequency/noise remains significant. The invariant checker now also validates hash reachability, bucket placement, free-list uniqueness, and active/free disjointness.
 
 ## 2026-12-09 presentation-path memory observation
 

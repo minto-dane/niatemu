@@ -41,6 +41,7 @@ termcore = static_library('termcore',
   ],
   include_directories: core_inc,
   dependencies: utf8proc,
+  gnu_symbol_visibility: 'hidden',
   install: false,
 )
 
