@@ -189,3 +189,5 @@ ANSI mode 2 (KAM) locks keyboard input to the application while leaving local UI
 Private mode 1037 controls editing-keypad Delete encoding. Reset sends the VT220 Remove sequence CSI 3~; set sends DEL (0x7f). Terminal modes use a 64-bit mask so modes above bit 31 retain their state rather than truncating to zero.
 
 Private mode 1042 requests urgency attention on BEL, implemented as an SDL window flash until focus. Private mode 1043 raises the window on BEL. These modes affect only window-manager notification behavior; BEL itself remains controlled by the configured bell mode.
+
+Private mode 1041 selects the target for mouse-selection ownership: reset uses the X11/Wayland primary selection, while set uses the clipboard selection. Explicit copy shortcuts still use the clipboard.

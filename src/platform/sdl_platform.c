@@ -524,7 +524,11 @@ static void selection_finish(SelectionState *selection, TermTerminal *terminal, 
                                  selection->current_row, selection->current_column,
                                  (uint8_t *)text, copy_length + 1u);
     selection->text = text;
-    (void)SDL_SetPrimarySelectionText(text);
+    if ((term_modes(terminal) & TERM_MODE_SELECT_TO_CLIPBOARD) != 0) {
+        (void)SDL_SetClipboardText(text);
+    } else {
+        (void)SDL_SetPrimarySelectionText(text);
+    }
 }
 
 
