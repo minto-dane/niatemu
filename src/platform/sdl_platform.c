@@ -326,6 +326,7 @@ static bool write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardE
         .format_function_keys = term_format_key_mode(terminal, TERM_KEY_CATEGORY_FUNCTION) != 0,
         .backarrow_sends_backspace = (term_modes(terminal) & TERM_MODE_BACKARROW_SENDS_BACKSPACE) != 0,
         .automatic_newline = (term_modes(terminal) & TERM_MODE_AUTOMATIC_NEWLINE) != 0,
+        .delete_sends_del = (term_modes(terminal) & TERM_MODE_DELETE_SENDS_DEL) != 0,
     };
     size_t length = term_encode_key_options(mapped, modifiers,
                                             (term_modes(terminal) & TERM_MODE_APPLICATION_CURSOR) != 0,
@@ -358,7 +359,7 @@ static bool adjust_selection_for_eviction(SelectionState *selection, uint32_t ev
 
 static unsigned mouse_reporting_modes(TermTerminal *terminal)
 {
-    uint32_t modes = term_modes(terminal);
+    TermMode modes = term_modes(terminal);
     return modes & (TERM_MODE_MOUSE_X10 | TERM_MODE_MOUSE_CLICK | TERM_MODE_MOUSE_DRAG | TERM_MODE_MOUSE_ANY);
 }
 
@@ -384,7 +385,7 @@ static unsigned mouse_modifier_bits(void)
 static void report_mouse(TermTerminal *terminal, PosixPty *pty, unsigned code, float x, float y,
                          int cell_width, int cell_height, bool release)
 {
-    uint32_t modes = term_modes(terminal);
+    TermMode modes = term_modes(terminal);
     if (mouse_reporting_modes(terminal) == 0 || cell_width <= 0 || cell_height <= 0) {
         return;
     }
@@ -1100,7 +1101,7 @@ int aegis_platform_run(int argc, char **argv)
                     selection.current_row = logical_row_for_view(terminal, scroll_offset, view_row);
                     dirty = true;
                 } else {
-                    uint32_t modes = term_modes(terminal);
+                    TermMode modes = term_modes(terminal);
                     bool report = (modes & TERM_MODE_MOUSE_ANY) != 0 ||
                                   ((modes & TERM_MODE_MOUSE_DRAG) != 0 && mouse_buttons != 0);
                     if (report) {

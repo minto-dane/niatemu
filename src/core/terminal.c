@@ -877,7 +877,7 @@ size_t term_view_copy_text(const TermTerminal *terminal, uint16_t scroll_offset,
     return required;
 }
 
-uint32_t term_modes(const TermTerminal *terminal)
+TermMode term_modes(const TermTerminal *terminal)
 {
     return terminal == NULL ? 0u : terminal->modes;
 }
@@ -1729,9 +1729,8 @@ static TermCellPoint home_position(const TermTerminal *terminal);
 
 static void change_mode(TermTerminal *terminal, TermMode mode, bool enabled)
 {
-    uint32_t mask = (uint32_t)mode;
-    if (enabled) terminal->modes |= mask;
-    else terminal->modes &= ~mask;
+    if (enabled) terminal->modes |= mode;
+    else terminal->modes &= ~mode;
 }
 
 static void change_mouse_encoding_mode(TermTerminal *terminal, TermMode mode, bool enabled)
@@ -1833,6 +1832,9 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
         case 1011:
             change_mode(terminal, TERM_MODE_SCROLL_ON_KEYPRESS, enabled);
             break;
+        case 1037:
+            change_mode(terminal, TERM_MODE_DELETE_SENDS_DEL, enabled);
+            break;
         case 1045:
             change_mode(terminal, TERM_MODE_REVERSE_WRAP_EXTENDED, enabled);
             break;
@@ -1905,7 +1907,7 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
 }
 
 static const uint16_t xtsave_mode_table[TERM_XTSAVE_SLOTS] = {
-    1, 3, 5, 6, 7, 9, 12, 25, 45, 47, 66, 67, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1007, 1010, 1011, 1015, 1016, 1046, 1047, 1049, 2004, 2026
+    1, 3, 5, 6, 7, 9, 12, 25, 45, 47, 66, 67, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1007, 1010, 1011, 1037, 1015, 1016, 1046, 1047, 1049, 2004, 2026
 };
 
 static int private_mode_slot(uint16_t mode)
@@ -1918,40 +1920,41 @@ static int private_mode_slot(uint16_t mode)
 
 static bool private_mode_state(const TermTerminal *terminal, uint16_t mode, bool *enabled)
 {
-    uint32_t mask;
+    TermMode mask;
     switch (mode) {
-    case 1: mask = (uint32_t)TERM_MODE_APPLICATION_CURSOR; break;
-    case 3: mask = (uint32_t)TERM_MODE_132_COLUMNS; break;
-    case 5: mask = (uint32_t)TERM_MODE_REVERSE_VIDEO; break;
-    case 6: mask = (uint32_t)TERM_MODE_ORIGIN; break;
-    case 7: mask = (uint32_t)TERM_MODE_AUTOWRAP; break;
-    case 9: mask = (uint32_t)TERM_MODE_MOUSE_X10; break;
-    case 12: mask = (uint32_t)TERM_MODE_CURSOR_BLINK_CONTROL; break;
-    case 25: mask = (uint32_t)TERM_MODE_CURSOR_VISIBLE; break;
-    case 45: mask = (uint32_t)TERM_MODE_REVERSE_WRAP; break;
-    case 66: mask = (uint32_t)TERM_MODE_APPLICATION_KEYPAD; break;
-    case 67: mask = (uint32_t)TERM_MODE_BACKARROW_SENDS_BACKSPACE; break;
-    case 69: mask = (uint32_t)TERM_MODE_LEFT_RIGHT_MARGINS; break;
+    case 1: mask = TERM_MODE_APPLICATION_CURSOR; break;
+    case 3: mask = TERM_MODE_132_COLUMNS; break;
+    case 5: mask = TERM_MODE_REVERSE_VIDEO; break;
+    case 6: mask = TERM_MODE_ORIGIN; break;
+    case 7: mask = TERM_MODE_AUTOWRAP; break;
+    case 9: mask = TERM_MODE_MOUSE_X10; break;
+    case 12: mask = TERM_MODE_CURSOR_BLINK_CONTROL; break;
+    case 25: mask = TERM_MODE_CURSOR_VISIBLE; break;
+    case 45: mask = TERM_MODE_REVERSE_WRAP; break;
+    case 66: mask = TERM_MODE_APPLICATION_KEYPAD; break;
+    case 67: mask = TERM_MODE_BACKARROW_SENDS_BACKSPACE; break;
+    case 69: mask = TERM_MODE_LEFT_RIGHT_MARGINS; break;
     case 47:
     case 1047:
     case 1049:
         *enabled = terminal->active_screen == TERM_SCREEN_ALTERNATE;
         return true;
-    case 1000: mask = (uint32_t)TERM_MODE_MOUSE_CLICK; break;
-    case 1002: mask = (uint32_t)TERM_MODE_MOUSE_DRAG; break;
-    case 1003: mask = (uint32_t)TERM_MODE_MOUSE_ANY; break;
-    case 1004: mask = (uint32_t)TERM_MODE_FOCUS_EVENTS; break;
-    case 1005: mask = (uint32_t)TERM_MODE_MOUSE_UTF8; break;
-    case 1006: mask = (uint32_t)TERM_MODE_MOUSE_SGR; break;
-    case 1007: mask = (uint32_t)TERM_MODE_ALTERNATE_SCROLL; break;
-    case 1010: mask = (uint32_t)TERM_MODE_SCROLL_ON_OUTPUT; break;
-    case 1011: mask = (uint32_t)TERM_MODE_SCROLL_ON_KEYPRESS; break;
-    case 1015: mask = (uint32_t)TERM_MODE_MOUSE_URXVT; break;
-    case 1016: mask = (uint32_t)TERM_MODE_MOUSE_PIXELS; break;
-    case 1045: mask = (uint32_t)TERM_MODE_REVERSE_WRAP_EXTENDED; break;
-    case 1046: mask = (uint32_t)TERM_MODE_ALTERNATE_SCREEN_SWITCH; break;
-    case 2004: mask = (uint32_t)TERM_MODE_BRACKETED_PASTE; break;
-    case 2026: mask = (uint32_t)TERM_MODE_SYNCHRONIZED_OUTPUT; break;
+    case 1000: mask = TERM_MODE_MOUSE_CLICK; break;
+    case 1002: mask = TERM_MODE_MOUSE_DRAG; break;
+    case 1003: mask = TERM_MODE_MOUSE_ANY; break;
+    case 1004: mask = TERM_MODE_FOCUS_EVENTS; break;
+    case 1005: mask = TERM_MODE_MOUSE_UTF8; break;
+    case 1006: mask = TERM_MODE_MOUSE_SGR; break;
+    case 1007: mask = TERM_MODE_ALTERNATE_SCROLL; break;
+    case 1010: mask = TERM_MODE_SCROLL_ON_OUTPUT; break;
+    case 1011: mask = TERM_MODE_SCROLL_ON_KEYPRESS; break;
+    case 1037: mask = TERM_MODE_DELETE_SENDS_DEL; break;
+    case 1015: mask = TERM_MODE_MOUSE_URXVT; break;
+    case 1016: mask = TERM_MODE_MOUSE_PIXELS; break;
+    case 1045: mask = TERM_MODE_REVERSE_WRAP_EXTENDED; break;
+    case 1046: mask = TERM_MODE_ALTERNATE_SCREEN_SWITCH; break;
+    case 2004: mask = TERM_MODE_BRACKETED_PASTE; break;
+    case 2026: mask = TERM_MODE_SYNCHRONIZED_OUTPUT; break;
     default: return false;
     }
     *enabled = (terminal->modes & mask) != 0;

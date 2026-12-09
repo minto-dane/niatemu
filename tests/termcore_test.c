@@ -273,6 +273,30 @@ static void test_overline_sgr_attribute(void)
     term_free(terminal);
 }
 
+static void test_delete_key_mode1037(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    CHECK((term_modes(terminal) & TERM_MODE_DELETE_SENDS_DEL) == 0);
+    write_text(terminal, "\x1b[?1037h");
+    CHECK((term_modes(terminal) & TERM_MODE_DELETE_SENDS_DEL) != 0);
+    write_text(terminal, "\x1b[?1037$p");
+    uint8_t output[64];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    CHECK(length == sizeof("\x1b[?1037;1$y") - 1);
+    CHECK(memcmp(output, "\x1b[?1037;1$y", length) == 0);
+
+    TermSpecialKeyOptions options = {
+        .modify_cursor_keys = 2,
+        .modify_function_keys = 2,
+        .delete_sends_del = true,
+    };
+    uint8_t encoded[8];
+    length = term_encode_key_options(TERM_KEY_DELETE, 0, false, &options, encoded, sizeof(encoded));
+    CHECK(length == 1);
+    CHECK(encoded[0] == 0x7f);
+    term_free(terminal);
+}
+
 static void test_keyboard_action_and_newline_modes(void)
 {
     TermTerminal *terminal = make_terminal(8, 3);
@@ -1632,6 +1656,7 @@ int main(void)
     test_device_attributes_response();
     test_sgr21_double_underline();
     test_overline_sgr_attribute();
+    test_delete_key_mode1037();
     test_keyboard_action_and_newline_modes();
     test_mode67_controls_backarrow_key();
     test_mode66_controls_application_keypad();

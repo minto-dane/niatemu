@@ -33,6 +33,12 @@ CASES = [
         "BackSpace",
         b"\x08",
     ),
+    (
+        "editing delete mode 1037",
+        b"\x1b[?1037h",
+        "Delete",
+        b"\x7f",
+    ),
 ]
 
 

@@ -114,40 +114,40 @@ typedef enum TermEvent {
     TERM_EVENT_SIZE_CHANGED = 1u << 8,
 } TermEvent;
 
-typedef uint32_t TermMode;
-#define TERM_MODE_APPLICATION_CURSOR ((TermMode)1u << 0)
-#define TERM_MODE_ORIGIN ((TermMode)1u << 1)
-#define TERM_MODE_AUTOWRAP ((TermMode)1u << 2)
-#define TERM_MODE_CURSOR_VISIBLE ((TermMode)1u << 3)
-#define TERM_MODE_MOUSE_CLICK ((TermMode)1u << 4)
-#define TERM_MODE_MOUSE_DRAG ((TermMode)1u << 5)
-#define TERM_MODE_MOUSE_ANY ((TermMode)1u << 6)
-#define TERM_MODE_MOUSE_SGR ((TermMode)1u << 7)
-#define TERM_MODE_BRACKETED_PASTE ((TermMode)1u << 8)
-#define TERM_MODE_FOCUS_EVENTS ((TermMode)1u << 9)
-#define TERM_MODE_INSERT ((TermMode)1u << 10)
-#define TERM_MODE_APPLICATION_KEYPAD ((TermMode)1u << 11)
-#define TERM_MODE_MOUSE_X10 ((TermMode)1u << 12)
-#define TERM_MODE_MOUSE_UTF8 ((TermMode)1u << 13)
-#define TERM_MODE_MOUSE_URXVT ((TermMode)1u << 14)
-#define TERM_MODE_MOUSE_PIXELS ((TermMode)1u << 15)
-#define TERM_MODE_LEFT_RIGHT_MARGINS ((TermMode)1u << 16)
-#define TERM_MODE_REVERSE_WRAP ((TermMode)1u << 17)
-#define TERM_MODE_REVERSE_WRAP_EXTENDED ((TermMode)1u << 18)
-#define TERM_MODE_ALLOW_80_132 ((TermMode)1u << 19)
-#define TERM_MODE_NO_CLEAR_ON_COLUMN_CHANGE ((TermMode)1u << 20)
-#define TERM_MODE_132_COLUMNS ((TermMode)1u << 21)
-#define TERM_MODE_REVERSE_VIDEO ((TermMode)1u << 22)
-#define TERM_MODE_ALTERNATE_SCROLL ((TermMode)1u << 23)
-#define TERM_MODE_SCROLL_ON_OUTPUT ((TermMode)1u << 24)
-#define TERM_MODE_SCROLL_ON_KEYPRESS ((TermMode)1u << 25)
-#define TERM_MODE_SYNCHRONIZED_OUTPUT ((TermMode)1u << 26)
-#define TERM_MODE_CURSOR_BLINK_CONTROL ((TermMode)1u << 27)
-#define TERM_MODE_ALTERNATE_SCREEN_SWITCH ((TermMode)1u << 28)
-#define TERM_MODE_BACKARROW_SENDS_BACKSPACE ((TermMode)1u << 29)
-#define TERM_MODE_KEYBOARD_LOCKED ((TermMode)1u << 30)
-#define TERM_MODE_AUTOMATIC_NEWLINE ((TermMode)1u << 31)
-
+typedef uint64_t TermMode;
+#define TERM_MODE_APPLICATION_CURSOR ((TermMode)(UINT64_C(1) << 0))
+#define TERM_MODE_ORIGIN ((TermMode)(UINT64_C(1) << 1))
+#define TERM_MODE_AUTOWRAP ((TermMode)(UINT64_C(1) << 2))
+#define TERM_MODE_CURSOR_VISIBLE ((TermMode)(UINT64_C(1) << 3))
+#define TERM_MODE_MOUSE_CLICK ((TermMode)(UINT64_C(1) << 4))
+#define TERM_MODE_MOUSE_DRAG ((TermMode)(UINT64_C(1) << 5))
+#define TERM_MODE_MOUSE_ANY ((TermMode)(UINT64_C(1) << 6))
+#define TERM_MODE_MOUSE_SGR ((TermMode)(UINT64_C(1) << 7))
+#define TERM_MODE_BRACKETED_PASTE ((TermMode)(UINT64_C(1) << 8))
+#define TERM_MODE_FOCUS_EVENTS ((TermMode)(UINT64_C(1) << 9))
+#define TERM_MODE_INSERT ((TermMode)(UINT64_C(1) << 10))
+#define TERM_MODE_APPLICATION_KEYPAD ((TermMode)(UINT64_C(1) << 11))
+#define TERM_MODE_MOUSE_X10 ((TermMode)(UINT64_C(1) << 12))
+#define TERM_MODE_MOUSE_UTF8 ((TermMode)(UINT64_C(1) << 13))
+#define TERM_MODE_MOUSE_URXVT ((TermMode)(UINT64_C(1) << 14))
+#define TERM_MODE_MOUSE_PIXELS ((TermMode)(UINT64_C(1) << 15))
+#define TERM_MODE_LEFT_RIGHT_MARGINS ((TermMode)(UINT64_C(1) << 16))
+#define TERM_MODE_REVERSE_WRAP ((TermMode)(UINT64_C(1) << 17))
+#define TERM_MODE_REVERSE_WRAP_EXTENDED ((TermMode)(UINT64_C(1) << 18))
+#define TERM_MODE_ALLOW_80_132 ((TermMode)(UINT64_C(1) << 19))
+#define TERM_MODE_NO_CLEAR_ON_COLUMN_CHANGE ((TermMode)(UINT64_C(1) << 20))
+#define TERM_MODE_132_COLUMNS ((TermMode)(UINT64_C(1) << 21))
+#define TERM_MODE_REVERSE_VIDEO ((TermMode)(UINT64_C(1) << 22))
+#define TERM_MODE_ALTERNATE_SCROLL ((TermMode)(UINT64_C(1) << 23))
+#define TERM_MODE_SCROLL_ON_OUTPUT ((TermMode)(UINT64_C(1) << 24))
+#define TERM_MODE_SCROLL_ON_KEYPRESS ((TermMode)(UINT64_C(1) << 25))
+#define TERM_MODE_SYNCHRONIZED_OUTPUT ((TermMode)(UINT64_C(1) << 26))
+#define TERM_MODE_CURSOR_BLINK_CONTROL ((TermMode)(UINT64_C(1) << 27))
+#define TERM_MODE_ALTERNATE_SCREEN_SWITCH ((TermMode)(UINT64_C(1) << 28))
+#define TERM_MODE_BACKARROW_SENDS_BACKSPACE ((TermMode)(UINT64_C(1) << 29))
+#define TERM_MODE_KEYBOARD_LOCKED ((TermMode)(UINT64_C(1) << 30))
+#define TERM_MODE_AUTOMATIC_NEWLINE ((TermMode)(UINT64_C(1) << 31))
+#define TERM_MODE_DELETE_SENDS_DEL ((TermMode)(UINT64_C(1) << 32))
 
 typedef enum TermOsc52Target {
     TERM_OSC52_TARGET_CLIPBOARD = 1u << 0,
@@ -197,7 +197,7 @@ size_t term_view_copy_text(const TermTerminal *terminal, uint16_t scroll_offset,
                            uint16_t start_row, uint16_t start_column,
                            uint16_t end_row, uint16_t end_column,
                            uint8_t *destination, size_t capacity);
-uint32_t term_modes(const TermTerminal *terminal);
+TermMode term_modes(const TermTerminal *terminal);
 bool term_synchronized_output(const TermTerminal *terminal);
 enum {
     TERM_KEY_CATEGORY_KEYBOARD = 0,

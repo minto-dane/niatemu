@@ -101,7 +101,7 @@ typedef struct TermSavedSgr {
     uint32_t background;
 } TermSavedSgr;
 
-#define TERM_XTSAVE_SLOTS 30u
+#define TERM_XTSAVE_SLOTS 31u
 #define TERM_SGR_STACK_SIZE 10u
 
 struct TermTerminal {
@@ -136,7 +136,7 @@ struct TermTerminal {
     bool wrap_pending;
     bool normal_wrap_pending;
     bool alternate_wrap_pending;
-    uint32_t modes;
+    TermMode modes;
     int8_t modify_key_modes[8];
     uint8_t decsace;
     uint8_t modify_key_ignore[8];

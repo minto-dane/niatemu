@@ -52,7 +52,7 @@ static size_t append_mouse_utf8(uint8_t *destination, size_t capacity, size_t us
     return used + length;
 }
 
-size_t term_encode_mouse(uint32_t modes, unsigned code, unsigned column, unsigned row, bool release,
+size_t term_encode_mouse(TermMode modes, unsigned code, unsigned column, unsigned row, bool release,
                          uint8_t *destination, size_t capacity)
 {
     if (release && (modes & TERM_MODE_MOUSE_X10) != 0) {
@@ -243,6 +243,7 @@ size_t term_encode_key(TermKey key, uint8_t modifiers, bool application_cursor,
         .format_function_keys = false,
         .backarrow_sends_backspace = false,
         .automatic_newline = false,
+        .delete_sends_del = false,
     };
     return term_encode_key_options(key, modifiers, application_cursor, &options, destination, capacity);
 }
@@ -304,6 +305,10 @@ size_t term_encode_key_options(TermKey key, uint8_t modifiers, bool application_
             return write_legacy_special(destination, capacity, 0, final, application_cursor || function_key, ss3);
         }
         return write_mode_special(destination, capacity, 0, modifier, final, mode);
+    }
+
+    if (key == TERM_KEY_DELETE && options->delete_sends_del && modifier == 0) {
+        return write_bytes(destination, capacity, "\x7f", 1);
     }
 
     unsigned number = 0;
