@@ -234,10 +234,18 @@ static bool write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardE
     if (shift) modifiers |= TERM_KEYMOD_SHIFT;
     if (alt) modifiers |= TERM_KEYMOD_ALT;
     if (ctrl) modifiers |= TERM_KEYMOD_CTRL;
-    uint8_t encoded[32];
-    size_t length = term_encode_key(mapped, modifiers,
-                                    (term_modes(terminal) & TERM_MODE_APPLICATION_CURSOR) != 0,
-                                    encoded, sizeof(encoded));
+    uint8_t encoded[48];
+    TermSpecialKeyOptions options = {
+        .modify_cursor_keys = term_modify_key_mode(terminal, TERM_KEY_CATEGORY_CURSOR),
+        .modify_function_keys = term_modify_key_mode(terminal, TERM_KEY_CATEGORY_FUNCTION),
+        .ignore_cursor_modifiers = (uint8_t)term_modify_key_ignore(terminal, TERM_KEY_CATEGORY_CURSOR),
+        .ignore_function_modifiers = (uint8_t)term_modify_key_ignore(terminal, TERM_KEY_CATEGORY_FUNCTION),
+        .format_cursor_keys = term_format_key_mode(terminal, TERM_KEY_CATEGORY_CURSOR) != 0,
+        .format_function_keys = term_format_key_mode(terminal, TERM_KEY_CATEGORY_FUNCTION) != 0,
+    };
+    size_t length = term_encode_key_options(mapped, modifiers,
+                                            (term_modes(terminal) & TERM_MODE_APPLICATION_CURSOR) != 0,
+                                            &options, encoded, sizeof(encoded));
     write_bytes(pty, encoded, length);
     return true;
 }

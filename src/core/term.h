@@ -143,6 +143,19 @@ size_t term_view_copy_text(const TermTerminal *terminal, uint16_t scroll_offset,
                            uint16_t end_row, uint16_t end_column,
                            uint8_t *destination, size_t capacity);
 uint32_t term_modes(const TermTerminal *terminal);
+enum {
+    TERM_KEY_CATEGORY_KEYBOARD = 0,
+    TERM_KEY_CATEGORY_CURSOR = 1,
+    TERM_KEY_CATEGORY_FUNCTION = 2,
+    TERM_KEY_CATEGORY_KEYPAD = 3,
+    TERM_KEY_CATEGORY_OTHER = 4,
+    TERM_KEY_CATEGORY_MODIFIER = 6,
+    TERM_KEY_CATEGORY_SPECIAL = 7,
+};
+
+int term_modify_key_mode(const TermTerminal *terminal, unsigned category);
+unsigned term_modify_key_ignore(const TermTerminal *terminal, unsigned category);
+unsigned term_format_key_mode(const TermTerminal *terminal, unsigned category);
 unsigned term_modify_other_keys(const TermTerminal *terminal);
 unsigned term_modify_other_keys_ignore(const TermTerminal *terminal);
 unsigned term_format_other_keys(const TermTerminal *terminal);

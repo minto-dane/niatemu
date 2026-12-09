@@ -50,7 +50,7 @@ The current formal verification is foundational, not complete.
 
 ## Known unverified or incomplete behavior
 
-- Complete xterm/VT compatibility, including every private mode. `modifyOtherKeys` modes, format selection, ignore subparameters, and state queries are implemented for ordinary keys, but xterm's separate cursor/function/keypad/modifier/special-key resource categories are not yet modeled.
+- Complete xterm/VT compatibility, including every private mode. `modifyOtherKeys` modes, format selection, ignore subparameters, state queries, and cursor/function-key modes -1 through 4 are implemented, but keypad/modifier/special-key platform encoding and some obsolete legacy keyboard interactions remain incomplete.
 - End-to-end behavior with a real ibus/fcitx IME daemon.
 - Complex-script shaping correctness beyond smoke-level pixel-change evidence.
 - Selection identity across insert/delete-line operations inside arbitrary scroll regions. Selection now uses logical scrollback/screen positions and survives ordinary scrolling, including scrollback eviction adjustment, but resize still invalidates it and arbitrary scroll-region row motion is not yet tracked.

@@ -135,29 +135,132 @@ size_t term_encode_modified_key_options(uint32_t scalar, uint8_t modifiers,
     }
     return length < 0 ? 0 : write_bytes(destination, capacity, formatted, (size_t)length);
 }
+static uint32_t special_key_pua(TermKey key)
+{
+    switch (key) {
+    case TERM_KEY_HOME: return 0xff50u - 0x1d00u;
+    case TERM_KEY_LEFT: return 0xff51u - 0x1d00u;
+    case TERM_KEY_UP: return 0xff52u - 0x1d00u;
+    case TERM_KEY_RIGHT: return 0xff53u - 0x1d00u;
+    case TERM_KEY_DOWN: return 0xff54u - 0x1d00u;
+    case TERM_KEY_PAGEUP: return 0xff55u - 0x1d00u;
+    case TERM_KEY_PAGEDOWN: return 0xff56u - 0x1d00u;
+    case TERM_KEY_END: return 0xff57u - 0x1d00u;
+    case TERM_KEY_INSERT: return 0xff63u - 0x1d00u;
+    case TERM_KEY_DELETE: return 0xffffu - 0x1d00u;
+    case TERM_KEY_F1: return 0xffbeu - 0x1d00u;
+    case TERM_KEY_F2: return 0xffbfu - 0x1d00u;
+    case TERM_KEY_F3: return 0xffc0u - 0x1d00u;
+    case TERM_KEY_F4: return 0xffc1u - 0x1d00u;
+    case TERM_KEY_F5: return 0xffc2u - 0x1d00u;
+    case TERM_KEY_F6: return 0xffc3u - 0x1d00u;
+    case TERM_KEY_F7: return 0xffc4u - 0x1d00u;
+    case TERM_KEY_F8: return 0xffc5u - 0x1d00u;
+    case TERM_KEY_F9: return 0xffc6u - 0x1d00u;
+    case TERM_KEY_F10: return 0xffc7u - 0x1d00u;
+    case TERM_KEY_F11: return 0xffc8u - 0x1d00u;
+    case TERM_KEY_F12: return 0xffc9u - 0x1d00u;
+    default: return 0;
+    }
+}
+
+static size_t write_modified_scalar(uint32_t scalar, unsigned modifier, bool csi_u_format,
+                                    uint8_t *destination, size_t capacity)
+{
+    char formatted[48];
+    int length;
+    if (csi_u_format) {
+        length = snprintf(formatted, sizeof(formatted), "\x1b[%u;%uu", scalar, modifier);
+    } else {
+        length = snprintf(formatted, sizeof(formatted), "\x1b[27;%u;%u~", modifier, scalar);
+    }
+    return length < 0 ? 0 : write_bytes(destination, capacity, formatted, (size_t)length);
+}
+
+static size_t write_legacy_special(uint8_t *destination, size_t capacity,
+                                   unsigned number, char final, bool application_cursor,
+                                   bool ss3_unmodified)
+{
+    if (application_cursor && ss3_unmodified) {
+        char bytes[3] = {0x1b, 'O', final};
+        return write_bytes(destination, capacity, bytes, 3);
+    }
+    if (number == 0) {
+        char bytes[3] = {0x1b, '[', final};
+        return write_bytes(destination, capacity, bytes, 3);
+    }
+    return write_format(destination, capacity, number, 0, '~');
+}
+
+static size_t write_mode_special(uint8_t *destination, size_t capacity,
+                                 unsigned number, unsigned modifier, char final, int mode)
+{
+    char formatted[40];
+    int length;
+    if (mode == 0 || mode == 1) {
+        if (number == 0) {
+            length = snprintf(formatted, sizeof(formatted), "\x1b[%u%c", modifier, final);
+        } else {
+            length = snprintf(formatted, sizeof(formatted), "\x1b[%u;%u%c", number, modifier, final);
+        }
+    } else if (mode == 3) {
+        length = number == 0
+            ? snprintf(formatted, sizeof(formatted), "\x1b[>1;%u%c", modifier, final)
+            : snprintf(formatted, sizeof(formatted), "\x1b[>%u;%u%c", number, modifier, final);
+    } else {
+        if (number == 0) {
+            length = snprintf(formatted, sizeof(formatted), "\x1b[1;%u%c", modifier, final);
+        } else {
+            length = snprintf(formatted, sizeof(formatted), "\x1b[%u;%u%c", number, modifier, final);
+        }
+    }
+    return length < 0 ? 0 : write_bytes(destination, capacity, formatted, (size_t)length);
+}
+
 size_t term_encode_key(TermKey key, uint8_t modifiers, bool application_cursor,
                        uint8_t *destination, size_t capacity)
 {
-    if ((modifiers & ~(TERM_KEYMOD_SHIFT | TERM_KEYMOD_ALT | TERM_KEYMOD_CTRL)) != 0) {
+    TermSpecialKeyOptions options = {
+        .modify_cursor_keys = 2,
+        .modify_function_keys = 2,
+        .ignore_cursor_modifiers = 0,
+        .ignore_function_modifiers = 0,
+        .format_cursor_keys = false,
+        .format_function_keys = false,
+    };
+    return term_encode_key_options(key, modifiers, application_cursor, &options, destination, capacity);
+}
+
+size_t term_encode_key_options(TermKey key, uint8_t modifiers, bool application_cursor,
+                               const TermSpecialKeyOptions *options,
+                               uint8_t *destination, size_t capacity)
+{
+    if ((modifiers & ~(TERM_KEYMOD_SHIFT | TERM_KEYMOD_ALT | TERM_KEYMOD_CTRL)) != 0 || options == NULL) {
         return 0;
     }
     if (key == TERM_KEY_TAB && modifiers == TERM_KEYMOD_SHIFT) {
         return write_bytes(destination, capacity, "\x1b[Z", 3);
     }
-    if (key == TERM_KEY_ENTER) {
-        return write_bytes(destination, capacity, "\r", 1);
-    }
-    if (key == TERM_KEY_BACKSPACE) {
-        return write_bytes(destination, capacity, "\x7f", 1);
-    }
-    if (key == TERM_KEY_TAB) {
-        return write_bytes(destination, capacity, "\t", 1);
-    }
-    if (key == TERM_KEY_ESCAPE) {
-        return write_bytes(destination, capacity, "\x1b", 1);
+    if (key == TERM_KEY_ENTER) return write_bytes(destination, capacity, "\r", 1);
+    if (key == TERM_KEY_BACKSPACE) return write_bytes(destination, capacity, "\x7f", 1);
+    if (key == TERM_KEY_TAB) return write_bytes(destination, capacity, "\t", 1);
+    if (key == TERM_KEY_ESCAPE) return write_bytes(destination, capacity, "\x1b", 1);
+
+    bool function_key = key >= TERM_KEY_F1 && key <= TERM_KEY_F12;
+    int mode = function_key ? options->modify_function_keys : options->modify_cursor_keys;
+    uint8_t ignore = function_key ? options->ignore_function_modifiers : options->ignore_cursor_modifiers;
+    bool csi_u_format = function_key ? options->format_function_keys : options->format_cursor_keys;
+    if (mode >= 4) {
+        uint32_t scalar = special_key_pua(key);
+        if (scalar == 0) return 0;
+        uint8_t encoded_modifiers = (uint8_t)(modifiers & ~ignore);
+        unsigned modifier = xterm_modifier(encoded_modifiers);
+        if (modifier == 0) modifier = 1;
+        return write_modified_scalar(scalar, modifier, csi_u_format, destination, capacity);
     }
 
-    unsigned modifier = xterm_modifier(modifiers);
+    unsigned modifier = xterm_modifier((uint8_t)(modifiers & ~ignore));
+    if (mode < 0) modifier = 0;
     char final = 0;
     switch (key) {
     case TERM_KEY_UP: final = 'A'; break;
@@ -173,15 +276,11 @@ size_t term_encode_key(TermKey key, uint8_t modifiers, bool application_cursor,
     default: break;
     }
     if (final != 0) {
-        if (modifier == 0 && application_cursor && final >= 'A' && final <= 'D') {
-            char bytes[3] = {0x1b, 'O', final};
-            return write_bytes(destination, capacity, bytes, 3);
+        bool ss3 = (final >= 'A' && final <= 'D') || (key >= TERM_KEY_F1 && key <= TERM_KEY_F4);
+        if (modifier == 0) {
+            return write_legacy_special(destination, capacity, 0, final, application_cursor || function_key, ss3);
         }
-        if (modifier == 0 && key >= TERM_KEY_F1 && key <= TERM_KEY_F4) {
-            char bytes[3] = {0x1b, 'O', final};
-            return write_bytes(destination, capacity, bytes, 3);
-        }
-        return write_format(destination, capacity, 0, modifier, final);
+        return write_mode_special(destination, capacity, 0, modifier, final, mode);
     }
 
     unsigned number = 0;
@@ -200,5 +299,7 @@ size_t term_encode_key(TermKey key, uint8_t modifiers, bool application_cursor,
     case TERM_KEY_F12: number = 24; break;
     default: return 0;
     }
-    return write_format(destination, capacity, number, modifier, '~');
+    char final_tilde = '~';
+    if (modifier == 0) return write_format(destination, capacity, number, 0, final_tilde);
+    return write_mode_special(destination, capacity, number, modifier, final_tilde, mode);
 }

@@ -650,6 +650,81 @@ static void test_modify_other_keys_encoding(void)
     CHECK(memcmp(encoded, "\x1b[97;3u", length) == 0);
 }
 
+static void test_key_category_modifier_encoding(void)
+{
+    uint8_t encoded[64];
+    size_t length = term_encode_key(TERM_KEY_UP, TERM_KEYMOD_SHIFT, false, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[1;2A"));
+    CHECK(memcmp(encoded, "\x1b[1;2A", length) == 0);
+
+    TermSpecialKeyOptions options = {
+        .modify_cursor_keys = 0,
+        .modify_function_keys = 2,
+        .ignore_cursor_modifiers = 0,
+        .ignore_function_modifiers = 0,
+        .format_cursor_keys = false,
+        .format_function_keys = false,
+    };
+    length = term_encode_key_options(TERM_KEY_UP, TERM_KEYMOD_SHIFT, false, &options, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[2A"));
+    CHECK(memcmp(encoded, "\x1b[2A", length) == 0);
+
+    options.modify_cursor_keys = 3;
+    length = term_encode_key_options(TERM_KEY_UP, TERM_KEYMOD_SHIFT, false, &options, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[>1;2A"));
+    CHECK(memcmp(encoded, "\x1b[>1;2A", length) == 0);
+
+    options.modify_cursor_keys = -1;
+    length = term_encode_key_options(TERM_KEY_UP, TERM_KEYMOD_SHIFT, false, &options, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[A"));
+    CHECK(memcmp(encoded, "\x1b[A", length) == 0);
+
+    options.modify_cursor_keys = 4;
+    length = term_encode_key_options(TERM_KEY_UP, TERM_KEYMOD_SHIFT, false, &options, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[27;2;57938~"));
+    CHECK(memcmp(encoded, "\x1b[27;2;57938~", length) == 0);
+
+    options.format_cursor_keys = true;
+    length = term_encode_key_options(TERM_KEY_UP, TERM_KEYMOD_SHIFT, false, &options, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[57938;2u"));
+    CHECK(memcmp(encoded, "\x1b[57938;2u", length) == 0);
+
+    options.format_cursor_keys = false;
+    options.modify_function_keys = 4;
+    length = term_encode_key_options(TERM_KEY_F1, TERM_KEYMOD_CTRL, false, &options, encoded, sizeof(encoded));
+    CHECK(length == strlen("\x1b[27;5;58046~"));
+    CHECK(memcmp(encoded, "\x1b[27;5;58046~", length) == 0);
+}
+
+static void test_xtmodkeys_key_categories_are_stateful(void)
+{
+    TermTerminal *terminal = make_terminal(10, 3);
+    CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_CURSOR) == 2);
+    CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_FUNCTION) == 2);
+    CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_KEYPAD) == 0);
+
+    write_text(terminal, "\x1b[>1;0m\x1b[>2;3:4m\x1b[>1;1f");
+    CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_CURSOR) == 0);
+    CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_FUNCTION) == 3);
+    CHECK(term_modify_key_ignore(terminal, TERM_KEY_CATEGORY_FUNCTION) == 4);
+    CHECK(term_format_key_mode(terminal, TERM_KEY_CATEGORY_CURSOR) == 1);
+
+    write_text(terminal, "\x1b[?1m\x1b[?2m\x1b[>1g");
+    uint8_t output[128];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    const char expected[] = "\x1b[>1;0m\x1b[>2;3:4m\x1b[>1;1f";
+    CHECK(length == strlen(expected));
+    CHECK(memcmp(output, expected, length) == 0);
+
+    write_text(terminal, "\x1b[>1n");
+    CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_CURSOR) == -1);
+    write_text(terminal, "\x1b[>m\x1b[>f");
+    CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_CURSOR) == 2);
+    CHECK(term_modify_key_mode(terminal, TERM_KEY_CATEGORY_FUNCTION) == 2);
+    CHECK(term_format_key_mode(terminal, TERM_KEY_CATEGORY_CURSOR) == 0);
+    term_free(terminal);
+}
+
 static void test_xtmodkeys_is_not_sgr_and_reports_state(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -779,6 +854,8 @@ int main(void)
     test_output_overflow_drops_whole_response_not_partial_sequence();
     test_clipboard_and_hyperlink_osc_are_not_trusted();
     test_modify_other_keys_encoding();
+    test_key_category_modifier_encoding();
+    test_xtmodkeys_key_categories_are_stateful();
     test_xtmodkeys_is_not_sgr_and_reports_state();
     test_logical_selection_copy_uses_stable_scrollback_positions();
     test_hyperlink_osc8_is_bounded_cell_metadata();

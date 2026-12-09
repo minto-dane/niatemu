@@ -55,7 +55,19 @@ size_t term_encode_modified_key(uint32_t scalar, uint8_t modifiers, unsigned mod
 size_t term_encode_modified_key_options(uint32_t scalar, uint8_t modifiers,
                                         const TermModifiedKeyOptions *options,
                                         uint8_t *destination, size_t capacity);
+typedef struct TermSpecialKeyOptions {
+    int modify_cursor_keys;
+    int modify_function_keys;
+    uint8_t ignore_cursor_modifiers;
+    uint8_t ignore_function_modifiers;
+    bool format_cursor_keys;
+    bool format_function_keys;
+} TermSpecialKeyOptions;
+
 size_t term_encode_key(TermKey key, uint8_t modifiers, bool application_cursor,
                        uint8_t *destination, size_t capacity);
+size_t term_encode_key_options(TermKey key, uint8_t modifiers, bool application_cursor,
+                               const TermSpecialKeyOptions *options,
+                               uint8_t *destination, size_t capacity);
 
 #endif

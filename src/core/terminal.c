@@ -74,6 +74,9 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     }
 
     terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE;
+    for (unsigned category = 0; category < 8u; category++) {
+        terminal->modify_key_modes[category] = category == 1u || category == 2u ? 2 : 0;
+    }
     for (uint16_t row = 0; row < terminal->max_rows; row++) {
         terminal->normal_order[row] = row;
         terminal->alternate_order[row] = row;
@@ -515,19 +518,53 @@ uint32_t term_modes(const TermTerminal *terminal)
     return terminal == NULL ? 0u : terminal->modes;
 }
 
+static bool valid_key_category(unsigned category)
+{
+    return category < 8u && category != 5u;
+}
+
+static int default_modify_key_mode(unsigned category)
+{
+    return category == 1u || category == 2u ? 2 : 0;
+}
+
+static void reset_key_modifier_state(TermTerminal *terminal)
+{
+    for (unsigned category = 0; category < 8u; category++) {
+        terminal->modify_key_modes[category] = (int8_t)default_modify_key_mode(category);
+        terminal->modify_key_ignore[category] = 0;
+        terminal->format_key_modes[category] = 0;
+    }
+}
+
+int term_modify_key_mode(const TermTerminal *terminal, unsigned category)
+{
+    return terminal == NULL || !valid_key_category(category) ? 0 : terminal->modify_key_modes[category];
+}
+
+unsigned term_modify_key_ignore(const TermTerminal *terminal, unsigned category)
+{
+    return terminal == NULL || !valid_key_category(category) ? 0u : terminal->modify_key_ignore[category];
+}
+
+unsigned term_format_key_mode(const TermTerminal *terminal, unsigned category)
+{
+    return terminal == NULL || !valid_key_category(category) ? 0u : terminal->format_key_modes[category];
+}
+
 unsigned term_modify_other_keys(const TermTerminal *terminal)
 {
-    return terminal->modify_other_keys;
+    return (unsigned)term_modify_key_mode(terminal, 4u);
 }
 
 unsigned term_modify_other_keys_ignore(const TermTerminal *terminal)
 {
-    return terminal->modify_other_keys_ignore;
+    return term_modify_key_ignore(terminal, 4u);
 }
 
 unsigned term_format_other_keys(const TermTerminal *terminal)
 {
-    return terminal->format_other_keys;
+    return term_format_key_mode(terminal, 4u);
 }
 
 TermScreen term_screen(const TermTerminal *terminal)
@@ -806,9 +843,7 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal->pen.foreground = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->pen.background = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE;
-    terminal->modify_other_keys = 0;
-    terminal->modify_other_keys_ignore = 0;
-    terminal->format_other_keys = 0;
+    reset_key_modifier_state(terminal);
     terminal->cursor_style = TERM_CURSOR_BLOCK;
     terminal->g0_charset = 'B';
     terminal->g1_charset = 'B';
@@ -1235,6 +1270,50 @@ static TermCellPoint home_position(const TermTerminal *terminal)
     return (TermCellPoint){(terminal->modes & TERM_MODE_ORIGIN) != 0 ? terminal->scroll_top : 0, 0};
 }
 
+static void set_modify_key_mode(TermTerminal *terminal, unsigned category, bool has_value, uint16_t value, uint8_t ignore)
+{
+    if (!valid_key_category(category)) return;
+    if (!has_value) {
+        terminal->modify_key_modes[category] = (int8_t)default_modify_key_mode(category);
+        terminal->modify_key_ignore[category] = 0;
+        return;
+    }
+    uint16_t limit = category == 0u ? 16u : (category == 4u ? 3u : 4u);
+    if (value < limit) {
+        terminal->modify_key_modes[category] = (int8_t)value;
+        terminal->modify_key_ignore[category] = category == 0u ? 0 : ignore;
+    }
+}
+
+static void queue_modify_key_report(TermTerminal *terminal, unsigned category)
+{
+    if (!valid_key_category(category)) return;
+    char response[48];
+    int length;
+    int mode = terminal->modify_key_modes[category];
+    unsigned ignore = terminal->modify_key_ignore[category];
+    if (ignore != 0) {
+        length = snprintf(response, sizeof(response), "\x1b[>%u;%d:%um", category, mode, ignore);
+    } else {
+        length = snprintf(response, sizeof(response), "\x1b[>%u;%dm", category, mode);
+    }
+    if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
+}
+
+static void queue_format_key_report(TermTerminal *terminal, unsigned category)
+{
+    if (!valid_key_category(category)) return;
+    char response[32];
+    int length;
+    unsigned format = terminal->format_key_modes[category];
+    if (format == 0) {
+        length = snprintf(response, sizeof(response), "\x1b[>%uf", category);
+    } else {
+        length = snprintf(response, sizeof(response), "\x1b[>%u;%uf", category, format);
+    }
+    if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
+}
+
 void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
 {
     uint16_t first = param_or(terminal, 0, 1);
@@ -1261,10 +1340,13 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
     case 'f': {
         if (terminal->parser.private_marker == '>') {
             if (terminal->parser.param_count == 0) {
-                terminal->format_other_keys = 0;
-            } else if (param_raw(terminal, 0) == 4) {
+                for (unsigned category = 0; category < 8u; category++) terminal->format_key_modes[category] = 0;
+            } else {
+                unsigned category = param_raw(terminal, 0);
                 uint16_t value = 0;
-                terminal->format_other_keys = param_value(terminal, 1, &value) && value != 0 ? 1 : 0;
+                if (valid_key_category(category)) {
+                    terminal->format_key_modes[category] = param_value(terminal, 1, &value) && value != 0 ? 1 : 0;
+                }
             }
             break;
         }
@@ -1301,18 +1383,8 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
     }
     case 'g':
         if (terminal->parser.private_marker == '>') {
-            if (param_raw(terminal, 0) == 4) {
-                char response[32];
-                int length;
-                if (terminal->format_other_keys == 0) {
-                    length = snprintf(response, sizeof(response), "\x1b[>4f");
-                } else {
-                    length = snprintf(response, sizeof(response), "\x1b[>4;%uf",
-                                      (unsigned)terminal->format_other_keys);
-                }
-                if (length > 0 && (size_t)length < sizeof(response)) {
-                    terminal_queue_output(terminal, response);
-                }
+            for (unsigned index = 0; index < terminal->parser.param_count; index++) {
+                queue_format_key_report(terminal, param_raw(terminal, index));
             }
         } else if (param_or(terminal, 0, 0) == 0) {
             terminal_tab_stop_set(terminal, terminal->cursor.column, false);
@@ -1346,30 +1418,22 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
     case 'm':
         if (terminal->parser.private_marker == '>') {
             if (terminal->parser.param_count == 0) {
-                terminal->modify_other_keys = 0;
-                terminal->modify_other_keys_ignore = 0;
-            } else if (param_raw(terminal, 0) == 4) {
+                reset_key_modifier_state(terminal);
+            } else {
+                unsigned category = param_raw(terminal, 0);
                 uint16_t value = 0;
-                terminal->modify_other_keys = param_value(terminal, 1, &value) && value <= 3 ? (uint8_t)value : 0;
+                bool has_value = param_value(terminal, 1, &value);
+                uint8_t ignore = 0;
                 const TermCsiParam *encoding = param_at(terminal, 1);
-                terminal->modify_other_keys_ignore = encoding != NULL && encoding->sub_count > 1 &&
-                    encoding->sub_present[0] && encoding->sub[0] <= 7u ? (uint8_t)encoding->sub[0] : 0;
+                if (encoding != NULL && encoding->sub_count > 1 && encoding->sub_present[0] &&
+                    encoding->sub[0] <= 15u) {
+                    ignore = (uint8_t)encoding->sub[0];
+                }
+                set_modify_key_mode(terminal, category, has_value, value, ignore);
             }
         } else if (terminal->parser.private_marker == '?') {
-            if (param_raw(terminal, 0) == 4) {
-                char response[40];
-                int length;
-                if (terminal->modify_other_keys_ignore != 0) {
-                    length = snprintf(response, sizeof(response), "\x1b[>4;%u:%um",
-                                      (unsigned)terminal->modify_other_keys,
-                                      (unsigned)terminal->modify_other_keys_ignore);
-                } else {
-                    length = snprintf(response, sizeof(response), "\x1b[>4;%um",
-                                      (unsigned)terminal->modify_other_keys);
-                }
-                if (length > 0 && (size_t)length < sizeof(response)) {
-                    terminal_queue_output(terminal, response);
-                }
+            for (unsigned index = 0; index < terminal->parser.param_count; index++) {
+                queue_modify_key_report(terminal, param_raw(terminal, index));
             }
         } else {
             apply_sgr(terminal);
@@ -1405,7 +1469,13 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         }
         break;
     case 'n':
-        if (param_or(terminal, 0, 0) == 5) {
+        if (terminal->parser.private_marker == '>') {
+            unsigned category = terminal->parser.param_count == 0 ? 2u : param_raw(terminal, 0);
+            if (valid_key_category(category)) {
+                terminal->modify_key_modes[category] = -1;
+                terminal->modify_key_ignore[category] = 0;
+            }
+        } else if (param_or(terminal, 0, 0) == 5) {
             terminal_queue_output(terminal, "\x1b[0n");
         } else if (param_or(terminal, 0, 0) == 6) {
             char response[32];
