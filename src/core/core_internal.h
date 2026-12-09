@@ -76,6 +76,7 @@ typedef struct TermParser {
     uint8_t string[TERM_STRING_CAPACITY];
     uint16_t string_length;
     bool string_truncated;
+    bool string_bel_terminated;
 } TermParser;
 
 typedef struct TermSavedCursor {
@@ -168,6 +169,12 @@ struct TermTerminal {
     uint16_t osc52_length;
     uint8_t osc52_targets;
     uint32_t events;
+    uint8_t palette[256][3];
+    uint8_t base_palette[256][3];
+    uint8_t foreground_rgb[3];
+    uint8_t background_rgb[3];
+    uint8_t base_foreground_rgb[3];
+    uint8_t base_background_rgb[3];
     char title[TERM_TITLE_CAPACITY];
     char title_stack[TERM_TITLE_STACK_SIZE][TERM_TITLE_CAPACITY];
     uint8_t title_stack_count;

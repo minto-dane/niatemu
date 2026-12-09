@@ -20,6 +20,8 @@ TermRenderer *term_renderer_new(uint16_t columns, uint16_t rows);
 TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, const TermRendererConfig *config);
 void term_renderer_free(TermRenderer *renderer);
 void term_renderer_invalidate(TermRenderer *renderer);
+void term_renderer_set_color_state(TermRenderer *renderer, const uint8_t foreground[3],
+                                   const uint8_t background[3], const uint8_t (*palette)[3]);
 bool term_renderer_resize(TermRenderer *renderer, uint16_t columns, uint16_t rows);
 bool term_renderer_draw(TermRenderer *renderer, const TermTerminal *terminal);
 bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset);

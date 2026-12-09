@@ -140,6 +140,64 @@ def run_osc52_case(application: Path) -> None:
                 process.wait(timeout=1.0)
 
 
+def scan_cyan_pixels(path: Path) -> int:
+    try:
+        from PIL import Image
+        image = Image.open(path).convert("RGB")
+        return sum(1 for red, green, blue in image.getdata()
+                   if green > 80 and blue > 80 and red < 60)
+    except ImportError:
+        ppm = path.with_suffix(".ppm")
+        converted = subprocess.run(["convert", str(path), str(ppm)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        if converted.returncode != 0:
+            raise RuntimeError("neither Python PIL nor ImageMagick convert is available")
+        data = ppm.read_bytes()
+        if not data.startswith(b"P6"):
+            raise RuntimeError("converted screenshot is not a binary PPM")
+        # The screenshots produced here have a single-line P6 header: magic, size, maxval.
+        parts = data.split(None, 4)
+        if len(parts) != 5:
+            raise RuntimeError("unsupported PPM header")
+        pixels = parts[4]
+        return sum(1 for index in range(0, len(pixels) - 2, 3)
+                   if pixels[index + 1] > 80 and pixels[index + 2] > 80 and pixels[index] < 60)
+
+
+def run_dynamic_color_case(application: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="aegis-colortest-") as directory:
+        root = Path(directory)
+        script = root / "write-color.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            "printf '\\033]4;1;rgb:00/ff/ff\\007\\033[31mRRRRRRRRRR'\n"
+            "sleep 5\n"
+        )
+        script.chmod(0o700)
+        process = subprocess.Popen(
+            [str(application), str(script)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            window = activate_window()
+            subprocess.run(["xdotool", "windowactivate", "--sync", window],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            screenshot = root / "window.png"
+            subprocess.run(["scrot", "-u", str(screenshot)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            cyan = scan_cyan_pixels(screenshot)
+            if cyan < 20:
+                raise AssertionError(f"dynamic palette color: expected cyan glyph pixels, found {cyan}")
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=1.0)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: gui_key_encoding.py /path/to/aegis-term", file=sys.stderr)
@@ -164,10 +222,17 @@ def main() -> int:
             run_osc52_case(application)
         except Exception as error:
             failures.append(str(error))
+    if shutil.which("scrot") is None:
+        failures.append("dynamic palette color: scrot is unavailable")
+    else:
+        try:
+            run_dynamic_color_case(application)
+        except Exception as error:
+            failures.append(str(error))
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print(f"GUI key encoding behavior passed ({len(CASES)} key cases plus OSC 52)")
+    print(f"GUI behavior passed ({len(CASES)} key cases plus OSC 52 and dynamic color)")
     return 0
 
 

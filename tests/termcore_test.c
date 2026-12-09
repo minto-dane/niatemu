@@ -235,6 +235,45 @@ static void test_device_attributes_response(void)
     term_free(terminal);
 }
 
+static void test_dynamic_colors_set_query_and_reset(void)
+{
+    TermTerminal *terminal = make_terminal(10, 3);
+    uint8_t palette[256][3];
+    uint8_t rgb[3];
+    write_text(terminal, "\x1b]4;1;#ff0011\x07");
+    CHECK((term_take_events(terminal) & TERM_EVENT_COLOR_CHANGED) != 0);
+    term_copy_palette(terminal, (uint8_t (*)[3])palette);
+    CHECK(palette[1][0] == 0xff && palette[1][1] == 0x00 && palette[1][2] == 0x11);
+    write_text(terminal, "\x1b]4;1;?\x07");
+    uint8_t output[128];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    const char palette_query[] = "\x1b]4;1;rgb:ff/00/11\x07";
+    CHECK(length == strlen(palette_query));
+    CHECK(memcmp(output, palette_query, length) == 0);
+    write_text(terminal, "\x1b]10;rgb:00/ff/00\x07");
+    term_default_color_rgb(terminal, true, rgb);
+    CHECK(rgb[0] == 0 && rgb[1] == 0xff && rgb[2] == 0);
+    write_text(terminal, "\x1b]10;?\x07");
+    length = term_take_output(terminal, output, sizeof(output));
+    const char foreground_query[] = "\x1b]10;rgb:00/ff/00\x07";
+    CHECK(length == strlen(foreground_query));
+    CHECK(memcmp(output, foreground_query, length) == 0);
+    write_text(terminal, "\x1b]10;?\x1b\\");
+    length = term_take_output(terminal, output, sizeof(output));
+    const char foreground_query_st[] = "\x1b]10;rgb:00/ff/00\x1b\\";
+    CHECK(length == strlen(foreground_query_st));
+    CHECK(memcmp(output, foreground_query_st, length) == 0);
+    write_text(terminal, "\x1b]110;\x07\x1b]104;1\x07");
+    term_default_color_rgb(terminal, true, rgb);
+    CHECK(rgb[0] == 0xdd && rgb[1] == 0xdd && rgb[2] == 0xdd);
+    term_copy_palette(terminal, (uint8_t (*)[3])palette);
+    CHECK(palette[1][0] == 0xcc && palette[1][1] == 0 && palette[1][2] == 0);
+    write_text(terminal, "\x1b]4;1;not-a-color\x07");
+    term_copy_palette(terminal, (uint8_t (*)[3])palette);
+    CHECK(palette[1][0] == 0xcc && palette[1][1] == 0 && palette[1][2] == 0);
+    term_free(terminal);
+}
+
 static void test_window_size_and_title_reports_and_title_stack(void)
 {
     TermTerminal *terminal = make_terminal(24, 7);
@@ -1370,6 +1409,7 @@ int main(void)
     test_repeat_preceding_graphic();
     test_repeat_preceding_grapheme_cluster();
     test_device_attributes_response();
+    test_dynamic_colors_set_query_and_reset();
     test_window_size_and_title_reports_and_title_stack();
     test_resize_clamps_cursor();
     test_vertical_resize_preserves_bottom_and_restores_scrollback();

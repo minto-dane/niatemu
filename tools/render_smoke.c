@@ -66,6 +66,18 @@ int main(void)
     CHECK(term_renderer_draw(renderer, terminal));
     CHECK(pixels_equal(before, term_renderer_pixels(renderer), pixel_count));
 
+    const char red_input[] = "\x1b[31mr";
+    CHECK(term_write(terminal, (const uint8_t *)red_input, strlen(red_input)) == strlen(red_input));
+    CHECK(term_renderer_draw(renderer, terminal));
+    memcpy(before, term_renderer_pixels(renderer), pixel_count * sizeof(uint32_t));
+    uint8_t palette[256][3] = {0};
+    palette[1][0] = 0x01;
+    palette[1][1] = 0x02;
+    palette[1][2] = 0x03;
+    term_renderer_set_color_state(renderer, NULL, NULL, (const uint8_t (*)[3])palette);
+    CHECK(term_renderer_draw(renderer, terminal));
+    CHECK(!pixels_equal(before, term_renderer_pixels(renderer), pixel_count));
+
     term_renderer_draw_preedit(renderer, 0, 0, "\xe3\x81\x82\xe3\x81\x84");
     size_t preedit_differences = differing_pixels(before, term_renderer_pixels(renderer), pixel_count);
     CHECK(preedit_differences > 20);

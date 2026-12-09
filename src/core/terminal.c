@@ -20,6 +20,33 @@ static void set_error(TermError *error_out, TermError error)
     }
 }
 
+static void terminal_initialize_colors(TermTerminal *terminal)
+{
+    static const uint8_t ansi16[16][3] = {
+        {0x00, 0x00, 0x00}, {0xcc, 0x00, 0x00}, {0x00, 0xcc, 0x00}, {0xcc, 0xcc, 0x00},
+        {0x00, 0x00, 0xee}, {0xcc, 0x00, 0xcc}, {0x00, 0xcc, 0xcc}, {0xcc, 0xcc, 0xcc},
+        {0x77, 0x77, 0x77}, {0xff, 0x00, 0x00}, {0x00, 0xff, 0x00}, {0xff, 0xff, 0x00},
+        {0x5c, 0x5c, 0xff}, {0xff, 0x00, 0xff}, {0x00, 0xff, 0xff}, {0xff, 0xff, 0xff},
+    };
+    memcpy(terminal->palette, ansi16, sizeof(ansi16));
+    static const uint8_t levels[6] = {0, 95, 135, 175, 215, 255};
+    for (unsigned index = 16; index <= 231u; index++) {
+        unsigned cube = index - 16u;
+        terminal->palette[index][0] = levels[cube / 36u];
+        terminal->palette[index][1] = levels[(cube / 6u) % 6u];
+        terminal->palette[index][2] = levels[cube % 6u];
+    }
+    for (unsigned index = 232; index <= 255u; index++) {
+        uint8_t level = (uint8_t)(8u + (index - 232u) * 10u);
+        terminal->palette[index][0] = terminal->palette[index][1] = terminal->palette[index][2] = level;
+    }
+    memcpy(terminal->base_palette, terminal->palette, sizeof(terminal->palette));
+    terminal->foreground_rgb[0] = terminal->foreground_rgb[1] = terminal->foreground_rgb[2] = 0xdd;
+    terminal->background_rgb[0] = terminal->background_rgb[1] = terminal->background_rgb[2] = 0x00;
+    memcpy(terminal->base_foreground_rgb, terminal->foreground_rgb, sizeof(terminal->foreground_rgb));
+    memcpy(terminal->base_background_rgb, terminal->background_rgb, sizeof(terminal->background_rgb));
+}
+
 TermTerminal *term_new(const TermConfig *config, TermError *error_out)
 {
     if (!valid_config(config)) {
@@ -33,6 +60,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
         return NULL;
     }
 
+    terminal_initialize_colors(terminal);
     terminal->columns = config->columns;
     terminal->rows = config->rows;
     terminal->max_columns = config->max_columns;
@@ -913,6 +941,36 @@ TermCursorStyle term_cursor_style(const TermTerminal *terminal)
 const char *term_title(const TermTerminal *terminal)
 {
     return terminal == NULL ? "" : terminal->title;
+}
+
+void term_set_initial_colors(TermTerminal *terminal, const uint8_t foreground[3], const uint8_t background[3],
+                             const uint8_t (*palette16)[3])
+{
+    if (terminal == NULL) return;
+    if (foreground != NULL) {
+        memcpy(terminal->foreground_rgb, foreground, 3);
+        memcpy(terminal->base_foreground_rgb, foreground, 3);
+    }
+    if (background != NULL) {
+        memcpy(terminal->background_rgb, background, 3);
+        memcpy(terminal->base_background_rgb, background, 3);
+    }
+    if (palette16 != NULL) {
+        memcpy(terminal->palette, palette16, 16u * 3u);
+        memcpy(terminal->base_palette, palette16, 16u * 3u);
+    }
+}
+
+void term_copy_palette(const TermTerminal *terminal, uint8_t (*palette)[3])
+{
+    if (terminal == NULL || palette == NULL) return;
+    memcpy(palette, terminal->palette, sizeof(terminal->palette));
+}
+
+void term_default_color_rgb(const TermTerminal *terminal, bool foreground, uint8_t rgb[3])
+{
+    if (terminal == NULL || rgb == NULL) return;
+    memcpy(rgb, foreground ? terminal->foreground_rgb : terminal->background_rgb, 3);
 }
 
 bool term_validate_invariants(const TermTerminal *terminal)
@@ -2734,6 +2792,169 @@ size_t term_osc52_copy_text(const TermTerminal *terminal, char *destination, siz
     return terminal->osc52_length;
 }
 
+typedef enum TermOscColorSpec {
+    TERM_OSC_COLOR_INVALID = 0,
+    TERM_OSC_COLOR_QUERY,
+    TERM_OSC_COLOR_RGB_VALUE,
+} TermOscColorSpec;
+
+static unsigned hex_digit_value(uint8_t byte)
+{
+    if (byte >= '0' && byte <= '9') return (unsigned)(byte - '0');
+    if (byte >= 'a' && byte <= 'f') return (unsigned)(byte - 'a' + 10);
+    if (byte >= 'A' && byte <= 'F') return (unsigned)(byte - 'A' + 10);
+    return 16u;
+}
+
+static bool parse_hex_color_component(const uint8_t *bytes, size_t length, uint8_t *output)
+{
+    if (length == 0 || length > 4) return false;
+    uint32_t value = 0;
+    for (size_t i = 0; i < length; i++) {
+        unsigned digit = hex_digit_value(bytes[i]);
+        if (digit >= 16u) return false;
+        value = value * 16u + digit;
+    }
+    uint32_t maximum = (1u << (length * 4u)) - 1u;
+    *output = (uint8_t)((value * 255u + maximum / 2u) / maximum);
+    return true;
+}
+
+static TermOscColorSpec parse_osc_color_spec(const uint8_t *bytes, size_t length, uint8_t rgb[3])
+{
+    if (length == 1 && bytes[0] == '?') return TERM_OSC_COLOR_QUERY;
+    if (length >= 6 && memcmp(bytes, "rgb:", 4) == 0) {
+        size_t first = 4;
+        size_t slash1 = first;
+        while (slash1 < length && bytes[slash1] != '/') slash1++;
+        if (slash1 == length) return TERM_OSC_COLOR_INVALID;
+        size_t slash2 = slash1 + 1;
+        while (slash2 < length && bytes[slash2] != '/') slash2++;
+        if (slash2 == length) return TERM_OSC_COLOR_INVALID;
+        if (!parse_hex_color_component(bytes + first, slash1 - first, &rgb[0]) ||
+            !parse_hex_color_component(bytes + slash1 + 1, slash2 - slash1 - 1, &rgb[1]) ||
+            !parse_hex_color_component(bytes + slash2 + 1, length - slash2 - 1, &rgb[2])) {
+            return TERM_OSC_COLOR_INVALID;
+        }
+        return TERM_OSC_COLOR_RGB_VALUE;
+    }
+    if (length >= 4 && bytes[0] == '#' && (length - 1u) % 3u == 0) {
+        size_t component_length = (length - 1u) / 3u;
+        for (unsigned component = 0; component < 3u; component++) {
+            if (!parse_hex_color_component(bytes + 1 + component * component_length,
+                                           component_length, &rgb[component])) {
+                return TERM_OSC_COLOR_INVALID;
+            }
+        }
+        return TERM_OSC_COLOR_RGB_VALUE;
+    }
+    return TERM_OSC_COLOR_INVALID;
+}
+
+static void terminal_report_palette_color(TermTerminal *terminal, unsigned index)
+{
+    if (index > 255u) return;
+    char response[80];
+    const char *terminator = terminal->parser.string_bel_terminated ? "\x07" : "\x1b\\";
+    int length = snprintf(response, sizeof(response), "\x1b]4;%u;rgb:%02x/%02x/%02x%s",
+                          index,
+                          terminal->palette[index][0], terminal->palette[index][1], terminal->palette[index][2],
+                          terminator);
+    if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
+}
+
+static void terminal_report_default_color(TermTerminal *terminal, unsigned command)
+{
+    const uint8_t *rgb = command == 10 ? terminal->foreground_rgb : terminal->background_rgb;
+    char response[64];
+    const char *terminator = terminal->parser.string_bel_terminated ? "\x07" : "\x1b\\";
+    int length = snprintf(response, sizeof(response), "\x1b]%u;rgb:%02x/%02x/%02x%s",
+                          command, rgb[0], rgb[1], rgb[2], terminator);
+    if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
+}
+
+static void terminal_set_palette_rgb(TermTerminal *terminal, unsigned index, const uint8_t rgb[3])
+{
+    if (index > 255u) return;
+    if (memcmp(terminal->palette[index], rgb, 3) != 0) {
+        memcpy(terminal->palette[index], rgb, 3);
+        terminal->events |= TERM_EVENT_COLOR_CHANGED;
+    }
+}
+
+static void terminal_set_default_rgb(TermTerminal *terminal, unsigned command, const uint8_t rgb[3])
+{
+    uint8_t *destination = command == 10 ? terminal->foreground_rgb : terminal->background_rgb;
+    if (memcmp(destination, rgb, 3) != 0) {
+        memcpy(destination, rgb, 3);
+        terminal->events |= TERM_EVENT_COLOR_CHANGED;
+    }
+}
+
+static void terminal_execute_osc_palette(TermTerminal *terminal, const uint8_t *payload, size_t length)
+{
+    size_t position = 0;
+    while (position < length) {
+        unsigned index = 0;
+        size_t digits = 0;
+        while (position + digits < length && payload[position + digits] >= '0' && payload[position + digits] <= '9') {
+            index = index * 10u + (unsigned)(payload[position + digits] - '0');
+            digits++;
+            if (index > 255u) return;
+        }
+        if (digits == 0) return;
+        position += digits;
+        if (position >= length || payload[position] != ';') return;
+        position++;
+        size_t end = position;
+        while (end < length && payload[end] != ';') end++;
+        uint8_t rgb[3];
+        TermOscColorSpec spec = parse_osc_color_spec(payload + position, end - position, rgb);
+        if (spec == TERM_OSC_COLOR_QUERY) terminal_report_palette_color(terminal, index);
+        else if (spec == TERM_OSC_COLOR_RGB_VALUE) terminal_set_palette_rgb(terminal, index, rgb);
+        position = end + (end < length ? 1u : 0u);
+    }
+}
+
+static void terminal_execute_osc_default_color(TermTerminal *terminal, unsigned command,
+                                               const uint8_t *payload, size_t length)
+{
+    size_t end = 0;
+    while (end < length && payload[end] != ';') end++;
+    uint8_t rgb[3];
+    TermOscColorSpec spec = parse_osc_color_spec(payload, end, rgb);
+    if (spec == TERM_OSC_COLOR_QUERY) terminal_report_default_color(terminal, command);
+    else if (spec == TERM_OSC_COLOR_RGB_VALUE) terminal_set_default_rgb(terminal, command, rgb);
+}
+
+static void terminal_reset_palette_entries(TermTerminal *terminal, const uint8_t *payload, size_t length)
+{
+    bool changed = false;
+    if (length == 0) {
+        changed = memcmp(terminal->palette, terminal->base_palette, sizeof(terminal->palette)) != 0;
+        memcpy(terminal->palette, terminal->base_palette, sizeof(terminal->palette));
+    } else {
+        size_t position = 0;
+        while (position < length) {
+            unsigned index = 0;
+            size_t digits = 0;
+            while (position + digits < length && payload[position + digits] >= '0' && payload[position + digits] <= '9') {
+                index = index * 10u + (unsigned)(payload[position + digits] - '0');
+                digits++;
+                if (index > 255u) break;
+            }
+            if (digits == 0) return;
+            position += digits;
+            if (position < length && payload[position] == ';') position++;
+            if (index <= 255u && memcmp(terminal->palette[index], terminal->base_palette[index], 3) != 0) {
+                memcpy(terminal->palette[index], terminal->base_palette[index], 3);
+                changed = true;
+            }
+        }
+    }
+    if (changed) terminal->events |= TERM_EVENT_COLOR_CHANGED;
+}
+
 void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated)
 {
     if (truncated || length == 0) {
@@ -2759,6 +2980,22 @@ void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t l
     if (command == 0 || command == 2) {
         sanitize_osc_text(bytes + separator + 1, length - separator - 1, terminal->title);
         terminal->events |= TERM_EVENT_TITLE_CHANGED;
+    } else if (command == 4) {
+        terminal_execute_osc_palette(terminal, bytes + separator + 1, length - separator - 1);
+    } else if (command == 10 || command == 11) {
+        terminal_execute_osc_default_color(terminal, command, bytes + separator + 1, length - separator - 1);
+    } else if (command == 104) {
+        terminal_reset_palette_entries(terminal, bytes + separator + 1, length - separator - 1);
+    } else if (command == 110 || command == 111) {
+        if (command == 110) {
+            if (memcmp(terminal->foreground_rgb, terminal->base_foreground_rgb, 3) != 0) {
+                memcpy(terminal->foreground_rgb, terminal->base_foreground_rgb, 3);
+                terminal->events |= TERM_EVENT_COLOR_CHANGED;
+            }
+        } else if (memcmp(terminal->background_rgb, terminal->base_background_rgb, 3) != 0) {
+            memcpy(terminal->background_rgb, terminal->base_background_rgb, 3);
+            terminal->events |= TERM_EVENT_COLOR_CHANGED;
+        }
     } else if (command == 52) {
         terminal_store_osc52(terminal, bytes + separator + 1, length - separator - 1);
     } else if (command == 8) {

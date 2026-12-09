@@ -83,6 +83,7 @@ typedef enum TermEvent {
     TERM_EVENT_TITLE_CHANGED = 1u << 4,
     TERM_EVENT_OUTPUT_OVERFLOW = 1u << 5,
     TERM_EVENT_OSC52 = 1u << 6,
+    TERM_EVENT_COLOR_CHANGED = 1u << 7,
 } TermEvent;
 
 typedef enum TermMode {
@@ -175,6 +176,11 @@ unsigned term_format_other_keys(const TermTerminal *terminal);
 TermScreen term_screen(const TermTerminal *terminal);
 TermCursorStyle term_cursor_style(const TermTerminal *terminal);
 const char *term_title(const TermTerminal *terminal);
+void term_set_initial_colors(TermTerminal *terminal, const uint8_t foreground[3], const uint8_t background[3],
+                             const uint8_t (*palette16)[3]);
+void term_copy_palette(const TermTerminal *terminal, uint8_t (*palette)[3]);
+void term_default_color_rgb(const TermTerminal *terminal, bool foreground, uint8_t rgb[3]);
+
 bool term_validate_invariants(const TermTerminal *terminal);
 
 #ifdef __cplusplus

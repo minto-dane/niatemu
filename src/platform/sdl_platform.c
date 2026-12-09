@@ -790,6 +790,7 @@ int aegis_platform_run(int argc, char **argv)
         fprintf(stderr, "failed to create terminal core: %d\n", (int)error);
         return 1;
     }
+    term_set_initial_colors(terminal, ui_config.foreground, ui_config.background, (const uint8_t (*)[3])ui_config.palette);
 
     TermRendererConfig renderer_config = {
         .font_size = ui_config.font_size,
@@ -1156,6 +1157,16 @@ int aegis_platform_run(int argc, char **argv)
         }
         if ((events & TERM_EVENT_TITLE_CHANGED) != 0) {
             (void)SDL_SetWindowTitle(window, term_title(terminal));
+        }
+        if ((events & TERM_EVENT_COLOR_CHANGED) != 0) {
+            uint8_t palette[256][3];
+            uint8_t foreground[3];
+            uint8_t background[3];
+            term_copy_palette(terminal, palette);
+            term_default_color_rgb(terminal, true, foreground);
+            term_default_color_rgb(terminal, false, background);
+            term_renderer_set_color_state(renderer, foreground, background, (const uint8_t (*)[3])palette);
+            dirty = true;
         }
         if ((events & TERM_EVENT_OSC52) != 0 && ui_config.osc52_mode == UI_OSC52_ENABLED) {
             char clipboard_text[2049];

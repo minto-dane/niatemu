@@ -17,6 +17,7 @@ static void parser_enter_string(TermTerminal *terminal, TermParserState state)
     terminal->parser.string_state = state;
     terminal->parser.string_length = 0;
     terminal->parser.string_truncated = false;
+    terminal->parser.string_bel_terminated = false;
 }
 
 static void parser_enter_csi(TermTerminal *terminal)
@@ -308,6 +309,7 @@ static void parser_string_byte(TermTerminal *terminal, uint8_t byte)
         return;
     }
     if (byte == 0x07 && terminal->parser.state == TERM_PARSER_STRING_OSC) {
+        terminal->parser.string_bel_terminated = true;
         parser_finish_string(terminal);
         return;
     }

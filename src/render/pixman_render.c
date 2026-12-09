@@ -24,7 +24,7 @@ struct TermRenderer {
     uint16_t rows;
     uint8_t default_foreground_rgb[3];
     uint8_t default_background_rgb[3];
-    uint8_t palette[16][3];
+    uint8_t palette[256][3];
     TermCell *cell_cache;
     uint16_t *cursor_cache;
     bool cache_valid;
@@ -48,19 +48,7 @@ static pixman_color_t rgb_color(uint8_t r, uint8_t g, uint8_t b)
 
 static pixman_color_t indexed_color(const TermRenderer *renderer, uint8_t index)
 {
-    if (index < 16) {
-        return rgb_color(renderer->palette[index][0], renderer->palette[index][1], renderer->palette[index][2]);
-    }
-    if (index >= 16 && index <= 231) {
-        static const uint8_t levels[6] = {0, 95, 135, 175, 215, 255};
-        uint8_t cube = (uint8_t)(index - 16);
-        return rgb_color(levels[cube / 36u], levels[(cube / 6u) % 6u], levels[cube % 6u]);
-    }
-    if (index >= 232) {
-        uint8_t level = (uint8_t)(8u + (index - 232u) * 10u);
-        return rgb_color(level, level, level);
-    }
-    return rgb_color(0xff, 0xff, 0xff);
+    return rgb_color(renderer->palette[index][0], renderer->palette[index][1], renderer->palette[index][2]);
 }
 static pixman_color_t resolve_color(const TermRenderer *renderer, TermColor color, bool foreground)
 {
@@ -105,6 +93,22 @@ static const uint8_t default_palette[16][3] = {
     {0x5c, 0x5c, 0xff}, {0xff, 0x00, 0xff}, {0x00, 0xff, 0xff}, {0xff, 0xff, 0xff},
 };
 
+static void initialize_renderer_palette(TermRenderer *renderer)
+{
+    memcpy(renderer->palette, default_palette, sizeof(default_palette));
+    static const uint8_t levels[6] = {0, 95, 135, 175, 215, 255};
+    for (unsigned index = 16; index <= 231u; index++) {
+        unsigned cube = index - 16u;
+        renderer->palette[index][0] = levels[cube / 36u];
+        renderer->palette[index][1] = levels[(cube / 6u) % 6u];
+        renderer->palette[index][2] = levels[cube % 6u];
+    }
+    for (unsigned index = 232; index <= 255u; index++) {
+        uint8_t level = (uint8_t)(8u + (index - 232u) * 10u);
+        renderer->palette[index][0] = renderer->palette[index][1] = renderer->palette[index][2] = level;
+    }
+}
+
 TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, const TermRendererConfig *config)
 {
     if (columns == 0 || rows == 0) {
@@ -120,14 +124,14 @@ TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, cons
     }
     unsigned font_size = config != NULL ? config->font_size : 12u;
     if (font_size < 6u || font_size > 48u) font_size = 12u;
+    initialize_renderer_palette(renderer);
     if (config != NULL) {
         memcpy(renderer->default_foreground_rgb, config->foreground, sizeof(renderer->default_foreground_rgb));
         memcpy(renderer->default_background_rgb, config->background, sizeof(renderer->default_background_rgb));
-        memcpy(renderer->palette, config->palette, sizeof(renderer->palette));
+        memcpy(renderer->palette, config->palette, sizeof(config->palette));
     } else {
         renderer->default_foreground_rgb[0] = renderer->default_foreground_rgb[1] = renderer->default_foreground_rgb[2] = 0xdd;
         renderer->default_background_rgb[0] = renderer->default_background_rgb[1] = renderer->default_background_rgb[2] = 0x00;
-        memcpy(renderer->palette, default_palette, sizeof(renderer->palette));
     }
     char font_pattern[64];
     (void)snprintf(font_pattern, sizeof(font_pattern), "monospace:size=%u", font_size);
@@ -184,6 +188,16 @@ void term_renderer_free(TermRenderer *renderer)
     free(renderer->cell_cache);
     free(renderer->cursor_cache);
     free(renderer);
+}
+
+void term_renderer_set_color_state(TermRenderer *renderer, const uint8_t foreground[3],
+                                   const uint8_t background[3], const uint8_t (*palette)[3])
+{
+    if (renderer == NULL) return;
+    if (foreground != NULL) memcpy(renderer->default_foreground_rgb, foreground, 3);
+    if (background != NULL) memcpy(renderer->default_background_rgb, background, 3);
+    if (palette != NULL) memcpy(renderer->palette, palette, sizeof(renderer->palette));
+    term_renderer_invalidate(renderer);
 }
 
 void term_renderer_invalidate(TermRenderer *renderer)
