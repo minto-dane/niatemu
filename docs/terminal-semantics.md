@@ -72,6 +72,12 @@ The parser consumes CSI/OSC/DCS/APC/PM/SOS sequences as bounded strings or param
 
 Implemented mode-sensitive behavior includes autowrap, insert mode, origin mode, application cursor keys, cursor visibility/style, focus reporting, bracketed paste, mouse reporting, configurable tab stops, and DEC special graphics. OSC title changes are bounded and sanitized; clipboard-writing OSC sequences are not implicitly trusted.
 
+## Left/right margin semantics
+
+Private mode 69 (DECLRMM) enables inclusive left/right margins. `CSI Pl ; Pr s` sets them using one-based columns, defaults omitted values to the first and last column, resets the cursor home, and is ignored for empty or inverted ranges. With the mode disabled, `CSI s` retains its ANSI save-cursor meaning; disabling the mode or resizing resets the margins to the full width.
+
+The implemented margin effects follow current xterm behavior for the core editing operations: origin-mode cursor addressing is relative to the margins, forward/backward cursor movement and tabs stop at margin boundaries, carriage return uses the xterm margin rule, automatic wrapping continues at the left margin after the right margin, and insert/delete-character operations affect only the marginal region, and vertical scrolling within the scroll region moves only marginal columns when the horizontal margins are not full-width. Partial-width scrolled-out lines do not enter scrollback because they are not complete logical lines. Text written while the cursor is already outside the margins continues to use the full screen width, matching xterm's outside-margin rule. Character erasure and full-line/full-display erasure remain full-width operations. Reverse-wrap modes, rectangular operations, horizontal scrolling, and xterm's configurable XTMARGINS variants are not yet implemented.
+
 ## Private-mode persistence and reporting
 
 `CSI ? Ps s` (XTSAVE) and `CSI ? Ps r` (XTRESTORE) provide one-level persistence for the implemented boolean DEC private modes. Mode 1048 is intentionally excluded because it is a cursor save/restore action rather than persistent boolean state. Modes 47, 1047, and 1049 report the observable alternate-screen state. Mouse encodings remain mutually exclusive when a restored mode is enabled. `CSI ? Ps $ p` implements DECRQM using xterm's exact response form `CSI ? Ps ; Pm $ y`, where state 1 is set, 2 is reset, and 0 means unrecognized; permanently-set/reset states are not used because the implementation has no immutable runtime modes.

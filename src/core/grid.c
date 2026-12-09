@@ -172,6 +172,28 @@ static void push_scrollback_row(TermTerminal *terminal, uint16_t row)
     terminal->events |= TERM_EVENT_SCROLLBACK_CHANGED;
 }
 
+static bool horizontal_scroll_full_width(const TermTerminal *terminal)
+{
+    return (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) == 0 ||
+           (terminal->left_margin == 0 && terminal->right_margin == terminal->columns - 1);
+}
+
+static void copy_screen_row_columns(TermTerminal *terminal, uint16_t destination, uint16_t source,
+                                    uint16_t first, uint16_t last)
+{
+    if (destination == source) return;
+    for (uint16_t column = first; column <= last; column++) {
+        size_t index = terminal_index(terminal, source, column);
+        terminal_assign_cell(terminal, destination, column, terminal->screen[index]);
+    }
+}
+
+static void clear_screen_row_columns(TermTerminal *terminal, uint16_t row,
+                                     uint16_t first, uint16_t last)
+{
+    terminal_clear_range(terminal, row, first, last);
+}
+
 void grid_scroll_up(TermTerminal *terminal, uint16_t amount)
 {
     uint16_t top = terminal->scroll_top;
@@ -179,8 +201,9 @@ void grid_scroll_up(TermTerminal *terminal, uint16_t amount)
     uint16_t height = (uint16_t)(bottom - top + 1);
     amount = clamp_amount(amount, height);
     bool full_screen = top == 0 && bottom == terminal->rows - 1;
+    bool full_width = horizontal_scroll_full_width(terminal);
 
-    if (full_screen) {
+    if (full_screen && full_width) {
         for (uint16_t i = 0; i < amount; i++) {
             if (terminal->active_screen == TERM_SCREEN_NORMAL) {
                 push_scrollback_row(terminal, i);
@@ -196,14 +219,24 @@ void grid_scroll_up(TermTerminal *terminal, uint16_t amount)
         for (uint16_t row = (uint16_t)(terminal->rows - amount); row < terminal->rows; row++) {
             terminal_clear_row(terminal, row);
         }
-    } else {
+    } else if (full_width) {
         for (uint16_t i = 0; i < amount; i++) {
             for (uint16_t row = top; row < bottom; row++) {
                 copy_screen_row(terminal, row, (uint16_t)(row + 1));
             }
             terminal_clear_row(terminal, bottom);
         }
+    } else {
+        uint16_t left = terminal->left_margin;
+        uint16_t right = terminal->right_margin;
+        for (uint16_t i = 0; i < amount; i++) {
+            for (uint16_t row = top; row < bottom; row++) {
+                copy_screen_row_columns(terminal, row, (uint16_t)(row + 1), left, right);
+            }
+            clear_screen_row_columns(terminal, bottom, left, right);
+        }
     }
+    for (uint16_t row = top; row <= bottom; row++) grid_normalize_wide_row(terminal, row);
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;
 }
 
@@ -214,8 +247,9 @@ void grid_scroll_down(TermTerminal *terminal, uint16_t amount)
     uint16_t height = (uint16_t)(bottom - top + 1);
     amount = clamp_amount(amount, height);
     bool full_screen = top == 0 && bottom == terminal->rows - 1;
+    bool full_width = horizontal_scroll_full_width(terminal);
 
-    if (full_screen) {
+    if (full_screen && full_width) {
         uint16_t order[1024];
         for (uint16_t row = 0; row < terminal->rows; row++) {
             order[row] = terminal->screen_order[(uint16_t)((row + terminal->rows - amount) % terminal->rows)];
@@ -226,14 +260,24 @@ void grid_scroll_down(TermTerminal *terminal, uint16_t amount)
         for (uint16_t row = 0; row < amount; row++) {
             terminal_clear_row(terminal, row);
         }
-    } else {
+    } else if (full_width) {
         for (uint16_t i = 0; i < amount; i++) {
             for (uint16_t row = bottom; row > top; row--) {
                 copy_screen_row(terminal, row, (uint16_t)(row - 1));
             }
             terminal_clear_row(terminal, top);
         }
+    } else {
+        uint16_t left = terminal->left_margin;
+        uint16_t right = terminal->right_margin;
+        for (uint16_t i = 0; i < amount; i++) {
+            for (uint16_t row = bottom; row > top; row--) {
+                copy_screen_row_columns(terminal, row, (uint16_t)(row - 1), left, right);
+            }
+            clear_screen_row_columns(terminal, top, left, right);
+        }
     }
+    for (uint16_t row = top; row <= bottom; row++) grid_normalize_wide_row(terminal, row);
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;
 }
 
@@ -242,16 +286,27 @@ void grid_insert_lines(TermTerminal *terminal, uint16_t amount)
     if (terminal->cursor.row < terminal->scroll_top || terminal->cursor.row > terminal->scroll_bottom) {
         return;
     }
+    bool full_width = horizontal_scroll_full_width(terminal);
+    if (!full_width &&
+        (terminal->cursor.column < terminal->left_margin || terminal->cursor.column > terminal->right_margin)) {
+        return;
+    }
     uint16_t height = (uint16_t)(terminal->scroll_bottom - terminal->cursor.row + 1);
     amount = clamp_amount(amount, height);
+    if (!full_width) terminal->cursor.column = terminal->left_margin;
 
     for (uint16_t i = 0; i < amount; i++) {
         for (uint16_t row = terminal->scroll_bottom; row > terminal->cursor.row; row--) {
-            copy_screen_row(terminal, row, (uint16_t)(row - 1));
+            if (full_width) copy_screen_row(terminal, row, (uint16_t)(row - 1));
+            else copy_screen_row_columns(terminal, row, (uint16_t)(row - 1), terminal->left_margin, terminal->right_margin);
         }
-        terminal_clear_row(terminal, terminal->cursor.row);
+        if (full_width) terminal_clear_row(terminal, terminal->cursor.row);
+        else clear_screen_row_columns(terminal, terminal->cursor.row, terminal->left_margin, terminal->right_margin);
     }
-    terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+    for (uint16_t row = terminal->cursor.row; row <= terminal->scroll_bottom; row++) {
+        grid_normalize_wide_row(terminal, row);
+    }
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED;
 }
 
 void grid_delete_lines(TermTerminal *terminal, uint16_t amount)
@@ -259,23 +314,38 @@ void grid_delete_lines(TermTerminal *terminal, uint16_t amount)
     if (terminal->cursor.row < terminal->scroll_top || terminal->cursor.row > terminal->scroll_bottom) {
         return;
     }
+    bool full_width = horizontal_scroll_full_width(terminal);
+    if (!full_width &&
+        (terminal->cursor.column < terminal->left_margin || terminal->cursor.column > terminal->right_margin)) {
+        return;
+    }
     uint16_t height = (uint16_t)(terminal->scroll_bottom - terminal->cursor.row + 1);
     amount = clamp_amount(amount, height);
+    if (!full_width) terminal->cursor.column = terminal->left_margin;
 
     for (uint16_t i = 0; i < amount; i++) {
         for (uint16_t row = terminal->cursor.row; row < terminal->scroll_bottom; row++) {
-            copy_screen_row(terminal, row, (uint16_t)(row + 1));
+            if (full_width) copy_screen_row(terminal, row, (uint16_t)(row + 1));
+            else copy_screen_row_columns(terminal, row, (uint16_t)(row + 1), terminal->left_margin, terminal->right_margin);
         }
-        terminal_clear_row(terminal, terminal->scroll_bottom);
+        if (full_width) terminal_clear_row(terminal, terminal->scroll_bottom);
+        else clear_screen_row_columns(terminal, terminal->scroll_bottom, terminal->left_margin, terminal->right_margin);
     }
-    terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+    for (uint16_t row = terminal->cursor.row; row <= terminal->scroll_bottom; row++) {
+        grid_normalize_wide_row(terminal, row);
+    }
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED;
 }
 
 void grid_insert_cells(TermTerminal *terminal, uint16_t amount)
 {
     uint16_t row = terminal->cursor.row;
     uint16_t column = terminal->cursor.column;
-    uint16_t width = (uint16_t)(terminal->columns - column);
+    uint16_t left = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0 ? terminal->left_margin : 0;
+    uint16_t end = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0
+        ? (uint16_t)(terminal->right_margin + 1u) : terminal->columns;
+    if (column < left || column >= end) return;
+    uint16_t width = (uint16_t)(end - column);
     amount = clamp_amount(amount, width);
 
     TermCell original[1024];
@@ -284,7 +354,7 @@ void grid_insert_cells(TermTerminal *terminal, uint16_t amount)
     for (uint16_t i = 0; i < terminal->max_columns; i++) {
         terminal_cell_ref(terminal, original[i]);
     }
-    for (uint16_t target = column; target < terminal->columns; target++) {
+    for (uint16_t target = column; target < end; target++) {
         TermCell cell = terminal_blank_like(terminal);
         if (target >= column + amount) {
             cell = original[target - amount];
@@ -302,7 +372,11 @@ void grid_delete_cells(TermTerminal *terminal, uint16_t amount)
 {
     uint16_t row = terminal->cursor.row;
     uint16_t column = terminal->cursor.column;
-    uint16_t width = (uint16_t)(terminal->columns - column);
+    uint16_t left = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0 ? terminal->left_margin : 0;
+    uint16_t end = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0
+        ? (uint16_t)(terminal->right_margin + 1u) : terminal->columns;
+    if (column < left || column >= end) return;
+    uint16_t width = (uint16_t)(end - column);
     amount = clamp_amount(amount, width);
 
     TermCell original[1024];
@@ -311,9 +385,9 @@ void grid_delete_cells(TermTerminal *terminal, uint16_t amount)
     for (uint16_t i = 0; i < terminal->max_columns; i++) {
         terminal_cell_ref(terminal, original[i]);
     }
-    for (uint16_t target = column; target < terminal->columns; target++) {
+    for (uint16_t target = column; target < end; target++) {
         TermCell cell = terminal_blank_like(terminal);
-        if ((uint32_t)target + amount < terminal->columns) {
+        if ((uint32_t)target + amount < end) {
             cell = original[target + amount];
         }
         terminal_assign_cell(terminal, row, target, cell);
@@ -402,16 +476,43 @@ void terminal_reverse_index(TermTerminal *terminal)
     terminal->events |= TERM_EVENT_CURSOR_CHANGED;
 }
 
+static uint16_t terminal_right_edge(const TermTerminal *terminal)
+{
+    if ((terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) == 0 ||
+        terminal->cursor.column > terminal->right_margin) {
+        return (uint16_t)(terminal->columns - 1);
+    }
+    return terminal->right_margin;
+}
+
+static void terminal_wrap_return(TermTerminal *terminal)
+{
+    terminal->cursor.column = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0
+        ? terminal->left_margin : 0;
+    terminal->wrap_pending = false;
+    terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+}
+
 void terminal_carriage_return(TermTerminal *terminal)
 {
+    uint16_t before = terminal->cursor.column;
     terminal->cursor.column = 0;
+    if ((terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0) {
+        if ((terminal->modes & TERM_MODE_ORIGIN) != 0) {
+            terminal->cursor.column = terminal->left_margin;
+        } else if (before >= terminal->left_margin && before <= terminal->right_margin) {
+            terminal->cursor.column = terminal->left_margin;
+        }
+    }
     terminal->wrap_pending = false;
     terminal->events |= TERM_EVENT_CURSOR_CHANGED;
 }
 
 void terminal_backspace(TermTerminal *terminal)
 {
-    if (terminal->cursor.column > 0) {
+    uint16_t left = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0 &&
+        terminal->cursor.column >= terminal->left_margin ? terminal->left_margin : 0;
+    if (terminal->cursor.column > left) {
         terminal->cursor.column--;
     }
     terminal->wrap_pending = false;
@@ -420,8 +521,10 @@ void terminal_backspace(TermTerminal *terminal)
 
 void terminal_tab(TermTerminal *terminal)
 {
-    uint16_t next = (uint16_t)(terminal->columns - 1);
-    for (uint16_t column = (uint16_t)(terminal->cursor.column + 1); column < terminal->columns; column++) {
+    uint16_t edge = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0
+        ? terminal->right_margin : (uint16_t)(terminal->columns - 1);
+    uint16_t next = edge;
+    for (uint16_t column = (uint16_t)(terminal->cursor.column + 1); column <= edge; column++) {
         if (terminal_tab_stop_get(terminal, column)) {
             next = column;
             break;
@@ -466,17 +569,23 @@ void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar)
         return;
     }
 
+    uint16_t right_edge = terminal_right_edge(terminal);
     if (terminal->wrap_pending && (terminal->modes & TERM_MODE_AUTOWRAP) != 0) {
-        terminal_carriage_return(terminal);
+        terminal_wrap_return(terminal);
         terminal_line_feed(terminal);
+        right_edge = terminal_right_edge(terminal);
     }
 
-    if (width == 2 && terminal->cursor.column + 1 >= terminal->columns) {
+    if ((uint32_t)terminal->cursor.column + (uint32_t)width > (uint32_t)right_edge + 1u) {
         if ((terminal->modes & TERM_MODE_AUTOWRAP) == 0) {
             return;
         }
-        terminal_carriage_return(terminal);
+        terminal_wrap_return(terminal);
         terminal_line_feed(terminal);
+        right_edge = terminal_right_edge(terminal);
+        if ((uint32_t)terminal->cursor.column + (uint32_t)width > (uint32_t)right_edge + 1u) {
+            return;
+        }
     }
 
     if ((terminal->modes & TERM_MODE_INSERT) != 0) {
@@ -508,8 +617,8 @@ void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar)
     terminal->parser.last_glyph_column = column;
     terminal->parser.last_glyph_valid = true;
 
-    if (column + (uint16_t)width >= terminal->columns) {
-        terminal->cursor.column = (uint16_t)(terminal->columns - 1);
+    if ((uint32_t)column + (uint32_t)width > (uint32_t)right_edge) {
+        terminal->cursor.column = right_edge;
         terminal->wrap_pending = true;
     } else {
         terminal->cursor.column = (uint16_t)(column + (uint16_t)width);

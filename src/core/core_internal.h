@@ -87,7 +87,7 @@ typedef struct TermSavedCursor {
     TermColor background;
 } TermSavedCursor;
 
-#define TERM_XTSAVE_SLOTS 17u
+#define TERM_XTSAVE_SLOTS 18u
 
 struct TermTerminal {
     uint16_t columns;
@@ -130,6 +130,8 @@ struct TermTerminal {
     bool ambiguous_width_wide;
     uint16_t scroll_top;
     uint16_t scroll_bottom;
+    uint16_t left_margin;
+    uint16_t right_margin;
 
     TermCell pen;
     TermParser parser;

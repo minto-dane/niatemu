@@ -699,6 +699,77 @@ static void test_save_restore_restores_rendition_and_origin_mode(void)
     term_free(terminal);
 }
 
+static void test_left_right_margins(void)
+{
+    TermTerminal *terminal = make_terminal(10, 4);
+    write_text(terminal, "\x1b[?69h\x1b[3;6s");
+    CHECK((term_modes(terminal) & TERM_MODE_LEFT_RIGHT_MARGINS) != 0);
+    CHECK(term_cursor(terminal).row == 0 && term_cursor(terminal).column == 0);
+
+    write_text(terminal, "\x1b[1;3Habcdef");
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == 'a');
+    CHECK(term_cell_at(terminal, 0, 5)->scalar == 'd');
+    CHECK(term_cell_at(terminal, 1, 2)->scalar == 'e');
+    CHECK(term_cell_at(terminal, 1, 3)->scalar == 'f');
+    CHECK(term_cursor(terminal).row == 1 && term_cursor(terminal).column == 4);
+    term_free(terminal);
+
+    terminal = make_terminal(10, 4);
+    write_text(terminal, "\x1b[?69h\x1b[3;6s\x1b[1;5H\ra");
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == 'a');
+    write_text(terminal, "\x1b[1;9H\rb");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'b');
+    term_free(terminal);
+
+    terminal = make_terminal(10, 4);
+    write_text(terminal, "\x1b[?69h\x1b[3;6s\x1b[?6h\x1b[1;1H");
+    CHECK(term_cursor(terminal).row == 0 && term_cursor(terminal).column == 2);
+    term_free(terminal);
+
+    terminal = make_terminal(10, 4);
+    write_text(terminal, "abcdefghij\x1b[?69h\x1b[3;6s\x1b[1;3H\x1b[@");
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 0, 3)->scalar == 'c');
+    CHECK(term_cell_at(terminal, 0, 5)->scalar == 'e');
+    CHECK(term_cell_at(terminal, 0, 6)->scalar == 'g');
+    write_text(terminal, "\x1b[P");
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == 'c');
+    term_free(terminal);
+}
+
+static void test_left_right_margin_partial_scrolling(void)
+{
+    TermTerminal *terminal = make_terminal(8, 3);
+    write_text(terminal, "aaaaaaaa\x1b[2;1Hbbbbbbbb\x1b[3;1Hcccccccc");
+    write_text(terminal, "\x1b[?69h\x1b[3;6s\x1b[S");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'a');
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == 'b');
+    CHECK(term_cell_at(terminal, 0, 6)->scalar == 'a');
+    CHECK(term_cell_at(terminal, 1, 0)->scalar == 'b');
+    CHECK(term_cell_at(terminal, 1, 2)->scalar == 'c');
+    CHECK(term_cell_at(terminal, 1, 6)->scalar == 'b');
+    CHECK(term_cell_at(terminal, 2, 0)->scalar == 'c');
+    CHECK(term_cell_at(terminal, 2, 2)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 2, 6)->scalar == 'c');
+    write_text(terminal, "\x1b[T");
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 1, 2)->scalar == 'b');
+    CHECK(term_cell_at(terminal, 2, 2)->scalar == 'c');
+    term_free(terminal);
+
+    terminal = make_terminal(8, 3);
+    write_text(terminal, "aaaaaaaa\x1b[2;1Hbbbbbbbb\x1b[3;1Hcccccccc");
+    write_text(terminal, "\x1b[?69h\x1b[3;6s\x1b[1;3H\x1b[L");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'a');
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 1, 2)->scalar == 'a');
+    CHECK(term_cell_at(terminal, 1, 0)->scalar == 'b');
+    CHECK(term_cursor(terminal).column == 2);
+    write_text(terminal, "\x1b[M");
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == 'a');
+    term_free(terminal);
+}
+
 static void test_private_mode_save_restore_and_report(void)
 {
     TermTerminal *terminal = make_terminal(10, 4);
@@ -938,6 +1009,8 @@ int main(void)
     test_modify_other_keys_encoding();
     test_charset_locking_and_single_shifts();
     test_save_restore_restores_rendition_and_origin_mode();
+    test_left_right_margins();
+    test_left_right_margin_partial_scrolling();
     test_private_mode_save_restore_and_report();
     test_key_category_modifier_encoding();
     test_xtmodkeys_key_categories_are_stateful();

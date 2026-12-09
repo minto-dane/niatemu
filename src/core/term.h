@@ -99,6 +99,7 @@ typedef enum TermMode {
     TERM_MODE_MOUSE_UTF8 = 1u << 13,
     TERM_MODE_MOUSE_URXVT = 1u << 14,
     TERM_MODE_MOUSE_PIXELS = 1u << 15,
+    TERM_MODE_LEFT_RIGHT_MARGINS = 1u << 16,
 } TermMode;
 
 typedef enum TermCursorStyle {

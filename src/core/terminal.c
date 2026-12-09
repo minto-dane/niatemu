@@ -40,6 +40,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     terminal->scrollback_limit = config->scrollback_lines;
     terminal->ambiguous_width_wide = config->ambiguous_width_wide;
     terminal->scroll_bottom = (uint16_t)(config->rows - 1);
+    terminal->right_margin = (uint16_t)(config->columns - 1);
 
     size_t screen_count = (size_t)terminal->max_columns * terminal->max_rows;
     terminal->normal_screen = calloc(screen_count, sizeof(TermCell));
@@ -190,6 +191,8 @@ bool term_resize(TermTerminal *terminal, uint16_t columns, uint16_t rows)
     clamp_cursor(terminal, &terminal->alternate_cursor);
     terminal->scroll_top = 0;
     terminal->scroll_bottom = (uint16_t)(rows - 1);
+    terminal->left_margin = 0;
+    terminal->right_margin = (uint16_t)(columns - 1);
     terminal->wrap_pending = false;
     terminal->events |= TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED;
     return true;
@@ -589,6 +592,7 @@ bool term_validate_invariants(const TermTerminal *terminal)
         terminal->columns > terminal->max_columns || terminal->rows > terminal->max_rows ||
         terminal->cursor.column >= terminal->columns || terminal->cursor.row >= terminal->rows ||
         terminal->scroll_top > terminal->scroll_bottom || terminal->scroll_bottom >= terminal->rows ||
+        terminal->left_margin > terminal->right_margin || terminal->right_margin >= terminal->columns ||
         terminal->output_length > TERM_OUTPUT_CAPACITY) {
         return false;
     }
@@ -874,6 +878,8 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal->wrap_pending = false;
     terminal->scroll_top = 0;
     terminal->scroll_bottom = (uint16_t)(terminal->rows - 1);
+    terminal->left_margin = 0;
+    terminal->right_margin = (uint16_t)(terminal->columns - 1);
     terminal_hyperlink_unref(terminal, terminal->pen.hyperlink);
     terminal->pen.hyperlink = 0;
     terminal->pen.attrs = TERM_ATTR_NONE;
@@ -949,7 +955,9 @@ static void cursor_down(TermTerminal *terminal, uint16_t amount)
 static void cursor_forward(TermTerminal *terminal, uint16_t amount)
 {
     amount = amount == 0 ? 1 : amount;
-    uint16_t available = (uint16_t)(terminal->columns - 1 - terminal->cursor.column);
+    uint16_t edge = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0 &&
+        terminal->cursor.column <= terminal->right_margin ? terminal->right_margin : (uint16_t)(terminal->columns - 1);
+    uint16_t available = edge > terminal->cursor.column ? (uint16_t)(edge - terminal->cursor.column) : 0;
     terminal->cursor.column = (uint16_t)(terminal->cursor.column + (amount > available ? available : amount));
     terminal->wrap_pending = false;
     terminal->events |= TERM_EVENT_CURSOR_CHANGED;
@@ -958,7 +966,10 @@ static void cursor_forward(TermTerminal *terminal, uint16_t amount)
 static void cursor_back(TermTerminal *terminal, uint16_t amount)
 {
     amount = amount == 0 ? 1 : amount;
-    terminal->cursor.column = amount > terminal->cursor.column ? 0 : (uint16_t)(terminal->cursor.column - amount);
+    uint16_t left = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0 &&
+        terminal->cursor.column >= terminal->left_margin ? terminal->left_margin : 0;
+    uint16_t distance = terminal->cursor.column > left ? (uint16_t)(terminal->cursor.column - left) : 0;
+    terminal->cursor.column = (uint16_t)(terminal->cursor.column - (amount > distance ? distance : amount));
     terminal->wrap_pending = false;
     terminal->events |= TERM_EVENT_CURSOR_CHANGED;
 }
@@ -1281,6 +1292,13 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
             if (enabled) terminal_save_cursor(terminal);
             else terminal_restore_cursor(terminal);
             break;
+        case 69:
+            change_mode(terminal, TERM_MODE_LEFT_RIGHT_MARGINS, enabled);
+            if (!enabled) {
+                terminal->left_margin = 0;
+                terminal->right_margin = (uint16_t)(terminal->columns - 1);
+            }
+            break;
         case 1049:
             if (enabled) {
                 terminal_save_cursor(terminal);
@@ -1299,7 +1317,7 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
 }
 
 static const uint16_t xtsave_mode_table[TERM_XTSAVE_SLOTS] = {
-    1, 6, 7, 9, 25, 47, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004
+    1, 6, 7, 9, 25, 47, 69, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004
 };
 
 static int private_mode_slot(uint16_t mode)
@@ -1319,6 +1337,7 @@ static bool private_mode_state(const TermTerminal *terminal, uint16_t mode, bool
     case 7: mask = (uint32_t)TERM_MODE_AUTOWRAP; break;
     case 9: mask = (uint32_t)TERM_MODE_MOUSE_X10; break;
     case 25: mask = (uint32_t)TERM_MODE_CURSOR_VISIBLE; break;
+    case 69: mask = (uint32_t)TERM_MODE_LEFT_RIGHT_MARGINS; break;
     case 47:
     case 1047:
     case 1049:
@@ -1389,7 +1408,11 @@ static void set_private_mode(TermTerminal *terminal, bool enabled)
 
 static TermCellPoint home_position(const TermTerminal *terminal)
 {
-    return (TermCellPoint){(terminal->modes & TERM_MODE_ORIGIN) != 0 ? terminal->scroll_top : 0, 0};
+    return (TermCellPoint){
+        (terminal->modes & TERM_MODE_ORIGIN) != 0 ? terminal->scroll_top : 0,
+        (terminal->modes & (TERM_MODE_ORIGIN | TERM_MODE_LEFT_RIGHT_MARGINS)) ==
+            (TERM_MODE_ORIGIN | TERM_MODE_LEFT_RIGHT_MARGINS) ? terminal->left_margin : 0,
+    };
 }
 
 static void set_modify_key_mode(TermTerminal *terminal, unsigned category, bool has_value, uint16_t value, uint8_t ignore)
@@ -1454,7 +1477,13 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         break;
     case 'G':
         terminal->cursor.column = first == 0 ? 0 : (uint16_t)(first - 1);
-        if (terminal->cursor.column >= terminal->columns) terminal->cursor.column = (uint16_t)(terminal->columns - 1);
+        if ((terminal->modes & (TERM_MODE_ORIGIN | TERM_MODE_LEFT_RIGHT_MARGINS)) ==
+            (TERM_MODE_ORIGIN | TERM_MODE_LEFT_RIGHT_MARGINS)) {
+            uint32_t column = (uint32_t)terminal->left_margin + terminal->cursor.column;
+            terminal->cursor.column = column > terminal->right_margin ? terminal->right_margin : (uint16_t)column;
+        } else if (terminal->cursor.column >= terminal->columns) {
+            terminal->cursor.column = (uint16_t)(terminal->columns - 1);
+        }
         terminal->wrap_pending = false;
         terminal->events |= TERM_EVENT_CURSOR_CHANGED;
         break;
@@ -1479,6 +1508,10 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         if ((terminal->modes & TERM_MODE_ORIGIN) != 0) {
             uint32_t origin_row = (uint32_t)terminal->scroll_top + terminal->cursor.row;
             terminal->cursor.row = origin_row > terminal->scroll_bottom ? terminal->scroll_bottom : (uint16_t)origin_row;
+            if ((terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0) {
+                uint32_t origin_column = (uint32_t)terminal->left_margin + terminal->cursor.column;
+                terminal->cursor.column = origin_column > terminal->right_margin ? terminal->right_margin : (uint16_t)origin_column;
+            }
         } else if (terminal->cursor.row >= terminal->rows) terminal->cursor.row = (uint16_t)(terminal->rows - 1);
         if (terminal->cursor.column >= terminal->columns) terminal->cursor.column = (uint16_t)(terminal->columns - 1);
         terminal->wrap_pending = false;
@@ -1496,6 +1529,10 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             uint16_t target = 0;
             for (uint16_t candidate = 0; candidate < column; candidate++) {
                 if (terminal_tab_stop_get(terminal, candidate)) target = candidate;
+            }
+            if ((terminal->modes & (TERM_MODE_ORIGIN | TERM_MODE_LEFT_RIGHT_MARGINS)) ==
+                (TERM_MODE_ORIGIN | TERM_MODE_LEFT_RIGHT_MARGINS) && target < terminal->left_margin) {
+                target = terminal->left_margin;
             }
             terminal->cursor.column = target;
             terminal->wrap_pending = false;
@@ -1576,8 +1613,22 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         }
         break;
     case 's':
-        if (terminal->parser.private_marker == '?') save_private_modes(terminal);
-        else terminal_save_cursor(terminal);
+        if (terminal->parser.private_marker == '?') {
+            save_private_modes(terminal);
+        } else if ((terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0) {
+            uint16_t left = param_or(terminal, 0, 1);
+            uint16_t right = param_or(terminal, 1, terminal->columns);
+            if (right > terminal->columns || right == 0) right = terminal->columns;
+            if (right > left) {
+                terminal->left_margin = (uint16_t)(left == 0 ? 0 : left - 1u);
+                terminal->right_margin = (uint16_t)(right - 1u);
+                terminal->cursor = home_position(terminal);
+                terminal->wrap_pending = false;
+                terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+            }
+        } else if (terminal->parser.param_count == 0) {
+            terminal_save_cursor(terminal);
+        }
         break;
     case 'u': terminal_restore_cursor(terminal); break;
     case 'c':
