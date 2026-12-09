@@ -152,6 +152,7 @@ typedef uint64_t TermMode;
 #define TERM_MODE_BELL_URGENT ((TermMode)(UINT64_C(1) << 33))
 #define TERM_MODE_BELL_RAISES_WINDOW ((TermMode)(UINT64_C(1) << 34))
 #define TERM_MODE_SELECT_TO_CLIPBOARD ((TermMode)(UINT64_C(1) << 35))
+#define TERM_MODE_COLOR_SCHEME_NOTIFICATIONS ((TermMode)(UINT64_C(1) << 36))
 
 typedef enum TermOsc52Target {
     TERM_OSC52_TARGET_CLIPBOARD = 1u << 0,
@@ -207,6 +208,7 @@ size_t term_view_copy_text(const TermTerminal *terminal, uint16_t scroll_offset,
                            uint16_t end_row, uint16_t end_column,
                            uint8_t *destination, size_t capacity);
 TermMode term_modes(const TermTerminal *terminal);
+void term_set_color_scheme_dark(TermTerminal *terminal, bool dark);
 bool term_synchronized_output(const TermTerminal *terminal);
 enum {
     TERM_KEY_CATEGORY_KEYBOARD = 0,

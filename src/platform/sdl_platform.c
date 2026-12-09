@@ -104,6 +104,8 @@ typedef struct TerminalSession {
 } TerminalSession;
 
 
+static bool platform_color_scheme_dark(const UiConfig *config);
+
 static void write_bytes(PosixPty *pty, const void *bytes, size_t length)
 {
     if (pty->master >= 0 && length != 0) {
@@ -543,6 +545,7 @@ static bool terminal_session_create(TerminalSession *session, const TermConfig *
     if (session->terminal == NULL) return false;
     term_set_initial_colors(session->terminal, ui_config->foreground, ui_config->background,
                             (const uint8_t (*)[3])ui_config->palette);
+    term_set_color_scheme_dark(session->terminal, platform_color_scheme_dark(ui_config));
     session->pty = (PosixPty){.master = -1, .child = -1};
     if (!session_broker_spawn_cwd(broker, &session->pty, columns, rows, working_directory)) {
         term_free(session->terminal);
@@ -1056,6 +1059,17 @@ static Uint32 blink_timer_callback(void *userdata, SDL_TimerID timer_id, Uint32 
     return interval;
 }
 
+static bool platform_color_scheme_dark(const UiConfig *config)
+{
+    SDL_SystemTheme theme = SDL_GetSystemTheme();
+    if (theme == SDL_SYSTEM_THEME_DARK) return true;
+    if (theme == SDL_SYSTEM_THEME_LIGHT) return false;
+    unsigned luminance = (unsigned)config->background[0] * 299u +
+                         (unsigned)config->background[1] * 587u +
+                         (unsigned)config->background[2] * 114u;
+    return luminance < 128000u;
+}
+
 static void wake_sdl_event_loop(void *userdata)
 {
     uint32_t event_type = *(uint32_t *)userdata;
@@ -1131,6 +1145,7 @@ int aegis_platform_run(int argc, char **argv)
         return 1;
     }
     term_set_initial_colors(terminal, ui_config.foreground, ui_config.background, (const uint8_t (*)[3])ui_config.palette);
+    term_set_color_scheme_dark(terminal, platform_color_scheme_dark(&ui_config));
 
     TermRendererConfig renderer_config = {
         .font_size = ui_config.font_size,
@@ -1613,6 +1628,13 @@ int aegis_platform_run(int argc, char **argv)
                     }
                     dirty = true;
                 }
+            } else if (event.type == SDL_EVENT_SYSTEM_THEME_CHANGED) {
+                bool dark = platform_color_scheme_dark(&ui_config);
+                for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
+                    if (!sessions[session_index].active) continue;
+                    term_set_color_scheme_dark(sessions[session_index].terminal, dark);
+                    forward_terminal_responses(sessions[session_index].terminal, &sessions[session_index].pty);
+                }
             } else if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
                 if ((term_modes(terminal) & TERM_MODE_FOCUS_EVENTS) != 0) write_bytes(&pty, "\x1b[I", 3);
             } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
@@ -1718,6 +1740,11 @@ int aegis_platform_run(int argc, char **argv)
             term_default_color_rgb(terminal, false, background);
             term_cursor_color_rgb(terminal, cursor);
             term_renderer_set_color_state(renderer, foreground, background, cursor, (const uint8_t (*)[3])palette);
+            unsigned luminance = (unsigned)background[0] * 299u +
+                                 (unsigned)background[1] * 587u +
+                                 (unsigned)background[2] * 114u;
+            term_set_color_scheme_dark(terminal, luminance < 128000u);
+            forward_terminal_responses(terminal, &pty);
             dirty = true;
         }
         if ((events & TERM_EVENT_SIZE_CHANGED) != 0) {

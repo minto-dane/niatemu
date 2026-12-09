@@ -168,6 +168,7 @@ struct TermTerminal {
     uint16_t right_margin;
     uint8_t margin_options;
     uint8_t checksum_mode;
+    bool color_scheme_dark;
 
     TermCell pen;
     TermSavedSgr sgr_stack[TERM_SGR_STACK_SIZE];

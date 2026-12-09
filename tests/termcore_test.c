@@ -318,6 +318,25 @@ static void test_osc7_working_directory(void)
     term_free(terminal);
 }
 
+static void test_color_scheme_reports(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\x1b[?996n");
+    uint8_t output[256];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    CHECK(length == 9 && memcmp(output, "\x1b[?997;1n", 9) == 0);
+    write_text(terminal, "\x1b[?2031h");
+    CHECK((term_modes(terminal) & TERM_MODE_COLOR_SCHEME_NOTIFICATIONS) != 0);
+    CHECK(term_take_output(terminal, output, sizeof(output)) == 0);
+    term_set_color_scheme_dark(terminal, false);
+    length = term_take_output(terminal, output, sizeof(output));
+    CHECK(length == 9 && memcmp(output, "\x1b[?997;2n", 9) == 0);
+    write_text(terminal, "\x1b[?2031l");
+    term_set_color_scheme_dark(terminal, true);
+    CHECK(term_take_output(terminal, output, sizeof(output)) == 0);
+    term_free(terminal);
+}
+
 static void test_palette_color_stack(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -1884,6 +1903,7 @@ int main(void)
     test_shell_integration_prompt_marks();
     test_desktop_notifications();
     test_osc7_working_directory();
+    test_color_scheme_reports();
     test_palette_color_stack();
     test_rectangle_sgr_report();
     test_decscpp_column_selection();

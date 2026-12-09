@@ -72,6 +72,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     terminal->scroll_bottom = (uint16_t)(config->rows - 1);
     terminal->right_margin = (uint16_t)(config->columns - 1);
     terminal->margin_options = 7;
+    terminal->color_scheme_dark = true;
 
     size_t screen_count = (size_t)terminal->max_columns * terminal->max_rows;
     terminal->normal_screen = calloc(screen_count, sizeof(TermCell));
@@ -602,6 +603,16 @@ size_t term_take_output(TermTerminal *terminal, uint8_t *destination, size_t cap
 uint16_t term_scrollback_count(const TermTerminal *terminal)
 {
     return terminal->scrollback_count;
+}
+
+void term_set_color_scheme_dark(TermTerminal *terminal, bool dark)
+{
+    if (terminal == NULL) return;
+    bool changed = terminal->color_scheme_dark != dark;
+    terminal->color_scheme_dark = dark;
+    if (changed && (terminal->modes & TERM_MODE_COLOR_SCHEME_NOTIFICATIONS) != 0) {
+        terminal_queue_output(terminal, dark ? "\x1b[?997;1n" : "\x1b[?997;2n");
+    }
 }
 
 uint32_t term_scrollback_epoch(const TermTerminal *terminal)
@@ -1867,7 +1878,10 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
         case 1045:
             change_mode(terminal, TERM_MODE_REVERSE_WRAP_EXTENDED, enabled);
             break;
-        case 1046:
+        case 2031:
+        change_mode(terminal, TERM_MODE_COLOR_SCHEME_NOTIFICATIONS, enabled);
+        break;
+    case 1046:
             change_mode(terminal, TERM_MODE_ALTERNATE_SCREEN_SWITCH, enabled);
             if (!enabled) switch_screen(terminal, TERM_SCREEN_NORMAL, false);
             break;
@@ -2941,6 +2955,8 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
                 terminal->modify_key_modes[category] = -1;
                 terminal->modify_key_ignore[category] = 0;
             }
+        } else if (terminal->parser.private_marker == '?' && param_or(terminal, 0, 0) == 996) {
+            terminal_queue_output(terminal, terminal->color_scheme_dark ? "[?997;1n" : "[?997;2n");
         } else if (param_or(terminal, 0, 0) == 5) {
             terminal_queue_output(terminal, "\x1b[0n");
         } else if (param_or(terminal, 0, 0) == 6) {

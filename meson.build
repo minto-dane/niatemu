@@ -182,6 +182,12 @@ if sdl3.found() and fcft.found() and pixman.found()
       timeout: 12,
       is_parallel: false,
     )
+    test('real GUI color scheme query',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_color_scheme.py', aegis_term_exe.full_path()],
+      timeout: 8,
+      is_parallel: false,
+    )
   endif
 
   executable('bench-render',
