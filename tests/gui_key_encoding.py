@@ -198,6 +198,55 @@ def run_dynamic_color_case(application: Path) -> None:
                 process.wait(timeout=1.0)
 
 
+def window_geometry(window: str) -> tuple[int, int]:
+    result = subprocess.run(["xdotool", "getwindowgeometry", window],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            text=True, check=True)
+    for line in result.stdout.splitlines():
+        if "Geometry:" in line:
+            size = line.rsplit(":", 1)[1].strip()
+            width, height = size.split("x", 1)
+            return int(width), int(height)
+    raise RuntimeError("xdotool did not report window geometry")
+
+
+def run_deccolm_case(application: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="aegis-deccolmtest-") as directory:
+        root = Path(directory)
+        script = root / "enter-132.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            "sleep 1\n"
+            "printf '\\033[?40h\\033[?3h'\n"
+            "sleep 5\n"
+        )
+        script.chmod(0o700)
+        process = subprocess.Popen(
+            [str(application), str(script)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            window = activate_window()
+            initial = window_geometry(window)
+            deadline = time.time() + 3.0
+            final = initial
+            while time.time() < deadline:
+                final = window_geometry(window)
+                if final != initial:
+                    break
+                time.sleep(0.05)
+            if final[0] / initial[0] < 1.5 or final[1] != initial[1]:
+                raise AssertionError(f"DECCOLM window resize: expected 80-to-132 width ratio, got {initial} -> {final}")
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=1.0)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: gui_key_encoding.py /path/to/aegis-term", file=sys.stderr)
@@ -229,10 +278,14 @@ def main() -> int:
             run_dynamic_color_case(application)
         except Exception as error:
             failures.append(str(error))
+    try:
+        run_deccolm_case(application)
+    except Exception as error:
+        failures.append(str(error))
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print(f"GUI behavior passed ({len(CASES)} key cases plus OSC 52 and dynamic color)")
+    print(f"GUI behavior passed ({len(CASES)} key cases plus OSC 52, dynamic color, and DECCOLM)")
     return 0
 
 

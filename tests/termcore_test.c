@@ -235,6 +235,41 @@ static void test_device_attributes_response(void)
     term_free(terminal);
 }
 
+static void test_deccolm_requires_permission_and_reports_size_change(void)
+{
+    TermTerminal *terminal = make_terminal(100, 4);
+    write_text(terminal, "x");
+    write_text(terminal, "\x1b[?3h");
+    CHECK(term_columns(terminal) == 100);
+    write_text(terminal, "\x1b[?40h\x1b[?3h");
+    CHECK(term_columns(terminal) == 132);
+    CHECK((term_take_events(terminal) & TERM_EVENT_SIZE_CHANGED) != 0);
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == ' ');
+    write_text(terminal, "\x1b[?3l");
+    CHECK(term_columns(terminal) == 80);
+    CHECK((term_modes(terminal) & TERM_MODE_132_COLUMNS) == 0);
+    write_text(terminal, "\x1b[?3$p");
+    uint8_t output[64];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    CHECK(memcmp(output, "\x1b[?3;2$y", length) == 0);
+    term_free(terminal);
+}
+
+static void test_deccolm_no_clear_mode_preserves_content(void)
+{
+    TermTerminal *terminal = make_terminal(80, 4);
+    write_text(terminal, "keep");
+    write_text(terminal, "\x1b[?40h\x1b[?95h\x1b[?3h");
+    CHECK(term_columns(terminal) == 132);
+    bool found = false;
+    for (uint16_t row = 0; row < term_rows(terminal); row++) {
+        if (term_cell_at(terminal, row, 0)->scalar == 'k' &&
+            term_cell_at(terminal, row, 3)->scalar == 'p') found = true;
+    }
+    CHECK(found);
+    term_free(terminal);
+}
+
 static void test_dynamic_colors_set_query_and_reset(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -1409,6 +1444,8 @@ int main(void)
     test_repeat_preceding_graphic();
     test_repeat_preceding_grapheme_cluster();
     test_device_attributes_response();
+    test_deccolm_requires_permission_and_reports_size_change();
+    test_deccolm_no_clear_mode_preserves_content();
     test_dynamic_colors_set_query_and_reset();
     test_window_size_and_title_reports_and_title_stack();
     test_resize_clamps_cursor();

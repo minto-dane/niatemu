@@ -1168,6 +1168,22 @@ int aegis_platform_run(int argc, char **argv)
             term_renderer_set_color_state(renderer, foreground, background, (const uint8_t (*)[3])palette);
             dirty = true;
         }
+        if ((events & TERM_EVENT_SIZE_CHANGED) != 0) {
+            uint16_t columns = term_columns(terminal);
+            uint16_t rows = term_rows(terminal);
+            if (columns * (uint16_t)term_renderer_cell_width(renderer) != (uint16_t)term_renderer_pixel_width(renderer) ||
+                rows * (uint16_t)term_renderer_cell_height(renderer) != (uint16_t)term_renderer_pixel_height(renderer)) {
+                if (term_renderer_resize(renderer, columns, rows) && !presenter.use_window_surface) {
+                    SDL_DestroyTexture(presenter.texture);
+                    presenter.texture = presenter_create_texture(&presenter, renderer);
+                }
+            }
+            posix_pty_resize(&pty, columns, rows);
+            SDL_SetWindowSize(window, term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer));
+            selection.active = false;
+            selection.dragging = false;
+            dirty = true;
+        }
         if ((events & TERM_EVENT_OSC52) != 0 && ui_config.osc52_mode == UI_OSC52_ENABLED) {
             char clipboard_text[2049];
             (void)term_osc52_copy_text(terminal, clipboard_text, sizeof(clipboard_text));

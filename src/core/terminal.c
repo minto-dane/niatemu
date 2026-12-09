@@ -1721,9 +1721,29 @@ static void change_mouse_encoding_mode(TermTerminal *terminal, TermMode mode, bo
     terminal->modes |= (uint32_t)mode;
 }
 
+static void change_column_mode(TermTerminal *terminal, bool enabled)
+{
+    if (enabled && (terminal->modes & TERM_MODE_ALLOW_80_132) == 0) return;
+    uint16_t target_columns = enabled ? 132u : 80u;
+    if (target_columns > terminal->max_columns) target_columns = terminal->max_columns;
+    if ((terminal->modes & TERM_MODE_NO_CLEAR_ON_COLUMN_CHANGE) == 0) {
+        erase_display(terminal, 2);
+        terminal->cursor = (TermCellPoint){0, 0};
+        terminal->wrap_pending = false;
+    }
+    bool resized = target_columns != terminal->columns;
+    if (resized && !term_resize(terminal, target_columns, terminal->rows)) return;
+    if (enabled) terminal->modes |= TERM_MODE_132_COLUMNS;
+    else terminal->modes &= (uint32_t)~TERM_MODE_132_COLUMNS;
+    if (resized) terminal->events |= TERM_EVENT_SIZE_CHANGED;
+}
+
 static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabled)
 {
     switch (mode) {
+        case 3:
+            change_column_mode(terminal, enabled);
+            break;
         case 1:
             change_mode(terminal, TERM_MODE_APPLICATION_CURSOR, enabled);
             break;
@@ -1791,6 +1811,12 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
             if (enabled) terminal_save_cursor(terminal);
             else terminal_restore_cursor(terminal);
             break;
+        case 40:
+            change_mode(terminal, TERM_MODE_ALLOW_80_132, enabled);
+            break;
+        case 95:
+            change_mode(terminal, TERM_MODE_NO_CLEAR_ON_COLUMN_CHANGE, enabled);
+            break;
         case 69:
             change_mode(terminal, TERM_MODE_LEFT_RIGHT_MARGINS, enabled);
             if (!enabled) {
@@ -1816,7 +1842,7 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
 }
 
 static const uint16_t xtsave_mode_table[TERM_XTSAVE_SLOTS] = {
-    1, 6, 7, 9, 25, 45, 47, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004
+    1, 3, 6, 7, 9, 25, 45, 47, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004
 };
 
 static int private_mode_slot(uint16_t mode)
@@ -1832,6 +1858,7 @@ static bool private_mode_state(const TermTerminal *terminal, uint16_t mode, bool
     uint32_t mask;
     switch (mode) {
     case 1: mask = (uint32_t)TERM_MODE_APPLICATION_CURSOR; break;
+    case 3: mask = (uint32_t)TERM_MODE_132_COLUMNS; break;
     case 6: mask = (uint32_t)TERM_MODE_ORIGIN; break;
     case 7: mask = (uint32_t)TERM_MODE_AUTOWRAP; break;
     case 9: mask = (uint32_t)TERM_MODE_MOUSE_X10; break;

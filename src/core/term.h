@@ -84,6 +84,7 @@ typedef enum TermEvent {
     TERM_EVENT_OUTPUT_OVERFLOW = 1u << 5,
     TERM_EVENT_OSC52 = 1u << 6,
     TERM_EVENT_COLOR_CHANGED = 1u << 7,
+    TERM_EVENT_SIZE_CHANGED = 1u << 8,
 } TermEvent;
 
 typedef enum TermMode {
@@ -106,6 +107,9 @@ typedef enum TermMode {
     TERM_MODE_LEFT_RIGHT_MARGINS = 1u << 16,
     TERM_MODE_REVERSE_WRAP = 1u << 17,
     TERM_MODE_REVERSE_WRAP_EXTENDED = 1u << 18,
+    TERM_MODE_ALLOW_80_132 = 1u << 19,
+    TERM_MODE_NO_CLEAR_ON_COLUMN_CHANGE = 1u << 20,
+    TERM_MODE_132_COLUMNS = 1u << 21,
 } TermMode;
 
 typedef enum TermOsc52Target {
