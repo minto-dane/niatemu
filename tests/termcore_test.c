@@ -273,6 +273,18 @@ static void test_overline_sgr_attribute(void)
     term_free(terminal);
 }
 
+static void test_tab_stop_report(void)
+{
+    TermTerminal *terminal = make_terminal(10, 3);
+    write_text(terminal, "\x1b[3g\x1b[3G\x1bH\x1b[5G\x1bH\x1b[2$w");
+    uint8_t output[128];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    const char expected[] = "\x1bP2$u3/5\x1b\\";
+    CHECK(length == sizeof(expected) - 1);
+    CHECK(memcmp(output, expected, length) == 0);
+    term_free(terminal);
+}
+
 static void test_displayed_extent_and_terminal_parameter_reports(void)
 {
     TermTerminal *terminal = make_terminal(10, 4);
@@ -1737,6 +1749,7 @@ int main(void)
     test_device_attributes_response();
     test_sgr21_double_underline();
     test_overline_sgr_attribute();
+    test_tab_stop_report();
     test_displayed_extent_and_terminal_parameter_reports();
     test_readonly_unicode_width_modes();
     test_xtmargins_options();

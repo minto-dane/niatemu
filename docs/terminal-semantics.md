@@ -197,3 +197,5 @@ XTMARGINS (`CSI > Pm e` / `CSI ? e`) controls carriage-return behavior with left
 Private modes 1020-1023 are read-only Unicode width capability reports. This implementation reports UTF-8 mode set, CJK-width override reset, emoji width set, and private-use width set, matching the implementation's utf8proc width behavior. Attempts to set or reset these modes do not mutate terminal state.
 
 DECRQDE reports the single-page displayed extent as rows, columns, and zero origin/page coordinates. DECREQTPARM supports requests 0 and 1 and reports the VT100-compatible no-parity, 8-bit, 38400-baud parameter form documented by xterm.
+
+DECTABSR presentation-state reporting is implemented for DECRQPSR parameter 2. The response is `DCS 2 $ u` followed by one-based tab-stop positions separated by `/` and terminated by ST, covering the active terminal width.

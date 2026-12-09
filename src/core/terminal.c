@@ -2638,6 +2638,30 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             if (parse_rectangle(terminal, 0, &rect)) rectangle_fill(terminal, &rect, ' ', false);
         }
         break;
+    case 'w':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$' &&
+            param_or(terminal, 0, 0) == 2) {
+            char response[1024];
+            size_t used = 0;
+            int length = snprintf(response, sizeof(response), "\x1bP2$u");
+            if (length > 0) used = (size_t)length;
+            bool first_stop = true;
+            for (uint16_t column = 0; column < terminal->columns && used + 8u < sizeof(response); column++) {
+                if (!terminal_tab_stop_get(terminal, column)) continue;
+                length = snprintf(response + used, sizeof(response) - used, "%s%u",
+                                  first_stop ? "" : "/", (unsigned)column + 1u);
+                if (length <= 0) break;
+                used += (size_t)length;
+                first_stop = false;
+            }
+            if (used + 3u < sizeof(response)) {
+                memcpy(response + used, "\x1b\\", 2);
+                used += 2u;
+                response[used] = '\0';
+                terminal_queue_output(terminal, response);
+            }
+        }
+        break;
     case 'p':
         if (terminal->parser.private_marker == '?' &&
             terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {
