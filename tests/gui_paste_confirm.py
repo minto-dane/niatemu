@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+application = Path(sys.argv[1]).resolve()
+
+def activate_window(owner_pid):
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        found = subprocess.run(["xdotool", "search", "--class", "aegis-term"], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True, check=False).stdout.split()
+        for candidate in found:
+            owner = subprocess.run(["xprop", "-id", candidate, "_NET_WM_PID"], stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, text=True, check=False).stdout
+            if str(owner_pid) in owner:
+                subprocess.run(["wmctrl", "-i", "-a", hex(int(candidate))], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, check=False)
+                if subprocess.run(["xdotool", "windowactivate", "--sync", candidate], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, check=False).returncode == 0:
+                    return candidate
+        time.sleep(0.05)
+    raise RuntimeError("aegis-term window did not appear")
+
+with tempfile.TemporaryDirectory(prefix="aegis-paste-") as directory:
+    output = Path(directory) / "pasted"
+    process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        window = activate_window(process.pid)
+        subprocess.run(["xsel", "--clipboard", "--clear"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        setter = subprocess.Popen(["xsel", "--clipboard", "--input"], stdin=subprocess.PIPE)
+        setter.communicate(f"printf paste-confirmed > {output}\n".encode())
+        subprocess.run(["xdotool", "key", "--window", window, "ctrl+shift+v"], check=True)
+        time.sleep(0.35)
+        if output.exists():
+            raise AssertionError("multiline paste executed before confirmation")
+        subprocess.run(["xdotool", "key", "--window", window, "y"], check=True)
+        deadline = time.time() + 2.0
+        while time.time() < deadline and not output.exists():
+            time.sleep(0.05)
+        if output.read_bytes() != b"paste-confirmed":
+            raise AssertionError(f"confirmed paste did not reach shell: {output.read_bytes()!r}")
+    finally:
+        subprocess.run(["xdotool", "keyup", "ctrl", "shift", "alt"], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=False)
+        process.terminate()
+        try:
+            process.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=1.0)
+print("real GUI multiline paste confirmation passed")

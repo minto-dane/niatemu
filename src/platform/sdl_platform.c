@@ -688,7 +688,7 @@ static bool paste_text_is_multiline(const char *text)
     return text != NULL && (strchr(text, '\n') != NULL || strchr(text, '\r') != NULL);
 }
 
-static void paste_clipboard(TerminalSession *session, PosixPty *pty, UiPasteMultilineMode mode)
+static void paste_clipboard(TermTerminal *terminal, PosixPty *pty, PastePrompt *prompt, UiPasteMultilineMode mode)
 {
     char *clipboard = SDL_GetClipboardText();
     if (mode == UI_PASTE_MULTILINE_CONFIRM && paste_text_is_multiline(clipboard)) {
@@ -696,16 +696,16 @@ static void paste_clipboard(TerminalSession *session, PosixPty *pty, UiPasteMult
             SDL_free(clipboard);
             return;
         }
-        paste_prompt_clear(&session->ui.paste_prompt);
-        session->ui.paste_prompt.text = clipboard;
-        session->ui.paste_prompt.lines = 1;
+        paste_prompt_clear(prompt);
+        prompt->text = clipboard;
+        prompt->lines = 1;
         for (const char *cursor = clipboard; *cursor != '\0'; cursor++) {
-            if (*cursor == '\n' || *cursor == '\r') session->ui.paste_prompt.lines++;
+            if (*cursor == '\n' || *cursor == '\r') prompt->lines++;
         }
-        session->ui.paste_prompt.active = true;
+        prompt->active = true;
         return;
     }
-    paste_text(session->terminal, pty, clipboard);
+    paste_text(terminal, pty, clipboard);
     SDL_free(clipboard);
 }
 
@@ -1736,15 +1736,35 @@ int aegis_platform_run(int argc, char **argv)
                 size_t length = newline != NULL ? (size_t)(newline - command_buffer) : (size_t)command_length;
                 if (length == 0) continue;
                 if (command_buffer[0] == 'T') {
+                    size_t index = 1;
+                    unsigned target = active_index;
+                    if (index < length && command_buffer[index] >= '0' && command_buffer[index] <= '9') {
+                        target = 0;
+                        while (index < length && command_buffer[index] >= '0' && command_buffer[index] <= '9') {
+                            target = target * 10u + (unsigned)(command_buffer[index] - '0');
+                            index++;
+                        }
+                        if (index < length && command_buffer[index] == ':') index++;
+                    }
                     uint8_t bytes[256];
                     size_t byte_count = 0;
-                    for (size_t index = 1; index + 1u < length && byte_count < sizeof(bytes); index += 2u) {
+                    for (; index + 1u < length && byte_count < sizeof(bytes); index += 2u) {
                         int high = control_hex_value(command_buffer[index]);
                         int low = control_hex_value(command_buffer[index + 1u]);
                         if (high < 0 || low < 0) break;
                         bytes[byte_count++] = (uint8_t)((high << 4) | low);
                     }
-                    write_bytes(&sessions[active_index].pty, bytes, byte_count);
+                    if (target < PTY_HUB_MAX_SESSIONS && sessions[target].active) {
+                        write_bytes(&sessions[target].pty, bytes, byte_count);
+                    }
+                } else if (command_buffer[0] == 'F') {
+                    unsigned target = 0;
+                    size_t index = 1;
+                    while (index < length && command_buffer[index] >= '0' && command_buffer[index] <= '9') {
+                        target = target * 10u + (unsigned)(command_buffer[index] - '0');
+                        index++;
+                    }
+                    if (target < PTY_HUB_MAX_SESSIONS && sessions[target].active) pending_switch = (int)target;
                 } else if (command_buffer[0] == 'C') {
                     pending_close = true;
                 } else if (command_buffer[0] == 'N') {
@@ -2069,7 +2089,7 @@ int aegis_platform_run(int argc, char **argv)
                 } else if (key_action == UI_ACTION_COPY) {
                     if (selection.text != NULL) (void)SDL_SetClipboardText(selection.text);
                 } else if (key_action == UI_ACTION_PASTE) {
-                    paste_clipboard(&sessions[active_index], &pty, ui_config.paste_multiline_mode);
+                    paste_clipboard(terminal, &pty, &paste_prompt, ui_config.paste_multiline_mode);
                 } else if (key_action == UI_ACTION_EXPORT_SCROLLBACK) {
                     if (!export_scrollback_lines(terminal, scrollback_export_fd)) {
                         fprintf(stderr, "failed to export scrollback\n");

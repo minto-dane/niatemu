@@ -249,6 +249,12 @@ if sdl3.found() and fcft.found() and pixman.found()
       timeout: 10,
       is_parallel: false,
     )
+    test('real GUI multiline paste confirmation',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_paste_confirm.py', aegis_term_exe.full_path()],
+      timeout: 10,
+      is_parallel: false,
+    )
   endif
 
   executable('bench-render',
