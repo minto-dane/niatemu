@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory(prefix="aegis-sessiontest-") as directory:
         stop(process)
 
     data = session_file.read_text() if session_file.exists() else ""
-    if "tab=0\tfirst-tab\t" not in data or "tab=1\tsecond-tab\t/tmp" not in data or "active=1" not in data:
+    if "tab=0\tfirst-tab" not in data or "tab=1\tsecond-tab" not in data or "pane=1.0\t/tmp" not in data or "active=1" not in data:
         raise AssertionError(f"workspace save missing expected state: {data!r}")
 
     process = launch(env)

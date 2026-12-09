@@ -297,6 +297,12 @@ if sdl3.found() and fcft.found() and pixman.found()
       timeout: 30,
       is_parallel: false,
     )
+    test('real GUI split workspace restore',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_split_workspace.py', aegis_term_exe.full_path()],
+      timeout: 30,
+      is_parallel: false,
+    )
   endif
 
   executable('bench-render',

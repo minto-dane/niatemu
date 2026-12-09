@@ -1452,7 +1452,7 @@ static void session_restore_title(TerminalSession *session, const char *title)
     if (length > 0) term_write(session->terminal, (const uint8_t *)sequence, (size_t)length);
 }
 
-static void workspace_capture_scrollback(TermTerminal *terminal, WorkspaceTabSnapshot *tab)
+static void workspace_capture_scrollback(TermTerminal *terminal, WorkspacePaneSnapshot *tab)
 {
     uint32_t rows = term_scrollback_count(terminal) + term_rows(terminal);
     if (rows == 0) return;
@@ -1463,7 +1463,7 @@ static void workspace_capture_scrollback(TermTerminal *terminal, WorkspaceTabSna
     tab->scrollback_length = length < sizeof(tab->scrollback) ? length : sizeof(tab->scrollback) - 1u;
 }
 
-static void workspace_replay_scrollback(TermTerminal *terminal, const WorkspaceTabSnapshot *tab)
+static void workspace_replay_scrollback(TermTerminal *terminal, const WorkspacePaneSnapshot *tab)
 {
     if (terminal == NULL || tab == NULL || tab->scrollback_length == 0) return;
     for (size_t index = 0; index < tab->scrollback_length; index++) {
@@ -1508,27 +1508,63 @@ static void build_workspace_snapshot(const TerminalSession sessions[PTY_HUB_MAX_
 {
     workspace_snapshot_init(snapshot);
     unsigned output_slot = 0;
+    unsigned pane_total = 0;
     unsigned active_tab = active_tab_index(sessions, active_index);
     for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
         if (!tabs[index].active) continue;
-        int pane = tab_active_pane(tabs, sessions, index);
-        if (pane < 0) continue;
         WorkspaceTabSnapshot *tab = &snapshot->tabs[output_slot];
         tab->present = true;
         tab->slot = output_slot;
-        const char *title = term_title(sessions[pane].terminal);
-        snprintf(tab->title, sizeof(tab->title), "%s", title);
-        char osc7_directory[1024];
-        if (term_working_directory_copy(sessions[pane].terminal, osc7_directory, sizeof(osc7_directory)) != 0) {
-            snprintf(tab->working_directory, sizeof(tab->working_directory), "%s", osc7_directory);
-        } else {
-            snprintf(tab->working_directory, sizeof(tab->working_directory), "%s", sessions[pane].fallback_working_directory);
+        tab->root = tabs[index].layout.root;
+        tab->active_node = tabs[index].layout.active_node;
+        tab->pane_count = tabs[index].layout.pane_count;
+        int pane_indices[PTY_HUB_MAX_SESSIONS];
+        for (unsigned init = 0; init < PTY_HUB_MAX_SESSIONS; init++) pane_indices[init] = -1;
+        unsigned next_pane_index = 0;
+        for (unsigned node_index = 0; node_index < SPLIT_LAYOUT_MAX_NODES; node_index++) {
+            const SplitLayoutNode *node = &tabs[index].layout.nodes[node_index];
+            if (!node->active) continue;
+            int pane_index = -1;
+            if (node->pane >= 0) {
+                pane_index = (int)next_pane_index;
+                pane_indices[node->pane] = (int)next_pane_index;
+                next_pane_index++;
+            }
+            tab->nodes[node_index] = (WorkspaceNodeSnapshot){
+                .active = true,
+                .vertical = node->vertical,
+                .parent = node->parent,
+                .first = node->first,
+                .second = node->second,
+                .pane_index = pane_index,
+                .ratio = node->ratio,
+            };
         }
-        workspace_capture_scrollback(sessions[pane].terminal, tab);
+        const char *title = NULL;
+        for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
+            if (pane_indices[session_index] < 0 || !sessions[session_index].active) continue;
+            if (pane_total >= WORKSPACE_MAX_PANES) break;
+            WorkspacePaneSnapshot *pane = &snapshot->panes[pane_total];
+            pane->present = true;
+            pane->tab_slot = output_slot;
+            pane->pane_index = (unsigned)pane_indices[session_index];
+            char osc7_directory[1024];
+            if (term_working_directory_copy(sessions[session_index].terminal, osc7_directory, sizeof(osc7_directory)) != 0) {
+                snprintf(pane->working_directory, sizeof(pane->working_directory), "%s", osc7_directory);
+            } else {
+                snprintf(pane->working_directory, sizeof(pane->working_directory), "%s",
+                         sessions[session_index].fallback_working_directory);
+            }
+            workspace_capture_scrollback(sessions[session_index].terminal, pane);
+            if (title == NULL) title = term_title(sessions[session_index].terminal);
+            pane_total++;
+        }
+        snprintf(tab->title, sizeof(tab->title), "%s", title != NULL ? title : "");
         if (index == active_tab) snapshot->active_slot = output_slot;
         output_slot++;
     }
     snapshot->tab_count = output_slot;
+    snapshot->pane_total = pane_total;
 }
 
 static void sync_session_presentation(Presenter *presenter, SDL_Window *window,
@@ -2094,8 +2130,15 @@ int aegis_platform_run(int argc, char **argv)
     }
 
     const char *initial_working_directory = initial_process_directory;
-    if (has_restore_snapshot && restore_snapshot.tabs[0].working_directory[0] != '\0') {
-        initial_working_directory = restore_snapshot.tabs[0].working_directory;
+    if (has_restore_snapshot) {
+        for (unsigned pane_index = 0; pane_index < WORKSPACE_MAX_PANES; pane_index++) {
+            if (restore_snapshot.panes[pane_index].present &&
+                restore_snapshot.panes[pane_index].tab_slot == 0 &&
+                restore_snapshot.panes[pane_index].working_directory[0] != '\0') {
+                initial_working_directory = restore_snapshot.panes[pane_index].working_directory;
+                break;
+            }
+        }
     }
     PosixPty pty = {.master = -1, .child = -1};
     if (!posix_pty_spawn_cwd(&pty, shell, INITIAL_COLUMNS, INITIAL_ROWS, initial_working_directory)) {
@@ -2223,30 +2266,104 @@ int aegis_platform_run(int argc, char **argv)
     snprintf(sessions[0].fallback_working_directory, sizeof(sessions[0].fallback_working_directory),
              "%s", initial_working_directory);
     if (has_restore_snapshot) {
-        session_restore_title(&sessions[0], restore_snapshot.tabs[0].title);
-        workspace_replay_scrollback(sessions[0].terminal, &restore_snapshot.tabs[0]);
-        for (unsigned slot = 1; slot < restore_snapshot.tab_count && slot < PTY_HUB_MAX_SESSIONS; slot++) {
-            if (!restore_snapshot.tabs[slot].present) continue;
-            TermConfig tab_config = config;
-            const char *directory = restore_snapshot.tabs[slot].working_directory[0] != '\0'
-                ? restore_snapshot.tabs[slot].working_directory : initial_process_directory;
-            if (terminal_session_create(&sessions[slot], &tab_config, &ui_config,
-                                        &session_broker, &pty_hub,
-                                        INITIAL_COLUMNS, INITIAL_ROWS, directory, NULL)) {
-                tabs[slot].active = true;
-                split_layout_init(&tabs[slot].layout, (int)slot);
-                sessions[slot].tab_index = (int)slot;
-                session_restore_title(&sessions[slot], restore_snapshot.tabs[slot].title);
-                workspace_replay_scrollback(sessions[slot].terminal, &restore_snapshot.tabs[slot]);
+        for (unsigned tab_slot = 0; tab_slot < WORKSPACE_MAX_TABS; tab_slot++) {
+            if (!restore_snapshot.tabs[tab_slot].present) continue;
+            int pane_session[WORKSPACE_MAX_PANES];
+            for (unsigned init = 0; init < WORKSPACE_MAX_PANES; init++) pane_session[init] = -1;
+            bool first_pane_done = false;
+            for (unsigned pane_index = 0; pane_index < WORKSPACE_MAX_PANES; pane_index++) {
+                const WorkspacePaneSnapshot *pane = NULL;
+                for (unsigned scan = 0; scan < WORKSPACE_MAX_PANES; scan++) {
+                    if (restore_snapshot.panes[scan].present &&
+                        restore_snapshot.panes[scan].tab_slot == tab_slot &&
+                        restore_snapshot.panes[scan].pane_index == pane_index) {
+                        pane = &restore_snapshot.panes[scan];
+                        break;
+                    }
+                }
+                if (pane == NULL) continue;
+                const char *directory = pane->working_directory[0] != '\0'
+                    ? pane->working_directory : initial_process_directory;
+                unsigned session_slot = PTY_HUB_MAX_SESSIONS;
+                if (tab_slot == 0 && !first_pane_done) {
+                    session_slot = 0;
+                } else {
+                    for (unsigned scan = 0; scan < PTY_HUB_MAX_SESSIONS; scan++) {
+                        if (!sessions[scan].active) {
+                            session_slot = scan;
+                            break;
+                        }
+                    }
+                    if (session_slot == PTY_HUB_MAX_SESSIONS) break;
+                    TermConfig pane_config = config;
+                    if (!terminal_session_create(&sessions[session_slot], &pane_config, &ui_config,
+                                                 &session_broker, &pty_hub,
+                                                 INITIAL_COLUMNS, INITIAL_ROWS, directory, NULL)) {
+                        break;
+                    }
+                }
+                sessions[session_slot].tab_index = (int)tab_slot;
+                pane_session[pane_index] = (int)session_slot;
+                if (!first_pane_done) {
+                    session_restore_title(&sessions[session_slot], restore_snapshot.tabs[tab_slot].title);
+                    first_pane_done = true;
+                }
+                workspace_replay_scrollback(sessions[session_slot].terminal, pane);
+            }
+            if (!first_pane_done) continue;
+            tabs[tab_slot].active = true;
+            tabs[tab_slot].layout.root = restore_snapshot.tabs[tab_slot].root;
+            tabs[tab_slot].layout.active_node = restore_snapshot.tabs[tab_slot].active_node;
+            tabs[tab_slot].layout.pane_count = restore_snapshot.tabs[tab_slot].pane_count;
+            for (unsigned node_index = 0; node_index < SPLIT_LAYOUT_MAX_NODES; node_index++) {
+                const WorkspaceNodeSnapshot *saved = &restore_snapshot.tabs[tab_slot].nodes[node_index];
+                if (!saved->active) {
+                    tabs[tab_slot].layout.nodes[node_index] = (SplitLayoutNode){
+                        .active = false, .vertical = false, .parent = -1,
+                        .first = -1, .second = -1, .pane = -1, .ratio = 50,
+                    };
+                    continue;
+                }
+                int pane = -1;
+                if (saved->pane_index >= 0 && (unsigned)saved->pane_index < WORKSPACE_MAX_PANES &&
+                    pane_session[saved->pane_index] >= 0) {
+                    pane = pane_session[saved->pane_index];
+                }
+                tabs[tab_slot].layout.nodes[node_index] = (SplitLayoutNode){
+                    .active = true,
+                    .vertical = saved->vertical,
+                    .parent = saved->parent,
+                    .first = saved->first,
+                    .second = saved->second,
+                    .pane = pane,
+                    .ratio = saved->ratio != 0 ? saved->ratio : 50,
+                };
+            }
+            if (!split_layout_leaf_valid(&tabs[tab_slot].layout, tabs[tab_slot].layout.active_node) ||
+                tabs[tab_slot].layout.nodes[tabs[tab_slot].layout.active_node].pane < 0 ||
+                !sessions[tabs[tab_slot].layout.nodes[tabs[tab_slot].layout.active_node].pane].active) {
+                for (unsigned node_index = 0; node_index < SPLIT_LAYOUT_MAX_NODES; node_index++) {
+                    int pane = tabs[tab_slot].layout.nodes[node_index].pane;
+                    if (tabs[tab_slot].layout.nodes[node_index].active && pane >= 0 && sessions[pane].active) {
+                        tabs[tab_slot].layout.active_node = (int)node_index;
+                        break;
+                    }
+                }
             }
         }
+        reindex_tab_sessions(tabs, sessions);
     }
-    unsigned active_index = has_restore_snapshot && restore_snapshot.active_slot < PTY_HUB_MAX_SESSIONS &&
-        sessions[restore_snapshot.active_slot].active ? restore_snapshot.active_slot : 0;
+    unsigned active_index = 0;
+    if (has_restore_snapshot && restore_snapshot.active_slot < PTY_HUB_MAX_SESSIONS &&
+        tabs[restore_snapshot.active_slot].active) {
+        int pane = tab_active_pane(tabs, sessions, restore_snapshot.active_slot);
+        if (pane >= 0) active_index = (unsigned)pane;
+    }
     int pending_switch = -1;
     bool pending_close = false;
     uint16_t content_columns = INITIAL_COLUMNS;
     uint16_t content_rows = INITIAL_ROWS;
+    sync_all_tab_layouts(tabs, sessions, content_columns, content_rows);
 
     bool running = true;
     bool dirty = true;
