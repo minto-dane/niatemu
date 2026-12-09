@@ -70,7 +70,7 @@ Mode state is explicit. Initially autowrap and cursor visibility are enabled. Pr
 
 The parser consumes CSI/OSC/DCS/APC/PM/SOS sequences as bounded strings or parameter/intermediate sequences. Malformed CSI sequences are ignored without discarding unrelated later printable input. Empty and colon-separated CSI subparameters retain distinct meanings where terminal semantics require them.
 
-Implemented mode-sensitive behavior includes autowrap, insert mode, origin mode, application cursor keys, cursor visibility/style, focus reporting, bracketed paste, mouse reporting, configurable tab stops, and DEC special graphics. OSC title changes are bounded and sanitized; clipboard-writing OSC sequences are not implicitly trusted.
+Implemented mode-sensitive behavior includes autowrap, insert mode, origin mode, application cursor keys, cursor visibility/style, focus reporting, bracketed paste, mouse reporting, configurable tab stops, REP repetition of the preceding grapheme, and DEC special graphics. OSC title changes are bounded and sanitized; clipboard-writing OSC sequences are not implicitly trusted.
 
 ## Character protection and selective erasure
 

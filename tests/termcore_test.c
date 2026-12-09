@@ -118,6 +118,34 @@ static void test_invalid_utf8_becomes_replacement(void)
     term_free(terminal);
 }
 
+static void test_repeat_preceding_graphic(void)
+{
+    TermTerminal *terminal = make_terminal(10, 2);
+    write_text(terminal, "A\x1b[1C\x1b[2b");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'A');
+    CHECK(term_cell_at(terminal, 0, 1)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == 'A');
+    CHECK(term_cell_at(terminal, 0, 3)->scalar == 'A');
+    CHECK(term_cursor(terminal).column == 4);
+    term_free(terminal);
+}
+
+static void test_repeat_preceding_grapheme_cluster(void)
+{
+    TermTerminal *terminal = make_terminal(10, 2);
+    write_text(terminal, "e\xcc\x81\x1b[2b");
+    uint32_t scalars[4];
+    for (uint16_t column = 0; column < 3; column++) {
+        size_t length = term_cell_grapheme(terminal, term_cell_at(terminal, 0, column), scalars, 4);
+        CHECK(length == 2);
+        CHECK(scalars[0] == 'e');
+        CHECK(scalars[1] == 0x301u);
+    }
+    CHECK(term_cursor(terminal).column == 3);
+    CHECK(term_validate_invariants(terminal));
+    term_free(terminal);
+}
+
 static void test_device_attributes_response(void)
 {
     TermTerminal *terminal = make_terminal(6, 2);
@@ -1189,6 +1217,8 @@ int main(void)
     test_scrollback_is_bounded();
     test_wide_utf8();
     test_invalid_utf8_becomes_replacement();
+    test_repeat_preceding_graphic();
+    test_repeat_preceding_grapheme_cluster();
     test_device_attributes_response();
     test_resize_clamps_cursor();
     test_vertical_resize_preserves_bottom_and_restores_scrollback();

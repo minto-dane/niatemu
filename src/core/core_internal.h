@@ -63,6 +63,8 @@ typedef struct TermParser {
     uint16_t last_glyph_row;
     uint16_t last_glyph_column;
     bool last_glyph_valid;
+    uint32_t repeat_scalars[TERM_COMPOSED_MAX_SCALARS];
+    uint8_t repeat_length;
     TermCsiParam params[TERM_MAX_PARAMS];
     uint8_t param_count;
     uint8_t private_marker;

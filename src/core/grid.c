@@ -695,13 +695,18 @@ void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar)
     terminal->parser.grapheme_last = scalar;
     terminal->parser.grapheme_have_last = true;
     if (!boundary) {
-        (void)terminal_append_grapheme_scalar(terminal, scalar);
+        if (terminal_append_grapheme_scalar(terminal, scalar) &&
+            terminal->parser.repeat_length != 0 &&
+            terminal->parser.repeat_length < TERM_COMPOSED_MAX_SCALARS) {
+            terminal->parser.repeat_scalars[terminal->parser.repeat_length++] = scalar;
+        }
         return;
     }
 
     int width = terminal_scalar_width(terminal, scalar);
     if (width == 0) {
         terminal->parser.last_glyph_valid = false;
+        terminal->parser.repeat_length = 0;
         return;
     }
     if (terminal->columns == 0 || terminal->rows == 0) {
@@ -752,6 +757,8 @@ void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar)
         terminal_assign_cell(terminal, row, (uint16_t)(column + 1), continuation);
     }
 
+    terminal->parser.repeat_scalars[0] = scalar;
+    terminal->parser.repeat_length = 1;
     terminal->parser.last_glyph_row = row;
     terminal->parser.last_glyph_column = column;
     terminal->parser.last_glyph_valid = true;

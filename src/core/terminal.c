@@ -1826,6 +1826,20 @@ static void rectangle_change_attributes(TermTerminal *terminal, const TermRect *
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;
 }
 
+static void repeat_last_graphic(TermTerminal *terminal, uint16_t count)
+{
+    if (count == 0) count = 1;
+    uint8_t length = terminal->parser.repeat_length;
+    if (length == 0) return;
+    uint32_t scalars[TERM_COMPOSED_MAX_SCALARS];
+    memcpy(scalars, terminal->parser.repeat_scalars, (size_t)length * sizeof(scalars[0]));
+    for (uint16_t repeat = 0; repeat < count; repeat++) {
+        for (uint8_t index = 0; index < length; index++) {
+            terminal_put_scalar(terminal, scalars[index]);
+        }
+    }
+}
+
 void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
 {
     uint16_t first = param_or(terminal, 0, 1);
@@ -2013,6 +2027,9 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         }
         break;
     case 'u': terminal_restore_cursor(terminal); break;
+    case 'b':
+        repeat_last_graphic(terminal, first);
+        break;
     case 'c':
         if (terminal->parser.private_marker == '>') {
             terminal_queue_output(terminal, "\x1b[>0;1;0c");
