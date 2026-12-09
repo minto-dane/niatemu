@@ -79,10 +79,11 @@ static void test_sgr_is_visible_in_written_cells(void)
     const TermCell *x = term_cell_at(terminal, 0, 0);
     const TermCell *y = term_cell_at(terminal, 0, 1);
     CHECK((x->attrs & TERM_ATTR_BOLD) != 0);
-    CHECK(x->foreground.kind == TERM_COLOR_INDEXED);
-    CHECK(x->foreground.index == 1);
+    TermColor x_color = term_color_unpack(x->foreground);
+    CHECK(x_color.kind == TERM_COLOR_INDEXED);
+    CHECK(x_color.index == 1);
     CHECK((y->attrs & TERM_ATTR_BOLD) == 0);
-    CHECK(y->foreground.kind == TERM_COLOR_DEFAULT);
+    CHECK(term_color_unpack(y->foreground).kind == TERM_COLOR_DEFAULT);
     term_free(terminal);
 }
 
@@ -589,15 +590,18 @@ static void test_true_color_semicolon_and_colon(void)
     TermTerminal *terminal = make_terminal(10, 2);
     write_text(terminal, "\x1b[38;2;10;20;30mA");
     const TermCell *a = term_cell_at(terminal, 0, 0);
-    CHECK(a->foreground.kind == TERM_COLOR_RGB);
-    CHECK(a->foreground.r == 10 && a->foreground.g == 20 && a->foreground.b == 30);
+    TermColor a_color = term_color_unpack(a->foreground);
+    CHECK(a_color.kind == TERM_COLOR_RGB);
+    CHECK(a_color.r == 10 && a_color.g == 20 && a_color.b == 30);
     write_text(terminal, "\x1b[38:2:40:50:60mB");
     const TermCell *b = term_cell_at(terminal, 0, 1);
-    CHECK(b->foreground.kind == TERM_COLOR_RGB);
-    CHECK(b->foreground.r == 40 && b->foreground.g == 50 && b->foreground.b == 60);
+    TermColor b_color = term_color_unpack(b->foreground);
+    CHECK(b_color.kind == TERM_COLOR_RGB);
+    CHECK(b_color.r == 40 && b_color.g == 50 && b_color.b == 60);
     write_text(terminal, "\x1b[48:5:196mC");
-    CHECK(term_cell_at(terminal, 0, 2)->background.kind == TERM_COLOR_INDEXED);
-    CHECK(term_cell_at(terminal, 0, 2)->background.index == 196);
+    TermColor c_background = term_color_unpack(term_cell_at(terminal, 0, 2)->background);
+    CHECK(c_background.kind == TERM_COLOR_INDEXED);
+    CHECK(c_background.index == 196);
     term_free(terminal);
 }
 
@@ -1035,7 +1039,8 @@ static void test_save_restore_restores_rendition_and_origin_mode(void)
     const TermCell *cell = term_cell_at(terminal, 1, 2);
     CHECK(cell != NULL && cell->scalar == 'X');
     CHECK((cell->attrs & TERM_ATTR_BOLD) != 0);
-    CHECK(cell->foreground.kind == TERM_COLOR_INDEXED && cell->foreground.index == 1);
+    TermColor cell_color = term_color_unpack(cell->foreground);
+    CHECK(cell_color.kind == TERM_COLOR_INDEXED && cell_color.index == 1);
     CHECK(term_cursor(terminal).row == 1);
     CHECK(term_cursor(terminal).column == 3);
     term_free(terminal);
@@ -1251,7 +1256,8 @@ static void test_sgr_push_pop_stack(void)
     write_text(terminal, "\x1b[2;1H\x1b[22m\x1b[3m\x1b[31m\x1b[30#{\x1b[23m\x1b[32m\x1b[#}B");
     const TermCell *cell = term_cell_at(terminal, 1, 0);
     CHECK(cell->scalar == 'B');
-    CHECK(cell->foreground.kind == TERM_COLOR_INDEXED && cell->foreground.index == 1);
+    TermColor cell_color = term_color_unpack(cell->foreground);
+    CHECK(cell_color.kind == TERM_COLOR_INDEXED && cell_color.index == 1);
     CHECK((cell->attrs & TERM_ATTR_ITALIC) == 0);
 
     write_text(terminal, "\x1b[1;2H\x1b[1\"q\x1b[0mC");

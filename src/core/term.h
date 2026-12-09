@@ -25,6 +25,32 @@ typedef struct TermColor {
     uint8_t b;
 } TermColor;
 
+static inline uint32_t term_color_pack(TermColor color)
+{
+    if (color.kind == TERM_COLOR_INDEXED) {
+        return (1u << 30u) | color.index;
+    }
+    if (color.kind == TERM_COLOR_RGB) {
+        return (2u << 30u) | ((uint32_t)color.r << 16u) | ((uint32_t)color.g << 8u) | color.b;
+    }
+    return 0;
+}
+
+static inline TermColor term_color_unpack(uint32_t packed)
+{
+    uint32_t kind = packed >> 30u;
+    if (kind == 1u) {
+        return (TermColor){TERM_COLOR_INDEXED, (uint8_t)(packed & 0xffu), 0, 0, 0};
+    }
+    if (kind == 2u) {
+        return (TermColor){TERM_COLOR_RGB, 0,
+                           (uint8_t)((packed >> 16u) & 0xffu),
+                           (uint8_t)((packed >> 8u) & 0xffu),
+                           (uint8_t)(packed & 0xffu)};
+    }
+    return (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
+}
+
 typedef enum TermAttr {
     TERM_ATTR_NONE = 0,
     TERM_ATTR_BOLD = 1u << 0,
@@ -50,8 +76,8 @@ typedef struct TermCell {
     bool drawn;
     uint16_t attrs;
     uint16_t hyperlink;
-    TermColor foreground;
-    TermColor background;
+    uint32_t foreground;
+    uint32_t background;
 } TermCell;
 
 typedef struct TermCellPoint {

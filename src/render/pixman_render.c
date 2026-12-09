@@ -505,16 +505,8 @@ static bool same_cell(const TermCell *left, const TermCell *right)
            left->continuation == right->continuation &&
            left->attrs == right->attrs &&
            left->hyperlink == right->hyperlink &&
-           left->foreground.kind == right->foreground.kind &&
-           left->foreground.index == right->foreground.index &&
-           left->foreground.r == right->foreground.r &&
-           left->foreground.g == right->foreground.g &&
-           left->foreground.b == right->foreground.b &&
-           left->background.kind == right->background.kind &&
-           left->background.index == right->background.index &&
-           left->background.r == right->background.r &&
-           left->background.g == right->background.g &&
-           left->background.b == right->background.b;
+           left->foreground == right->foreground &&
+           left->background == right->background;
 }
 
 static bool row_is_unchanged(TermRenderer *renderer, const TermTerminal *terminal,
@@ -606,8 +598,8 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
             }
             int cell_pixel_width = renderer->cell_width * (cell->width == 2 ? 2 : 1);
 
-            pixman_color_t foreground = resolve_color(renderer, cell->foreground, true);
-            pixman_color_t background = resolve_color(renderer, cell->background, false);
+            pixman_color_t foreground = resolve_color(renderer, term_color_unpack(cell->foreground), true);
+            pixman_color_t background = resolve_color(renderer, term_color_unpack(cell->background), false);
             if ((cell->attrs & TERM_ATTR_INVERSE) != 0) {
                 pixman_color_t temporary = foreground;
                 foreground = background;

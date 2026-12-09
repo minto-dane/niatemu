@@ -98,8 +98,8 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     terminal->pen.continuation = false;
     terminal->pen.hyperlink = 0;
     terminal->pen.attrs = TERM_ATTR_NONE;
-    terminal->pen.foreground = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
-    terminal->pen.background = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
+    terminal->pen.foreground = 0;
+    terminal->pen.background = 0;
     for (unsigned set = 0; set < 4u; set++) {
         terminal->gsets[set] = 'B';
     }
@@ -1256,8 +1256,8 @@ void terminal_restore_cursor(TermTerminal *terminal)
         terminal->wrap_pending = false;
         terminal->modes &= (uint32_t)~TERM_MODE_ORIGIN;
         terminal->pen.attrs = TERM_ATTR_NONE;
-        terminal->pen.foreground.kind = TERM_COLOR_DEFAULT;
-        terminal->pen.background.kind = TERM_COLOR_DEFAULT;
+        terminal->pen.foreground = 0;
+        terminal->pen.background = 0;
         for (unsigned set = 0; set < 4u; set++) terminal->gsets[set] = 'B';
         terminal->gl_charset = 0;
         terminal->single_shift = 0;
@@ -1291,8 +1291,8 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal_hyperlink_unref(terminal, terminal->pen.hyperlink);
     terminal->pen.hyperlink = 0;
     terminal->pen.attrs = TERM_ATTR_NONE;
-    terminal->pen.foreground = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
-    terminal->pen.background = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
+    terminal->pen.foreground = 0;
+    terminal->pen.background = 0;
     terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE;
     terminal->decsace = 0;
     reset_key_modifier_state(terminal);
@@ -1466,8 +1466,8 @@ static void erase_line(TermTerminal *terminal, uint16_t mode)
 
 static void assign_pen_color(TermTerminal *terminal, bool foreground, TermColor color)
 {
-    if (foreground) terminal->pen.foreground = color;
-    else terminal->pen.background = color;
+    if (foreground) terminal->pen.foreground = term_color_pack(color);
+    else terminal->pen.background = term_color_pack(color);
 }
 
 static bool color_from_subparams(const TermCsiParam *param, TermColor *color)
@@ -1512,7 +1512,7 @@ static void sgr_rgb_or_indexed(TermTerminal *terminal, bool foreground, unsigned
         return;
     }
 
-    TermColor color = foreground ? terminal->pen.foreground : terminal->pen.background;
+    TermColor color = term_color_unpack(foreground ? terminal->pen.foreground : terminal->pen.background);
     if (command->sub_count > 1) {
         if (color_from_subparams(command, &color)) {
             assign_pen_color(terminal, foreground, color);
@@ -1571,8 +1571,8 @@ static uint16_t protection_attribute_only(uint16_t attrs)
 static void reset_pen_rendition(TermTerminal *terminal)
 {
     terminal->pen.attrs = protection_attribute_only(terminal->pen.attrs);
-    terminal->pen.foreground.kind = TERM_COLOR_DEFAULT;
-    terminal->pen.background.kind = TERM_COLOR_DEFAULT;
+    terminal->pen.foreground = 0;
+    terminal->pen.background = 0;
 }
 
 static void push_sgr(TermTerminal *terminal)
@@ -1653,17 +1653,17 @@ static void apply_sgr(TermTerminal *terminal)
         else if (value == 53) terminal->pen.attrs |= TERM_ATTR_OVERLINE;
         else if (value == 55) terminal->pen.attrs &= (uint16_t)~TERM_ATTR_OVERLINE;
         else if (value >= 30 && value <= 37) {
-            terminal->pen.foreground = (TermColor){TERM_COLOR_INDEXED, (uint8_t)(value - 30), 0, 0, 0};
+            terminal->pen.foreground = term_color_pack((TermColor){TERM_COLOR_INDEXED, (uint8_t)(value - 30), 0, 0, 0});
         } else if (value == 39) {
-            terminal->pen.foreground.kind = TERM_COLOR_DEFAULT;
+            terminal->pen.foreground = 0;
         } else if (value >= 40 && value <= 47) {
-            terminal->pen.background = (TermColor){TERM_COLOR_INDEXED, (uint8_t)(value - 40), 0, 0, 0};
+            terminal->pen.background = term_color_pack((TermColor){TERM_COLOR_INDEXED, (uint8_t)(value - 40), 0, 0, 0});
         } else if (value == 49) {
-            terminal->pen.background.kind = TERM_COLOR_DEFAULT;
+            terminal->pen.background = 0;
         } else if (value >= 90 && value <= 97) {
-            terminal->pen.foreground = (TermColor){TERM_COLOR_INDEXED, (uint8_t)(value - 90 + 8), 0, 0, 0};
+            terminal->pen.foreground = term_color_pack((TermColor){TERM_COLOR_INDEXED, (uint8_t)(value - 90 + 8), 0, 0, 0});
         } else if (value >= 100 && value <= 107) {
-            terminal->pen.background = (TermColor){TERM_COLOR_INDEXED, (uint8_t)(value - 100 + 8), 0, 0, 0};
+            terminal->pen.background = term_color_pack((TermColor){TERM_COLOR_INDEXED, (uint8_t)(value - 100 + 8), 0, 0, 0});
         } else if (value == 38) {
             sgr_rgb_or_indexed(terminal, true, &i);
         } else if (value == 48) {
@@ -2623,8 +2623,8 @@ static void format_sgr_reply(TermTerminal *terminal, char *output, size_t capaci
     if ((attrs & TERM_ATTR_ITALIC) != 0) strncat(output, ";3", capacity - strlen(output) - 1);
     if ((attrs & TERM_ATTR_STRIKE) != 0) strncat(output, ";9", capacity - strlen(output) - 1);
     if ((attrs & TERM_ATTR_UNDERLINE_DOUBLE) != 0) strncat(output, ";21", capacity - strlen(output) - 1);
-    append_sgr_color(output, capacity, true, terminal->pen.foreground);
-    append_sgr_color(output, capacity, false, terminal->pen.background);
+    append_sgr_color(output, capacity, true, term_color_unpack(terminal->pen.foreground));
+    append_sgr_color(output, capacity, false, term_color_unpack(terminal->pen.background));
     strncat(output, "m", capacity - strlen(output) - 1);
 }
 

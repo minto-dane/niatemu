@@ -88,8 +88,8 @@ typedef struct TermSavedCursor {
     uint8_t single_shift;
     uint8_t gsets[4];
     uint16_t attrs;
-    TermColor foreground;
-    TermColor background;
+    uint32_t foreground;
+    uint32_t background;
 } TermSavedCursor;
 
 typedef struct TermSavedSgr {
@@ -97,8 +97,8 @@ typedef struct TermSavedSgr {
     bool save_foreground;
     bool save_background;
     uint16_t attrs;
-    TermColor foreground;
-    TermColor background;
+    uint32_t foreground;
+    uint32_t background;
 } TermSavedSgr;
 
 #define TERM_XTSAVE_SLOTS 26u
