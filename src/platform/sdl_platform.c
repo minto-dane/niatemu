@@ -107,6 +107,12 @@ typedef struct PastePrompt {
     unsigned lines;
 } PastePrompt;
 
+typedef struct UnicodeInputState {
+    bool active;
+    uint32_t value;
+    unsigned digits;
+} UnicodeInputState;
+
 typedef struct SessionUiState {
     bool attention;
     uint32_t pending_events;
@@ -124,6 +130,7 @@ typedef struct SessionUiState {
     HyperlinkPrompt hyperlink_prompt;
     PastePrompt paste_prompt;
     UrlHintState url_hints;
+    UnicodeInputState unicode_input;
 } SessionUiState;
 
 #define PLATFORM_IMAGE_CACHE_SIZE 16u
@@ -1971,7 +1978,8 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                     uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime,
                     const SearchState *search, const HyperlinkPrompt *hyperlink_prompt,
                     const PastePrompt *paste_prompt, const UrlHintState *url_hints, const ViState *vi,
-                    const char *notification, const char *tab_bar, bool bell_flash)
+                    const char *notification, const char *tab_bar, bool bell_flash,
+                    const UnicodeInputState *unicode_input)
 {
     unsigned tab_index = active_tab_index(sessions, active_index);
     TerminalTab *tab = &tabs[tab_index];
@@ -2058,6 +2066,14 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                          140, 148, 168, 170);
             }
         }
+    }
+    if (unicode_input != NULL && unicode_input->active) {
+        int row = (int)content_rows * cell_height - cell_height;
+        char line[16];
+        (void)snprintf(line, sizeof(line), "u%0*x", unicode_input->digits, unicode_input->value);
+        int width = (int)strlen(line) * cell_width + cell_width;
+        term_renderer_blend_rect(renderer, 0, row, width, cell_height, 30, 36, 64, 220);
+        term_renderer_draw_preedit(renderer, 0, row, line);
     }
     unsigned progress_state = term_progress_state(active_terminal);
     if (progress_state != 0) {
@@ -2568,6 +2584,7 @@ int aegis_platform_run(int argc, char **argv)
 #define hyperlink_prompt ui.hyperlink_prompt
 #define paste_prompt ui.paste_prompt
 #define url_hints ui.url_hints
+#define unicode_input ui.unicode_input
     while (running) {
         terminal = sessions[active_index].terminal;
         pty = sessions[active_index].pty;
@@ -2755,6 +2772,58 @@ int aegis_platform_run(int argc, char **argv)
                         hyperlink_prompt.active = false;
                     } else if (event.key.key == SDLK_N || event.key.key == SDLK_ESCAPE) {
                         hyperlink_prompt.active = false;
+                    }
+                    dirty = true;
+                } else if (key_action == UI_ACTION_UNICODE_INPUT) {
+                    unicode_input.active = true;
+                    unicode_input.value = 0;
+                    unicode_input.digits = 0;
+                    ime_key_suppresses_text = true;
+                    dirty = true;
+                } else if (unicode_input.active) {
+                    ime_key_suppresses_text = true;
+                    uint32_t key = event.key.key;
+                    if (key == SDLK_ESCAPE) {
+                        unicode_input.active = false;
+                    } else if (key == SDLK_BACKSPACE) {
+                        if (unicode_input.digits > 0) {
+                            unicode_input.digits--;
+                            unicode_input.value >>= 4;
+                        } else {
+                            unicode_input.active = false;
+                        }
+                    } else if (key == SDLK_RETURN || key == SDLK_RETURN2 || key == SDLK_SPACE) {
+                        if (unicode_input.digits > 0 && unicode_input.value <= 0x10ffffu &&
+                            !(unicode_input.value >= 0xd800u && unicode_input.value <= 0xdfffu)) {
+                            uint8_t encoded[4];
+                            size_t length = 0;
+                            uint32_t scalar = unicode_input.value;
+                            if (scalar < 0x80u) {
+                                encoded[length++] = (uint8_t)scalar;
+                            } else if (scalar < 0x800u) {
+                                encoded[length++] = (uint8_t)(0xc0u | (scalar >> 6));
+                                encoded[length++] = (uint8_t)(0x80u | (scalar & 0x3fu));
+                            } else if (scalar < 0x10000u) {
+                                encoded[length++] = (uint8_t)(0xe0u | (scalar >> 12));
+                                encoded[length++] = (uint8_t)(0x80u | ((scalar >> 6) & 0x3fu));
+                                encoded[length++] = (uint8_t)(0x80u | (scalar & 0x3fu));
+                            } else {
+                                encoded[length++] = (uint8_t)(0xf0u | (scalar >> 18));
+                                encoded[length++] = (uint8_t)(0x80u | ((scalar >> 12) & 0x3fu));
+                                encoded[length++] = (uint8_t)(0x80u | ((scalar >> 6) & 0x3fu));
+                                encoded[length++] = (uint8_t)(0x80u | (scalar & 0x3fu));
+                            }
+                            write_bytes(&pty, encoded, length);
+                        }
+                        unicode_input.active = false;
+                    } else {
+                        unsigned digit = 16;
+                        if (key >= SDLK_0 && key <= SDLK_9) digit = (unsigned)(key - SDLK_0);
+                        else if (key >= SDLK_A && key <= SDLK_F) digit = (unsigned)(key - SDLK_A) + 10u;
+                        if (digit < 16 && unicode_input.digits < 6) {
+                            unicode_input.value = (unicode_input.value << 4) | digit;
+                            unicode_input.digits++;
+                        }
                     }
                     dirty = true;
                 } else if (key_action == UI_ACTION_URL_HINTS) {
@@ -3388,7 +3457,8 @@ int aegis_platform_run(int argc, char **argv)
             format_tab_bar(sessions, tabs, active_index, tab_bar, sizeof(tab_bar));
             if (!present(&presenter, renderer, sessions, tabs, active_index, content_columns, content_rows,
                          scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &paste_prompt, &url_hints, &vi,
-                         notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0)) {
+                         notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0,
+                         &unicode_input)) {
                 fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());
                 running = false;
             }
