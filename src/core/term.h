@@ -216,6 +216,8 @@ uint32_t term_image_event_id(const TermTerminal *terminal);
 bool term_image_event_direct(const TermTerminal *terminal);
 size_t term_image_copy_payload(const TermTerminal *terminal, char *destination, size_t capacity);
 size_t term_image_payload_length(const TermTerminal *terminal);
+bool term_image_event_sixel(const TermTerminal *terminal);
+uint8_t *term_sixel_take_rgba(TermTerminal *terminal, int *width, int *height);
 
 bool term_logical_row_wrapped(const TermTerminal *terminal, uint32_t row);
 size_t term_logical_copy_text(const TermTerminal *terminal,

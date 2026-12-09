@@ -176,6 +176,25 @@ static void platform_image_store(uint32_t id, uint8_t *rgba, int width, int heig
 
 static void platform_handle_image_event(TermTerminal *terminal, int cell_width, int cell_height)
 {
+    if (term_image_event_sixel(terminal)) {
+        int width = 0;
+        int height = 0;
+        uint8_t *rgba = term_sixel_take_rgba(terminal, &width, &height);
+        if (rgba == NULL || width <= 0 || height <= 0 || width > 4096 || height > 4096) {
+            free(rgba);
+            return;
+        }
+        uint32_t image_id = term_image_event_id(terminal);
+        platform_image_store(image_id, rgba, width, height);
+        if (cell_width > 0 && cell_height > 0) {
+            unsigned rows_span = ((unsigned)height + (unsigned)cell_height - 1u) / (unsigned)cell_height;
+            unsigned cols_span = ((unsigned)width + (unsigned)cell_width - 1u) / (unsigned)cell_width;
+            if (rows_span > 512u) rows_span = 512u;
+            if (cols_span > 512u) cols_span = 512u;
+            (void)term_image_set_span(terminal, image_id, (uint16_t)rows_span, (uint16_t)cols_span);
+        }
+        return;
+    }
     size_t payload_capacity = term_image_payload_length(terminal) + 1u;
     if (payload_capacity == 1u || payload_capacity > 1024u * 1024u + 1u) return;
     char *payload = malloc(payload_capacity);

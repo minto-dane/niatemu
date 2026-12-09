@@ -31,8 +31,27 @@ static bool parser_is_string_state(TermParserState state)
     return state >= TERM_PARSER_STRING_OSC && state <= TERM_PARSER_STRING_APC;
 }
 
+static bool parser_string_is_sixel_params(const TermTerminal *terminal)
+{
+    for (uint16_t index = 0; index < terminal->parser.string_length; index++) {
+        uint8_t byte = terminal->parser.string[index];
+        if ((byte < (uint8_t)'0' || byte > (uint8_t)'9') && byte != (uint8_t)';') return false;
+    }
+    return true;
+}
+
 static void parser_append_string_byte(TermTerminal *terminal, uint8_t byte)
 {
+    if (terminal->sixel_active) {
+        sixel_decoder_byte(&terminal->sixel_decoder, byte);
+        return;
+    }
+    if (terminal->parser.string_state == TERM_PARSER_STRING_DCS && byte == (uint8_t)'q' &&
+        terminal->parser.string_length <= 24u && parser_string_is_sixel_params(terminal)) {
+        terminal->sixel_active = true;
+        sixel_decoder_init(&terminal->sixel_decoder);
+        return;
+    }
     if (terminal->parser.string_length < TERM_STRING_CAPACITY) {
         terminal->parser.string[terminal->parser.string_length++] = byte;
     } else {
@@ -47,8 +66,12 @@ static void parser_finish_string(TermTerminal *terminal)
         terminal_execute_osc(terminal, terminal->parser.string, terminal->parser.string_length,
                              terminal->parser.string_truncated);
     } else if (terminal->parser.string_state == TERM_PARSER_STRING_DCS) {
-        terminal_execute_dcs(terminal, terminal->parser.string, terminal->parser.string_length,
-                             terminal->parser.string_truncated);
+        if (terminal->sixel_active) {
+            terminal_finish_sixel(terminal);
+        } else {
+            terminal_execute_dcs(terminal, terminal->parser.string, terminal->parser.string_length,
+                                 terminal->parser.string_truncated);
+        }
     } else if (terminal->parser.string_state == TERM_PARSER_STRING_APC) {
         terminal_execute_apc(terminal, terminal->parser.string, terminal->parser.string_length,
                              terminal->parser.string_truncated);
@@ -304,6 +327,10 @@ static void parser_string_byte(TermTerminal *terminal, uint8_t byte)
         terminal_break_grapheme(terminal);
         terminal->parser.state = TERM_PARSER_GROUND;
         terminal->parser.string_length = 0;
+        if (terminal->sixel_active) {
+            terminal->sixel_active = false;
+            sixel_decoder_finish(&terminal->sixel_decoder, NULL, NULL);
+        }
         return;
     }
     if (byte == 0x1b) {

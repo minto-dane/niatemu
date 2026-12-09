@@ -146,6 +146,7 @@ void term_free(TermTerminal *terminal)
     }
     free(terminal->image_chunk_buffer);
     free(terminal->image_event_buffer);
+    free(terminal->sixel_rgba);
     free(terminal->normal_screen);
     free(terminal->normal_order);
     free(terminal->normal_wrapped);
@@ -3850,6 +3851,7 @@ void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t l
     terminal->image_chunk_active = false;
     terminal->image_event_id = image_id;
     terminal->image_event_direct = medium != 'f';
+    terminal->image_event_sixel = false;
 
     TermImagePlacement *slot = NULL;
     for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
@@ -3943,4 +3945,54 @@ size_t term_image_copy_payload(const TermTerminal *terminal, char *destination, 
 size_t term_image_payload_length(const TermTerminal *terminal)
 {
     return terminal == NULL ? 0 : terminal->image_event_length;
+}
+
+void terminal_finish_sixel(TermTerminal *terminal)
+{
+    if (terminal == NULL || !terminal->sixel_active) return;
+    terminal->sixel_active = false;
+    int width = 0;
+    int height = 0;
+    uint8_t *rgba = sixel_decoder_finish(&terminal->sixel_decoder, &width, &height);
+    if (rgba == NULL) return;
+    free(terminal->sixel_rgba);
+    terminal->sixel_rgba = rgba;
+    terminal->sixel_width = width;
+    terminal->sixel_height = height;
+
+    TermImagePlacement *slot = NULL;
+    for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
+        if (!terminal->image_placements[index].used) {
+            slot = &terminal->image_placements[index];
+            break;
+        }
+    }
+    if (slot == NULL) {
+        slot = &terminal->image_placements[0];
+    }
+    memset(slot, 0, sizeof(*slot));
+    slot->used = true;
+    slot->logical_row = term_scrollback_count(terminal) + terminal->cursor.row;
+    slot->column = terminal->cursor.column;
+    terminal->sixel_id_counter++;
+    slot->image_id = 0xff000000u + (terminal->sixel_id_counter & 0x00ffffffu);
+    slot->span_pending = true;
+    terminal->image_event_sixel = true;
+    terminal->image_event_id = slot->image_id;
+    terminal->events |= TERM_EVENT_IMAGE;
+}
+
+bool term_image_event_sixel(const TermTerminal *terminal)
+{
+    return terminal != NULL && terminal->image_event_sixel;
+}
+
+uint8_t *term_sixel_take_rgba(TermTerminal *terminal, int *width, int *height)
+{
+    if (terminal == NULL) return NULL;
+    if (width != NULL) *width = terminal->sixel_width;
+    if (height != NULL) *height = terminal->sixel_height;
+    uint8_t *rgba = terminal->sixel_rgba;
+    terminal->sixel_rgba = NULL;
+    return rgba;
 }

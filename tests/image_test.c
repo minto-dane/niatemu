@@ -1,6 +1,7 @@
 #include "core/term.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CHECK(condition) do { \
@@ -92,6 +93,31 @@ int main(void)
     feed(terminal, "\x1b_Ga=T,t=d,q=2,i=9;AAAA\x1b\\");
     (void)term_take_events(terminal);
     CHECK(term_image_placement_count(terminal) == 2);
+    feed(terminal, "\x1b_Ga=d,d=a;\x1b\\");
+    (void)term_take_events(terminal);
+    CHECK(term_image_placement_count(terminal) == 0);
+
+    /* sixel DCS streams decode into placements with direct rgba */
+    feed(terminal, "\x1bPq#1;2;100;0;0#1!4~\x1b\\");
+    CHECK((term_take_events(terminal) & TERM_EVENT_IMAGE) != 0);
+    CHECK(term_image_placement_count(terminal) == 1);
+    CHECK(term_image_event_sixel(terminal));
+    int sixel_width = 0;
+    int sixel_height = 0;
+    uint8_t *rgba = term_sixel_take_rgba(terminal, &sixel_width, &sixel_height);
+    CHECK(rgba != NULL);
+    CHECK(sixel_width == 4);
+    CHECK(sixel_height == 6);
+    CHECK(rgba[2] == 255u && rgba[3] == 255u);
+    free(rgba);
+    CHECK(term_sixel_take_rgba(terminal, &sixel_width, &sixel_height) == NULL);
+
+    /* aborted sixel produces nothing */
+    feed(terminal, "\x1bPq#1;2;100;0;0#1!4");
+    feed(terminal, "\x18");
+    CHECK((term_take_events(terminal) & TERM_EVENT_IMAGE) == 0);
+    CHECK(term_image_placement_count(terminal) == 1);
+
     feed(terminal, "\x1b_Ga=d,d=a;\x1b\\");
     (void)term_take_events(terminal);
     CHECK(term_image_placement_count(terminal) == 0);

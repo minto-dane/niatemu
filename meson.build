@@ -36,6 +36,7 @@ termcore = static_library('termcore',
     'src/core/grid.c',
     'src/core/input.c',
     'src/core/parser.c',
+    'src/core/sixel.c',
     'src/core/terminal.c',
     'src/core/unicode.c',
   ],
@@ -58,6 +59,8 @@ test_exe = executable('termcore-test',
 
 test('termcore behavior', test_exe)
 image_test = executable('image-test', 'tests/image_test.c', dependencies: termcore_dep)
+sixel_test = executable('sixel-test', 'tests/sixel_test.c', dependencies: termcore_dep)
+test('sixel decoder semantics', sixel_test)
 test('image placement semantics', image_test)
 
 transcript_exe = executable('term-transcript',

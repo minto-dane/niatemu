@@ -131,6 +131,8 @@ typedef struct TermPaletteStack {
     uint8_t last;
 } TermPaletteStack;
 
+#include "core/sixel.h"
+
 #define TERM_IMAGE_MAX_PLACEMENTS 16u
 
 typedef struct TermImagePlacement {
@@ -220,6 +222,13 @@ struct TermTerminal {
     bool image_chunk_active;
     uint8_t *image_event_buffer;
     size_t image_event_length;
+    SixelDecoder sixel_decoder;
+    bool sixel_active;
+    uint8_t *sixel_rgba;
+    int sixel_width;
+    int sixel_height;
+    bool image_event_sixel;
+    uint32_t sixel_id_counter;
     char image_payload[TERM_STRING_CAPACITY + 1u];
     uint32_t image_event_id;
     bool image_event_direct;
@@ -383,6 +392,7 @@ void terminal_soft_reset(TermTerminal *terminal);
 void terminal_execute_csi(TermTerminal *terminal, uint8_t final);
 void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated);
 void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated);
+void terminal_finish_sixel(TermTerminal *terminal);
 void terminal_execute_dcs(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated);
 void terminal_queue_output(TermTerminal *terminal, const char *bytes);
 void terminal_parser_byte(TermTerminal *terminal, uint8_t byte);
