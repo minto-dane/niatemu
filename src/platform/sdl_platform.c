@@ -1703,6 +1703,25 @@ int aegis_platform_run(int argc, char **argv)
                     jump_prompt(terminal, &scroll_offset, true, &dirty);
                 } else if (key_action == UI_ACTION_PROMPT_NEXT) {
                     jump_prompt(terminal, &scroll_offset, false, &dirty);
+                } else if (key_action == UI_ACTION_COPY_LAST_COMMAND_OUTPUT) {
+                    uint32_t output_start = 0;
+                    uint32_t output_end = 0;
+                    if (term_last_command_output_range(terminal, &output_start, &output_end)) {
+                        size_t required = term_logical_copy_text(terminal, output_start, 0, output_end,
+                                                                 (uint16_t)(term_columns(terminal) - 1u), NULL, 0);
+                        if (required < MAX_SELECTION_COPY_BYTES) {
+                            char *text = malloc(required + 1u);
+                            if (text != NULL) {
+                                (void)term_logical_copy_text(terminal, output_start, 0, output_end,
+                                                             (uint16_t)(term_columns(terminal) - 1u),
+                                                             (uint8_t *)text, required + 1u);
+                                if (!SDL_SetClipboardText(text)) {
+                                    fprintf(stderr, "failed to copy command output: %s\n", SDL_GetError());
+                                }
+                                free(text);
+                            }
+                        }
+                    }
                 } else if (key_action == UI_ACTION_COPY) {
                     if (selection.text != NULL) (void)SDL_SetClipboardText(selection.text);
                 } else if (key_action == UI_ACTION_PASTE) {

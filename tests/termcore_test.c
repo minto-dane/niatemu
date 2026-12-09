@@ -337,6 +337,21 @@ static void test_color_scheme_reports(void)
     term_free(terminal);
 }
 
+static void test_command_output_range(void)
+{
+    TermTerminal *terminal = make_terminal(20, 5);
+    uint32_t start = 0;
+    uint32_t end = 0;
+    CHECK(!term_last_command_output_range(terminal, &start, &end));
+    write_text(terminal, "\x1b]133;A\x07" "cmd\n" "\x1b]133;C\x07" "out\n" "\x1b]133;D;0\x07");
+    CHECK(term_last_command_output_range(terminal, &start, &end));
+    CHECK(start == 1 && end == 2);
+    uint8_t copy[64];
+    size_t length = term_logical_copy_text(terminal, start, 0, end, 19, copy, sizeof(copy));
+    CHECK(length >= 4 && strstr((const char *)copy, "out") != NULL);
+    term_free(terminal);
+}
+
 static void test_kitty_keyboard_control(void)
 {
     TermTerminal *terminal = make_terminal(8, 2);
@@ -1929,6 +1944,7 @@ int main(void)
     test_desktop_notifications();
     test_osc7_working_directory();
     test_color_scheme_reports();
+    test_command_output_range();
     test_kitty_keyboard_control();
     test_palette_color_stack();
     test_rectangle_sgr_report();

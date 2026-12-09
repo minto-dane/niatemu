@@ -670,6 +670,52 @@ uint32_t term_scrollback_epoch(const TermTerminal *terminal)
 }
 
 
+static uint32_t terminal_logical_cursor_row(const TermTerminal *terminal)
+{
+    return term_scrollback_count(terminal) + terminal->cursor.row;
+}
+
+static TermCommandRecord *terminal_append_command_record(TermTerminal *terminal)
+{
+    unsigned position;
+    if (terminal->command_record_count == 64u) {
+        position = terminal->command_record_start;
+        terminal->command_record_start = (uint8_t)((terminal->command_record_start + 1u) % 64u);
+    } else {
+        position = (unsigned)((terminal->command_record_start + terminal->command_record_count) % 64u);
+        terminal->command_record_count++;
+    }
+    TermCommandRecord *record = &terminal->command_records[position];
+    memset(record, 0, sizeof(*record));
+    record->prompt_row = terminal_logical_cursor_row(terminal);
+    return record;
+}
+
+static TermCommandRecord *terminal_latest_command_record(TermTerminal *terminal, bool create)
+{
+    if (terminal->command_record_count == 0) {
+        return create ? terminal_append_command_record(terminal) : NULL;
+    }
+    unsigned position = (unsigned)((terminal->command_record_start + terminal->command_record_count - 1u) % 64u);
+    return &terminal->command_records[position];
+}
+
+bool term_last_command_output_range(const TermTerminal *terminal, uint32_t *start_row, uint32_t *end_row)
+{
+    if (terminal == NULL || start_row == NULL || end_row == NULL) return false;
+    for (uint8_t reverse = 0; reverse < terminal->command_record_count; reverse++) {
+        unsigned position = (unsigned)((terminal->command_record_start + terminal->command_record_count - 1u + 64u - reverse) % 64u);
+        const TermCommandRecord *record = &terminal->command_records[position];
+        if ((record->valid_mask & (TERM_COMMAND_OUTPUT_VALID | TERM_COMMAND_FINISH_VALID)) ==
+            (TERM_COMMAND_OUTPUT_VALID | TERM_COMMAND_FINISH_VALID) && record->finish_row >= record->output_row) {
+            *start_row = record->output_row;
+            *end_row = record->finish_row;
+            return true;
+        }
+    }
+    return false;
+}
+
 uint16_t term_prompt_mark_count(const TermTerminal *terminal)
 {
     return terminal == NULL ? 0u : terminal->prompt_mark_count;
@@ -3590,12 +3636,43 @@ void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t l
     } else if (command == 133) {
         const uint8_t *payload = bytes + separator + 1;
         size_t payload_length = length - separator - 1;
-        if (payload_length != 0 && payload[0] == 'A' && terminal->prompt_mark_count < 256u) {
-            uint32_t logical_row = term_scrollback_count(terminal) + terminal->cursor.row;
-            if (terminal->prompt_mark_count == 0 ||
-                terminal->prompt_marks[terminal->prompt_mark_count - 1u] != logical_row) {
+        if (payload_length != 0 && payload[0] == 'A') {
+            uint32_t logical_row = terminal_logical_cursor_row(terminal);
+            if (terminal->prompt_mark_count < 256u &&
+                (terminal->prompt_mark_count == 0 ||
+                 terminal->prompt_marks[terminal->prompt_mark_count - 1u] != logical_row)) {
                 terminal->prompt_marks[terminal->prompt_mark_count++] = logical_row;
             }
+            (void)terminal_append_command_record(terminal);
+        } else if (payload_length != 0 && payload[0] == 'B') {
+            TermCommandRecord *record = terminal_latest_command_record(terminal, true);
+            record->input_row = terminal_logical_cursor_row(terminal);
+            record->valid_mask |= TERM_COMMAND_INPUT_VALID;
+        } else if (payload_length != 0 && payload[0] == 'C') {
+            TermCommandRecord *record = terminal_latest_command_record(terminal, true);
+            record->output_row = terminal_logical_cursor_row(terminal);
+            record->valid_mask |= TERM_COMMAND_OUTPUT_VALID;
+        } else if (payload_length != 0 && payload[0] == 'D') {
+            TermCommandRecord *record = terminal_latest_command_record(terminal, true);
+            record->finish_row = terminal_logical_cursor_row(terminal);
+            record->exit_status = 0;
+            if (payload_length > 2u && payload[1] == ';') {
+                unsigned value = 0;
+                bool valid = true;
+                for (size_t index = 2; index < payload_length; index++) {
+                    if (payload[index] < '0' || payload[index] > '9') {
+                        valid = false;
+                        break;
+                    }
+                    value = value * 10u + (unsigned)(payload[index] - '0');
+                    if (value > 255u) {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (valid) record->exit_status = (int32_t)value;
+            }
+            record->valid_mask |= TERM_COMMAND_FINISH_VALID;
         }
     } else if (command == 7) {
         terminal_store_osc7_directory(terminal, bytes + separator + 1, length - separator - 1);

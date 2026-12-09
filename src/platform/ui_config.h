@@ -31,6 +31,7 @@ typedef enum UiAction {
     UI_ACTION_MOVE_TAB_LEFT,
     UI_ACTION_MOVE_TAB_RIGHT,
     UI_ACTION_FULLSCREEN_TOGGLE,
+    UI_ACTION_COPY_LAST_COMMAND_OUTPUT,
 } UiAction;
 
 typedef struct UiKeyBinding {

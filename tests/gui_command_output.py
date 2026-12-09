@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+application = Path(sys.argv[1]).resolve()
+
+def activate_window():
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        found = subprocess.run(["xdotool", "search", "--class", "aegis-term"], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True, check=False).stdout.split()
+        if found:
+            window = found[-1]
+            subprocess.run(["xdotool", "windowactivate", "--sync", window], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
+            return window
+        time.sleep(0.05)
+    raise RuntimeError("aegis-term window did not appear")
+
+with tempfile.TemporaryDirectory(prefix="aegis-cmdout-") as directory:
+    script = Path(directory) / "command-output.sh"
+    script.write_text(
+        "#!/bin/sh\n"
+        "printf '\\033]133;A\\007'\n"
+        "printf 'demo-command\\n'\n"
+        "printf '\\033]133;C\\007'\n"
+        "printf 'integration-secret-456\\n'\n"
+        "printf '\\033]133;D;0\\007'\n"
+        "sleep 5\n"
+    )
+    script.chmod(0o700)
+    process = subprocess.Popen([str(application), str(script)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        window = activate_window()
+        time.sleep(0.4)
+        subprocess.run(["xdotool", "key", "--window", window, "ctrl+shift+g"], check=True)
+        deadline = time.time() + 2.0
+        copied = b""
+        while time.time() < deadline:
+            copied = subprocess.run(["xsel", "--clipboard", "--output"], stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, check=False).stdout
+            if b"integration-secret-456" in copied:
+                break
+            time.sleep(0.05)
+        if b"integration-secret-456" not in copied:
+            raise AssertionError(f"last command output missing from clipboard: {copied!r}")
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=1.0)
+print("real GUI command output copy passed")

@@ -80,6 +80,19 @@ typedef struct TermParser {
     bool string_bel_terminated;
 } TermParser;
 
+#define TERM_COMMAND_INPUT_VALID 1u
+#define TERM_COMMAND_OUTPUT_VALID 2u
+#define TERM_COMMAND_FINISH_VALID 4u
+
+typedef struct TermCommandRecord {
+    uint32_t prompt_row;
+    uint32_t input_row;
+    uint32_t output_row;
+    uint32_t finish_row;
+    int32_t exit_status;
+    uint8_t valid_mask;
+} TermCommandRecord;
+
 typedef struct TermSavedCursor {
     bool valid;
     TermCellPoint cursor;
@@ -206,6 +219,9 @@ struct TermTerminal {
     uint8_t title_stack_count;
     uint32_t prompt_marks[256];
     uint16_t prompt_mark_count;
+    TermCommandRecord command_records[64];
+    uint8_t command_record_start;
+    uint8_t command_record_count;
 };
 
 void terminal_assign_cell(TermTerminal *terminal, uint16_t row, uint16_t column, TermCell cell);

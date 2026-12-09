@@ -148,6 +148,42 @@ static void copy_screen_row(TermTerminal *terminal, uint16_t destination, uint16
     terminal->screen_wrapped[terminal->screen_order[destination]] = terminal->screen_wrapped[terminal->screen_order[source]];
 }
 
+static bool adjust_logical_row(uint32_t *row)
+{
+    if (*row == 0) return false;
+    (*row)--;
+    return true;
+}
+
+static void grid_adjust_marks_for_eviction(TermTerminal *terminal)
+{
+    while (terminal->prompt_mark_count != 0 && terminal->prompt_marks[0] == 0) {
+        memmove(terminal->prompt_marks, terminal->prompt_marks + 1,
+                (size_t)(terminal->prompt_mark_count - 1u) * sizeof(terminal->prompt_marks[0]));
+        terminal->prompt_mark_count--;
+    }
+    for (uint16_t index = 0; index < terminal->prompt_mark_count; index++) {
+        if (!adjust_logical_row(&terminal->prompt_marks[index])) {
+            memmove(&terminal->prompt_marks[index], &terminal->prompt_marks[index + 1u],
+                    (size_t)(terminal->prompt_mark_count - index - 1u) * sizeof(terminal->prompt_marks[0]));
+            terminal->prompt_mark_count--;
+            if (index == 0) break;
+            index--;
+        }
+    }
+    for (uint8_t index = 0; index < terminal->command_record_count; index++) {
+        unsigned position = (unsigned)((terminal->command_record_start + index) % 64u);
+        TermCommandRecord *record = &terminal->command_records[position];
+        if (!adjust_logical_row(&record->prompt_row)) record->valid_mask = 0;
+        if ((record->valid_mask & TERM_COMMAND_INPUT_VALID) != 0 &&
+            !adjust_logical_row(&record->input_row)) record->valid_mask &= (uint8_t)~TERM_COMMAND_INPUT_VALID;
+        if ((record->valid_mask & TERM_COMMAND_OUTPUT_VALID) != 0 &&
+            !adjust_logical_row(&record->output_row)) record->valid_mask &= (uint8_t)~TERM_COMMAND_OUTPUT_VALID;
+        if ((record->valid_mask & TERM_COMMAND_FINISH_VALID) != 0 &&
+            !adjust_logical_row(&record->finish_row)) record->valid_mask &= (uint8_t)~TERM_COMMAND_FINISH_VALID;
+    }
+}
+
 void grid_push_scrollback_row_source(TermTerminal *terminal, TermCell *screen,
                                      uint16_t *order, uint8_t *wrapped, uint16_t row)
 {
@@ -162,6 +198,7 @@ void grid_push_scrollback_row_source(TermTerminal *terminal, TermCell *screen,
     } else {
         slot = terminal->scrollback_start;
         terminal->scrollback_start = (uint16_t)((terminal->scrollback_start + 1) % terminal->scrollback_limit);
+        grid_adjust_marks_for_eviction(terminal);
     }
 
     TermCell *destination = &terminal->scrollback[(size_t)slot * terminal->max_columns];
