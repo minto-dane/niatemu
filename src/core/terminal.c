@@ -160,9 +160,7 @@ static void resize_grid_storage(TermTerminal *terminal, TermCell *buffer, uint16
         uint16_t width = terminal->scrollback_length[slot];
         uint16_t copy_columns = columns < width ? columns : width;
         for (uint16_t column = 0; column < copy_columns; column++) {
-            TermCell copied = source[column];
-            terminal_cell_ref(terminal, copied);
-            copy[(size_t)out_row * terminal->max_columns + column] = copied;
+            copy[(size_t)out_row * terminal->max_columns + column] = source[column];
         }
         copy_wrapped[out_row] = terminal->scrollback_wrapped[slot];
     }
@@ -174,13 +172,15 @@ static void resize_grid_storage(TermTerminal *terminal, TermCell *buffer, uint16
         uint16_t destination_row = (uint16_t)(output_offset + row);
         uint16_t source_row = (uint16_t)(source_offset + row);
         for (uint16_t column = 0; column < common_columns; column++) {
-            TermCell copied = buffer[(size_t)order[source_row] * terminal->max_columns + column];
-            terminal_cell_ref(terminal, copied);
-            copy[(size_t)destination_row * terminal->max_columns + column] = copied;
+            copy[(size_t)destination_row * terminal->max_columns + column] =
+                buffer[(size_t)order[source_row] * terminal->max_columns + column];
         }
         copy_wrapped[destination_row] = wrapped[order[source_row]];
     }
 
+    for (size_t i = 0; i < capacity; i++) {
+        terminal_cell_ref(terminal, copy[i]);
+    }
     for (size_t i = 0; i < capacity; i++) {
         terminal_cell_unref(terminal, buffer[i]);
     }
@@ -193,23 +193,258 @@ static void resize_grid_storage(TermTerminal *terminal, TermCell *buffer, uint16
     }
 }
 
-static void discard_scrollback_tail(TermTerminal *terminal, uint16_t amount)
+typedef struct TermReflowRow {
+    TermCell *cells;
+    uint32_t unit_output_row;
+    uint16_t width;
+    uint16_t length;
+    uint8_t wrapped;
+} TermReflowRow;
+
+static void reflow_snapshot_free(TermTerminal *terminal, TermReflowRow *rows, uint16_t count)
 {
-    if (amount > terminal->scrollback_count) amount = terminal->scrollback_count;
-    TermCell blank = terminal_blank_like(terminal);
-    for (uint16_t i = 0; i < amount; i++) {
-        terminal->scrollback_count--;
-        uint16_t slot = (uint16_t)((terminal->scrollback_start + terminal->scrollback_count) % terminal->scrollback_limit);
-        TermCell *cells = &terminal->scrollback[(size_t)slot * terminal->max_columns];
-        for (uint16_t column = 0; column < terminal->max_columns; column++) {
-            terminal_cell_unref(terminal, cells[column]);
-            cells[column] = blank;
+    if (rows == NULL) return;
+    for (uint16_t row = 0; row < count; row++) {
+        for (uint16_t column = 0; column < rows[row].width; column++) {
+            terminal_cell_unref(terminal, rows[row].cells[column]);
         }
-        terminal->scrollback_wrapped[slot] = 0;
-        terminal->scrollback_length[slot] = 0;
     }
-    if (amount != 0) terminal->events |= TERM_EVENT_SCROLLBACK_CHANGED;
+    free(rows[0].cells);
+    free(rows);
 }
+
+static TermReflowRow *reflow_snapshot_normal(TermTerminal *terminal, uint16_t *count_out)
+{
+    uint16_t count = (uint16_t)(terminal->scrollback_count + terminal->rows);
+    TermReflowRow *rows = calloc(count == 0 ? 1u : count, sizeof(*rows));
+    if (rows == NULL) return NULL;
+    size_t total_cells = 0;
+    for (uint16_t row = 0; row < count; row++) {
+        uint16_t width;
+        if (row < terminal->scrollback_count) {
+            uint16_t slot = (uint16_t)((terminal->scrollback_start + row) % terminal->scrollback_limit);
+            width = terminal->scrollback_length[slot];
+        } else {
+            width = terminal->columns;
+        }
+        if (width == 0) width = 1;
+        rows[row].width = width;
+        total_cells += width;
+    }
+    TermCell *cells = calloc(total_cells == 0 ? 1u : total_cells, sizeof(TermCell));
+    if (cells == NULL) {
+        free(rows);
+        return NULL;
+    }
+    size_t offset = 0;
+    for (uint16_t row = 0; row < count; row++) {
+        rows[row].cells = cells + offset;
+        offset += rows[row].width;
+        const TermCell *source;
+        if (row < terminal->scrollback_count) {
+            uint16_t slot = (uint16_t)((terminal->scrollback_start + row) % terminal->scrollback_limit);
+            source = &terminal->scrollback[(size_t)slot * terminal->max_columns];
+            rows[row].wrapped = terminal->scrollback_wrapped[slot];
+        } else {
+            uint16_t screen_row = (uint16_t)(row - terminal->scrollback_count);
+            source = &terminal->normal_screen[(size_t)terminal->normal_order[screen_row] * terminal->max_columns];
+            rows[row].wrapped = terminal->normal_wrapped[terminal->normal_order[screen_row]];
+        }
+        uint16_t length = rows[row].width;
+        while (length > 0 && !source[length - 1u].drawn) length--;
+        rows[row].length = length;
+        for (uint16_t column = 0; column < rows[row].width; column++) {
+            rows[row].cells[column] = source[column];
+            terminal_cell_ref(terminal, rows[row].cells[column]);
+        }
+    }
+    *count_out = count;
+    return rows;
+}
+
+static uint32_t reflow_measure(TermReflowRow *rows, uint16_t count, uint16_t columns)
+{
+    uint32_t output_row = 0;
+    uint16_t row = 0;
+    while (row < count) {
+        uint16_t first = row;
+        uint32_t length = 0;
+        bool continues;
+        do {
+            length += rows[row].length;
+            continues = rows[row].wrapped != 0;
+            row++;
+        } while (continues && row < count);
+        uint32_t output_rows = length == 0 ? 1u : (length + columns - 1u) / columns;
+        for (uint16_t i = first; i < row; i++) {
+            rows[i].unit_output_row = output_row;
+        }
+        output_row += output_rows;
+    }
+    return output_row;
+}
+
+static void reflow_write_cell(TermTerminal *terminal, TermCell *screen_copy,
+                              uint32_t relative_row, uint16_t column, TermCell cell,
+                              uint16_t rows, uint16_t columns,
+                              uint32_t scrollback_rows, uint16_t screen_start_row,
+                              uint8_t *screen_wrapped, bool row_wrapped)
+{
+    if (relative_row < scrollback_rows) {
+        TermCell *destination = &terminal->scrollback[(size_t)relative_row * terminal->max_columns + column];
+        *destination = cell;
+        if (column + 1u == columns) {
+            terminal->scrollback_wrapped[relative_row] = row_wrapped ? 1u : 0u;
+            terminal->scrollback_length[relative_row] = columns;
+        }
+    } else {
+        uint32_t visible = relative_row - scrollback_rows;
+        if (visible < rows) {
+            uint16_t screen_row = (uint16_t)(screen_start_row + visible);
+            if (screen_row < rows) {
+                screen_copy[(size_t)screen_row * terminal->max_columns + column] = cell;
+                if (column + 1u == columns) {
+                    screen_wrapped[screen_row] = row_wrapped ? 1u : 0u;
+                }
+            }
+        }
+    }
+}
+
+static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint16_t rows,
+                                 TermCellPoint *mapped_cursor)
+{
+    uint16_t input_count = 0;
+    TermReflowRow *input = reflow_snapshot_normal(terminal, &input_count);
+    if (input == NULL) return false;
+    if (input_count == 0) {
+        reflow_snapshot_free(terminal, input, input_count);
+        return true;
+    }
+
+    TermCellPoint old_cursor = terminal->active_screen == TERM_SCREEN_NORMAL
+        ? terminal->cursor : terminal->normal_cursor;
+    uint32_t cursor_input_row_wide = (uint32_t)terminal->scrollback_count +
+        (old_cursor.row < terminal->rows ? old_cursor.row : (uint16_t)(terminal->rows - 1u));
+    uint16_t cursor_input_row = cursor_input_row_wide > UINT16_MAX ? UINT16_MAX : (uint16_t)cursor_input_row_wide;
+    if (cursor_input_row < input_count && old_cursor.column + 1u > input[cursor_input_row].length) {
+        input[cursor_input_row].length = old_cursor.column + 1u <= input[cursor_input_row].width
+            ? (uint16_t)(old_cursor.column + 1u) : input[cursor_input_row].width;
+    }
+
+    uint32_t total_output_rows = reflow_measure(input, input_count, columns);
+    uint32_t capacity_rows = (uint32_t)terminal->scrollback_limit + rows;
+    uint32_t dropped_rows = total_output_rows > capacity_rows ? total_output_rows - capacity_rows : 0;
+    uint32_t remaining_rows = total_output_rows - dropped_rows;
+    uint32_t scrollback_rows = remaining_rows > rows ? remaining_rows - rows : 0;
+    if (scrollback_rows > terminal->scrollback_limit) scrollback_rows = terminal->scrollback_limit;
+    uint32_t visible_rows = remaining_rows - scrollback_rows;
+    if (visible_rows > rows) visible_rows = rows;
+    uint16_t screen_start_row = (uint16_t)(rows - visible_rows);
+
+    size_t capacity = (size_t)terminal->max_columns * terminal->max_rows;
+    TermCell *screen_copy = calloc(capacity, sizeof(TermCell));
+    uint8_t *screen_wrapped = calloc(terminal->max_rows, sizeof(uint8_t));
+    if (screen_copy == NULL || screen_wrapped == NULL) {
+        free(screen_copy);
+        free(screen_wrapped);
+        reflow_snapshot_free(terminal, input, input_count);
+        return false;
+    }
+    TermCell blank = terminal_blank_like(terminal);
+    for (size_t i = 0; i < capacity; i++) screen_copy[i] = blank;
+
+    grid_clear_scrollback(terminal);
+
+    uint16_t row = 0;
+    while (row < input_count) {
+        uint16_t first = row;
+        uint32_t length = 0;
+        bool continues;
+        do {
+            length += input[row].length;
+            continues = input[row].wrapped != 0;
+            row++;
+        } while (continues && row < input_count);
+        uint32_t output_rows = length == 0 ? 1u : (length + columns - 1u) / columns;
+        uint32_t unit_output_row = input[first].unit_output_row;
+        uint16_t input_row = first;
+        uint16_t input_column = 0;
+        uint32_t positions = output_rows * columns;
+        for (uint32_t position = 0; position < positions; position++) {
+            while (input_row < row && input_column >= input[input_row].length) {
+                input_row++;
+                input_column = 0;
+            }
+            TermCell cell = blank;
+            if (position < length && input_row < row) {
+                cell = input[input_row].cells[input_column];
+                input_column++;
+            }
+            uint32_t output_row = unit_output_row + position / columns;
+            if (output_row >= dropped_rows) {
+                uint32_t relative_row = output_row - dropped_rows;
+                uint16_t output_column = (uint16_t)(position % columns);
+                bool row_wrapped = position / columns + 1u < output_rows;
+                reflow_write_cell(terminal, screen_copy, relative_row, output_column, cell,
+                                  rows, columns, scrollback_rows, screen_start_row,
+                                  screen_wrapped, row_wrapped);
+            }
+        }
+    }
+
+    terminal->scrollback_start = 0;
+    terminal->scrollback_count = (uint16_t)scrollback_rows;
+    for (uint32_t row_index = 0; row_index < scrollback_rows; row_index++) {
+        TermCell *cells = &terminal->scrollback[(size_t)row_index * terminal->max_columns];
+        for (uint16_t column = 0; column < columns; column++) {
+            terminal_cell_ref(terminal, cells[column]);
+        }
+    }
+    for (size_t i = 0; i < capacity; i++) {
+        terminal_cell_ref(terminal, screen_copy[i]);
+    }
+    for (size_t i = 0; i < capacity; i++) {
+        terminal_cell_unref(terminal, terminal->normal_screen[i]);
+    }
+    memcpy(terminal->normal_screen, screen_copy, capacity * sizeof(TermCell));
+    memcpy(terminal->normal_wrapped, screen_wrapped, (size_t)terminal->max_rows * sizeof(uint8_t));
+    for (uint16_t i = 0; i < terminal->max_rows; i++) terminal->normal_order[i] = i;
+    free(screen_copy);
+    free(screen_wrapped);
+
+    uint16_t unit_start = cursor_input_row;
+    while (unit_start > 0 && input[unit_start - 1u].wrapped != 0) unit_start--;
+    uint32_t offset = 0;
+    for (uint16_t i = unit_start; i < cursor_input_row && i < input_count; i++) offset += input[i].length;
+    if (cursor_input_row < input_count) {
+        uint16_t width = input[cursor_input_row].width;
+        uint16_t column = old_cursor.column < width ? old_cursor.column : (uint16_t)(width - 1u);
+        offset += column;
+    }
+    uint32_t cursor_output_row = input[cursor_input_row < input_count ? cursor_input_row : 0].unit_output_row + offset / columns;
+    uint16_t cursor_output_column = (uint16_t)(offset % columns);
+    if (cursor_output_row < dropped_rows) {
+        mapped_cursor->row = 0;
+        mapped_cursor->column = 0;
+    } else {
+        uint32_t relative = cursor_output_row - dropped_rows;
+        if (relative < scrollback_rows) {
+            mapped_cursor->row = (uint16_t)(rows - 1u);
+            mapped_cursor->column = (uint16_t)(columns - 1u);
+        } else {
+            uint32_t visible = relative - scrollback_rows;
+            uint32_t screen_row = (uint32_t)screen_start_row + visible;
+            mapped_cursor->row = screen_row >= rows ? (uint16_t)(rows - 1u) : (uint16_t)screen_row;
+            mapped_cursor->column = cursor_output_column;
+        }
+    }
+
+    reflow_snapshot_free(terminal, input, input_count);
+    terminal->events |= TERM_EVENT_SCROLLBACK_CHANGED;
+    return true;
+}
+
 
 static void shift_cursor_for_vertical_resize(TermCellPoint *cursor, uint16_t removed_top, uint16_t added_top)
 {
@@ -238,33 +473,19 @@ bool term_resize(TermTerminal *terminal, uint16_t columns, uint16_t rows)
     }
 
     uint16_t old_rows = terminal->rows;
-    uint16_t removed_top = 0;
-    uint16_t pulled_lines = 0;
-    if (rows < old_rows) {
-        removed_top = (uint16_t)(old_rows - rows);
-        for (uint16_t row = 0; row < removed_top; row++) {
-            grid_push_scrollback_row_source(terminal, terminal->normal_screen, terminal->normal_order,
-                                            terminal->normal_wrapped, row);
-        }
-    } else if (rows > old_rows && terminal->scrollback_limit != 0) {
-        uint16_t added = (uint16_t)(rows - old_rows);
-        pulled_lines = terminal->scrollback_count < added ? terminal->scrollback_count : added;
-    }
-
     uint16_t alternate_removed_top = rows < old_rows ? (uint16_t)(old_rows - rows) : 0;
-    resize_grid_storage(terminal, terminal->normal_screen, terminal->normal_order, terminal->normal_wrapped,
-                        columns, rows, removed_top, pulled_lines, pulled_lines);
+    TermCellPoint mapped_normal_cursor = {0, 0};
+    if (!reflow_normal_screen(terminal, columns, rows, &mapped_normal_cursor)) {
+        return false;
+    }
     resize_grid_storage(terminal, terminal->alternate_screen, terminal->alternate_order, terminal->alternate_wrapped,
                         columns, rows, alternate_removed_top, 0, 0);
-    if (pulled_lines != 0) {
-        discard_scrollback_tail(terminal, pulled_lines);
-    }
 
-    shift_cursor_for_vertical_resize(&terminal->normal_cursor, removed_top, pulled_lines);
-    shift_cursor_for_vertical_resize(&terminal->alternate_cursor, alternate_removed_top, 0);
     if (terminal->active_screen == TERM_SCREEN_NORMAL) {
-        shift_cursor_for_vertical_resize(&terminal->cursor, removed_top, pulled_lines);
+        terminal->cursor = mapped_normal_cursor;
     } else {
+        terminal->normal_cursor = mapped_normal_cursor;
+        shift_cursor_for_vertical_resize(&terminal->alternate_cursor, alternate_removed_top, 0);
         shift_cursor_for_vertical_resize(&terminal->cursor, alternate_removed_top, 0);
     }
 

@@ -259,6 +259,51 @@ static void test_vertical_resize_preserves_bottom_and_restores_scrollback(void)
     term_free(terminal);
 }
 
+static void test_horizontal_resize_reflows_wrapped_lines(void)
+{
+    TermTerminal *terminal = make_terminal(10, 4);
+    write_text(terminal, "abcdefghijklmno");
+    CHECK(term_cell_at(terminal, 1, 4)->scalar == 'o');
+    CHECK(term_resize(terminal, 20, 4));
+    CHECK(term_validate_invariants(terminal));
+    for (uint16_t column = 0; column < 15; column++) {
+        CHECK(term_cell_at(terminal, 1, column)->scalar == (uint32_t)('a' + column));
+    }
+    CHECK(term_cell_at(terminal, 2, 0)->scalar == ' ');
+    CHECK(term_cursor(terminal).row == 1);
+    CHECK(term_cursor(terminal).column == 15);
+    CHECK(term_resize(terminal, 8, 4));
+    CHECK(term_validate_invariants(terminal));
+    CHECK(term_cell_at(terminal, 0, 7)->scalar == 'h');
+    CHECK(term_cell_at(terminal, 1, 0)->scalar == 'i');
+    CHECK(term_cell_at(terminal, 1, 6)->scalar == 'o');
+    term_free(terminal);
+}
+
+static void test_horizontal_resize_reflows_scrollback(void)
+{
+    TermTerminal *terminal = make_terminal(10, 3);
+    write_text(terminal, "abcdefghijklmno\r\nx\r\ny\r\nz");
+    CHECK(term_scrollback_count(terminal) > 0);
+    CHECK(term_resize(terminal, 20, 3));
+    CHECK(term_validate_invariants(terminal));
+    bool found_reflowed = false;
+    for (uint16_t line = 0; line < term_scrollback_count(terminal); line++) {
+        if (term_scrollback_cell_at(terminal, line, 0)->scalar == 'a' &&
+            term_scrollback_cell_at(terminal, line, 14)->scalar == 'o') {
+            found_reflowed = true;
+        }
+    }
+    for (uint16_t row = 0; row < 3 && !found_reflowed; row++) {
+        if (term_cell_at(terminal, row, 0)->scalar == 'a' &&
+            term_cell_at(terminal, row, 14)->scalar == 'o') {
+            found_reflowed = true;
+        }
+    }
+    CHECK(found_reflowed);
+    term_free(terminal);
+}
+
 static void test_resize_never_leaves_half_wide_glyph(void)
 {
     TermTerminal *terminal = make_terminal(20, 4);
@@ -1298,6 +1343,8 @@ int main(void)
     test_device_attributes_response();
     test_resize_clamps_cursor();
     test_vertical_resize_preserves_bottom_and_restores_scrollback();
+    test_horizontal_resize_reflows_wrapped_lines();
+    test_horizontal_resize_reflows_scrollback();
     test_resize_never_leaves_half_wide_glyph();
     test_insert_delete_cells_keep_wide_glyph_invariant();
     test_scrollback_preserves_oldest_visible_lines();
