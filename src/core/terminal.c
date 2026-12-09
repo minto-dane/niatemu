@@ -1868,6 +1868,9 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
         case 95:
             change_mode(terminal, TERM_MODE_NO_CLEAR_ON_COLUMN_CHANGE, enabled);
             break;
+        case 66:
+            change_mode(terminal, TERM_MODE_APPLICATION_KEYPAD, enabled);
+            break;
         case 69:
             change_mode(terminal, TERM_MODE_LEFT_RIGHT_MARGINS, enabled);
             if (!enabled) {
@@ -1899,7 +1902,7 @@ static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabl
 }
 
 static const uint16_t xtsave_mode_table[TERM_XTSAVE_SLOTS] = {
-    1, 3, 5, 6, 7, 9, 12, 25, 45, 47, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1007, 1010, 1011, 1015, 1016, 1046, 1047, 1049, 2004, 2026
+    1, 3, 5, 6, 7, 9, 12, 25, 45, 47, 66, 69, 1000, 1045, 1002, 1003, 1004, 1005, 1006, 1007, 1010, 1011, 1015, 1016, 1046, 1047, 1049, 2004, 2026
 };
 
 static int private_mode_slot(uint16_t mode)
@@ -1923,6 +1926,7 @@ static bool private_mode_state(const TermTerminal *terminal, uint16_t mode, bool
     case 12: mask = (uint32_t)TERM_MODE_CURSOR_BLINK_CONTROL; break;
     case 25: mask = (uint32_t)TERM_MODE_CURSOR_VISIBLE; break;
     case 45: mask = (uint32_t)TERM_MODE_REVERSE_WRAP; break;
+    case 66: mask = (uint32_t)TERM_MODE_APPLICATION_KEYPAD; break;
     case 69: mask = (uint32_t)TERM_MODE_LEFT_RIGHT_MARGINS; break;
     case 47:
     case 1047:

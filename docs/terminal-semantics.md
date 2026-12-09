@@ -179,3 +179,5 @@ Faint text is rendered by scaling the resolved foreground intensity to nine sixt
 ## Alternate-screen switching permission
 
 Private mode 1046 is the xterm alternate-screen switching permission and is enabled by default. Resetting it switches back to the normal screen if needed and causes modes 47, 1047, 1048, and 1049 to be ignored until it is set again.
+
+Private mode 66 (DECNKM) controls the same application-keypad state as DECKPAM/DECKPNM: set selects application keypad mode and reset selects numeric keypad mode.
