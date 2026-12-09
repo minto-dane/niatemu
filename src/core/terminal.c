@@ -3707,8 +3707,39 @@ void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t l
     } else if (command == 7) {
         terminal_store_osc7_directory(terminal, bytes + separator + 1, length - separator - 1);
     } else if (command == 9) {
-        sanitize_osc_text(bytes + separator + 1, length - separator - 1, terminal->notification_text);
-        terminal->events |= TERM_EVENT_NOTIFICATION;
+        const uint8_t *payload = bytes + separator + 1;
+        size_t payload_length = length - separator - 1;
+        if (payload_length >= 2u && payload[0] == '4' && payload[1] == ';') {
+            size_t position = 2;
+            unsigned state = 0;
+            if (position < payload_length && payload[position] >= '0' && payload[position] <= '4') {
+                state = (unsigned)(payload[position] - '0');
+                position++;
+            } else {
+                return;
+            }
+            unsigned value = 0;
+            if (position < payload_length && payload[position] == ';') {
+                position++;
+                bool digits = false;
+                while (position < payload_length && payload[position] >= '0' && payload[position] <= '9') {
+                    digits = true;
+                    value = value * 10u + (unsigned)(payload[position] - '0');
+                    if (value > 100u) value = 100u;
+                    position++;
+                }
+                if (!digits) value = 0;
+            }
+            if (state != terminal->progress_state ||
+                (state != 0 && value != terminal->progress_value)) {
+                terminal->progress_state = (uint8_t)state;
+                terminal->progress_value = (uint8_t)value;
+                terminal->events |= TERM_EVENT_PROGRESS;
+            }
+        } else {
+            sanitize_osc_text(payload, payload_length, terminal->notification_text);
+            terminal->events |= TERM_EVENT_NOTIFICATION;
+        }
     } else if (command == 777) {
         const uint8_t *payload = bytes + separator + 1;
         size_t payload_length = length - separator - 1;
@@ -3952,6 +3983,16 @@ bool term_image_set_span(TermTerminal *terminal, uint32_t image_id, uint16_t row
         }
     }
     return false;
+}
+
+unsigned term_progress_state(const TermTerminal *terminal)
+{
+    return terminal->progress_state;
+}
+
+unsigned term_progress_value(const TermTerminal *terminal)
+{
+    return terminal->progress_value;
 }
 
 uint32_t term_image_event_id(const TermTerminal *terminal)

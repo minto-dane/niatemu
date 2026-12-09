@@ -114,6 +114,7 @@ typedef enum TermEvent {
     TERM_EVENT_SIZE_CHANGED = 1u << 8,
     TERM_EVENT_NOTIFICATION = 1u << 9,
     TERM_EVENT_IMAGE = 1u << 10,
+    TERM_EVENT_PROGRESS = 1u << 11,
 } TermEvent;
 
 typedef uint64_t TermMode;
@@ -213,6 +214,8 @@ size_t term_image_placement_count(const TermTerminal *terminal);
 bool term_image_placement_at(const TermTerminal *terminal, size_t index, TermImagePlacementInfo *out);
 bool term_image_set_span(TermTerminal *terminal, uint32_t image_id, uint16_t rows_span, uint16_t cols_span);
 uint32_t term_image_event_id(const TermTerminal *terminal);
+unsigned term_progress_state(const TermTerminal *terminal);
+unsigned term_progress_value(const TermTerminal *terminal);
 bool term_image_event_direct(const TermTerminal *terminal);
 size_t term_image_copy_payload(const TermTerminal *terminal, char *destination, size_t capacity);
 size_t term_image_payload_length(const TermTerminal *terminal);

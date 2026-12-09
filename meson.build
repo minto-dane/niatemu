@@ -62,6 +62,8 @@ image_test = executable('image-test', 'tests/image_test.c', dependencies: termco
 sixel_test = executable('sixel-test', 'tests/sixel_test.c', dependencies: termcore_dep)
 test('sixel decoder semantics', sixel_test)
 test('image placement semantics', image_test)
+progress_test = executable('progress-test', 'tests/progress_test.c', dependencies: termcore_dep)
+test('progress reporting semantics', progress_test)
 
 transcript_exe = executable('term-transcript',
   'tools/transcript.c',

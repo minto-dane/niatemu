@@ -2039,6 +2039,27 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                          origin_x, origin_y);
         }
     }
+    unsigned progress_state = term_progress_state(active_terminal);
+    if (progress_state != 0) {
+        int width = term_renderer_pixel_width(renderer);
+        int bar_height = cell_height / 4;
+        if (bar_height < 3) bar_height = 3;
+        int bar_y = term_renderer_pixel_height(renderer) - bar_height;
+        unsigned progress_value = term_progress_value(active_terminal);
+        uint8_t red = 80, green = 130, blue = 220;
+        if (progress_state == 2) {
+            red = 210; green = 60; blue = 60;
+        } else if (progress_state == 4) {
+            red = 210; green = 180; blue = 60;
+        }
+        int filled = width;
+        if (progress_state != 3) {
+            filled = (int)((uint64_t)width * progress_value / 100u);
+        }
+        term_renderer_blend_rect(renderer, 0, bar_y, width, bar_height, 40, 42, 52, 200);
+        term_renderer_blend_rect(renderer, 0, bar_y, filled, bar_height,
+                                 red, green, blue, progress_state == 3 ? 150 : 255);
+    }
     if (bell_flash) {
         term_renderer_blend_rect(renderer, 0, 0,
                                  term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
@@ -3272,6 +3293,9 @@ int aegis_platform_run(int argc, char **argv)
         }
         if ((events & TERM_EVENT_TITLE_CHANGED) != 0) {
             (void)SDL_SetWindowTitle(window, term_title(terminal));
+        }
+        if ((events & TERM_EVENT_PROGRESS) != 0) {
+            dirty = true;
         }
         if ((events & TERM_EVENT_COLOR_CHANGED) != 0) {
             uint8_t palette[256][3];

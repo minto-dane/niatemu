@@ -233,6 +233,8 @@ struct TermTerminal {
     uint32_t image_event_id;
     bool image_event_direct;
     char notification_text[256];
+    uint8_t progress_state;
+    uint8_t progress_value;
     char working_directory[1024];
     uint32_t events;
     uint8_t palette[256][3];
