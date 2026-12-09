@@ -301,6 +301,17 @@ static void test_dynamic_colors_set_query_and_reset(void)
     const char foreground_query_st[] = "\x1b]10;rgb:00/ff/00\x1b\\";
     CHECK(length == strlen(foreground_query_st));
     CHECK(memcmp(output, foreground_query_st, length) == 0);
+    write_text(terminal, "\x1b]12;#123456\x07");
+    term_cursor_color_rgb(terminal, rgb);
+    CHECK(rgb[0] == 0x12 && rgb[1] == 0x34 && rgb[2] == 0x56);
+    write_text(terminal, "\x1b]12;?\x07");
+    length = term_take_output(terminal, output, sizeof(output));
+    const char cursor_query[] = "\x1b]12;rgb:12/34/56\x07";
+    CHECK(length == strlen(cursor_query));
+    CHECK(memcmp(output, cursor_query, length) == 0);
+    write_text(terminal, "\x1b]112;\x07");
+    term_cursor_color_rgb(terminal, rgb);
+    CHECK(rgb[0] == 0xdd && rgb[1] == 0xdd && rgb[2] == 0xdd);
     write_text(terminal, "\x1b]110;\x07\x1b]104;1\x07");
     term_default_color_rgb(terminal, true, rgb);
     CHECK(rgb[0] == 0xdd && rgb[1] == 0xdd && rgb[2] == 0xdd);

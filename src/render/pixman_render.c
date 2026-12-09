@@ -24,6 +24,7 @@ struct TermRenderer {
     uint16_t rows;
     uint8_t default_foreground_rgb[3];
     uint8_t default_background_rgb[3];
+    uint8_t cursor_rgb[3];
     uint8_t palette[256][3];
     TermCell *cell_cache;
     uint16_t *cursor_cache;
@@ -140,6 +141,7 @@ TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, cons
         renderer->default_foreground_rgb[0] = renderer->default_foreground_rgb[1] = renderer->default_foreground_rgb[2] = 0xdd;
         renderer->default_background_rgb[0] = renderer->default_background_rgb[1] = renderer->default_background_rgb[2] = 0x00;
     }
+    memcpy(renderer->cursor_rgb, renderer->default_foreground_rgb, sizeof(renderer->cursor_rgb));
     char font_pattern[64];
     (void)snprintf(font_pattern, sizeof(font_pattern), "monospace:size=%u", font_size);
     const char *names[] = {font_pattern};
@@ -198,11 +200,13 @@ void term_renderer_free(TermRenderer *renderer)
 }
 
 void term_renderer_set_color_state(TermRenderer *renderer, const uint8_t foreground[3],
-                                   const uint8_t background[3], const uint8_t (*palette)[3])
+                                   const uint8_t background[3], const uint8_t cursor[3],
+                                   const uint8_t (*palette)[3])
 {
     if (renderer == NULL) return;
     if (foreground != NULL) memcpy(renderer->default_foreground_rgb, foreground, 3);
     if (background != NULL) memcpy(renderer->default_background_rgb, background, 3);
+    if (cursor != NULL) memcpy(renderer->cursor_rgb, cursor, 3);
     if (palette != NULL) memcpy(renderer->palette, palette, sizeof(renderer->palette));
     term_renderer_invalidate(renderer);
 }
@@ -617,7 +621,7 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
     int cursor_x = (int)cursor.column * renderer->cell_width;
     int cursor_y = (int)cursor.row * renderer->cell_height;
     if (scroll_offset == 0 && (term_modes(terminal) & TERM_MODE_CURSOR_VISIBLE) != 0) {
-        pixman_color_t cursor_color = rgb_color(0xff, 0xff, 0xff);
+        pixman_color_t cursor_color = rgb_color(renderer->cursor_rgb[0], renderer->cursor_rgb[1], renderer->cursor_rgb[2]);
         TermCursorStyle style = term_cursor_style(terminal);
         if (style == TERM_CURSOR_UNDERLINE) {
             fill_cell(renderer, cursor_x, cursor_y + renderer->cell_height - 2, renderer->cell_width, 2, cursor_color);

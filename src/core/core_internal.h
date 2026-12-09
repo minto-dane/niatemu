@@ -175,6 +175,8 @@ struct TermTerminal {
     uint8_t background_rgb[3];
     uint8_t base_foreground_rgb[3];
     uint8_t base_background_rgb[3];
+    uint8_t cursor_rgb[3];
+    uint8_t base_cursor_rgb[3];
     char title[TERM_TITLE_CAPACITY];
     char title_stack[TERM_TITLE_STACK_SIZE][TERM_TITLE_CAPACITY];
     uint8_t title_stack_count;

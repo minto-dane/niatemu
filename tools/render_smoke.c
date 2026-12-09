@@ -49,6 +49,14 @@ int main(void)
     uint32_t *before = malloc(pixel_count * sizeof(uint32_t));
     CHECK(before != NULL);
     memcpy(before, term_renderer_pixels(renderer), pixel_count * sizeof(uint32_t));
+    uint8_t red_cursor[3] = {0xff, 0x00, 0x00};
+    term_renderer_set_color_state(renderer, NULL, NULL, red_cursor, NULL);
+    CHECK(term_renderer_draw(renderer, terminal));
+    CHECK(!pixels_equal(before, term_renderer_pixels(renderer), pixel_count));
+    uint8_t default_cursor[3] = {0xdd, 0xdd, 0xdd};
+    term_renderer_set_color_state(renderer, NULL, NULL, default_cursor, NULL);
+    CHECK(term_renderer_draw(renderer, terminal));
+    CHECK(pixels_equal(before, term_renderer_pixels(renderer), pixel_count));
 
     size_t width_before = differing_pixels(before, term_renderer_pixels(renderer), pixel_count);
     CHECK(width_before == 0);
@@ -84,7 +92,7 @@ int main(void)
     palette[1][0] = 0x01;
     palette[1][1] = 0x02;
     palette[1][2] = 0x03;
-    term_renderer_set_color_state(renderer, NULL, NULL, (const uint8_t (*)[3])palette);
+    term_renderer_set_color_state(renderer, NULL, NULL, NULL, (const uint8_t (*)[3])palette);
     CHECK(term_renderer_draw(renderer, terminal));
     CHECK(!pixels_equal(before, term_renderer_pixels(renderer), pixel_count));
 

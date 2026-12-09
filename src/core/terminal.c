@@ -45,6 +45,8 @@ static void terminal_initialize_colors(TermTerminal *terminal)
     terminal->background_rgb[0] = terminal->background_rgb[1] = terminal->background_rgb[2] = 0x00;
     memcpy(terminal->base_foreground_rgb, terminal->foreground_rgb, sizeof(terminal->foreground_rgb));
     memcpy(terminal->base_background_rgb, terminal->background_rgb, sizeof(terminal->background_rgb));
+    memcpy(terminal->cursor_rgb, terminal->foreground_rgb, sizeof(terminal->cursor_rgb));
+    memcpy(terminal->base_cursor_rgb, terminal->cursor_rgb, sizeof(terminal->cursor_rgb));
 }
 
 TermTerminal *term_new(const TermConfig *config, TermError *error_out)
@@ -950,6 +952,8 @@ void term_set_initial_colors(TermTerminal *terminal, const uint8_t foreground[3]
     if (foreground != NULL) {
         memcpy(terminal->foreground_rgb, foreground, 3);
         memcpy(terminal->base_foreground_rgb, foreground, 3);
+        memcpy(terminal->cursor_rgb, foreground, 3);
+        memcpy(terminal->base_cursor_rgb, foreground, 3);
     }
     if (background != NULL) {
         memcpy(terminal->background_rgb, background, 3);
@@ -971,6 +975,12 @@ void term_default_color_rgb(const TermTerminal *terminal, bool foreground, uint8
 {
     if (terminal == NULL || rgb == NULL) return;
     memcpy(rgb, foreground ? terminal->foreground_rgb : terminal->background_rgb, 3);
+}
+
+void term_cursor_color_rgb(const TermTerminal *terminal, uint8_t rgb[3])
+{
+    if (terminal == NULL || rgb == NULL) return;
+    memcpy(rgb, terminal->cursor_rgb, 3);
 }
 
 bool term_validate_invariants(const TermTerminal *terminal)
@@ -2897,7 +2907,8 @@ static void terminal_report_palette_color(TermTerminal *terminal, unsigned index
 
 static void terminal_report_default_color(TermTerminal *terminal, unsigned command)
 {
-    const uint8_t *rgb = command == 10 ? terminal->foreground_rgb : terminal->background_rgb;
+    const uint8_t *rgb = command == 10 ? terminal->foreground_rgb :
+        command == 11 ? terminal->background_rgb : terminal->cursor_rgb;
     char response[64];
     const char *terminator = terminal->parser.string_bel_terminated ? "\x07" : "\x1b\\";
     int length = snprintf(response, sizeof(response), "\x1b]%u;rgb:%02x/%02x/%02x%s",
@@ -2916,7 +2927,8 @@ static void terminal_set_palette_rgb(TermTerminal *terminal, unsigned index, con
 
 static void terminal_set_default_rgb(TermTerminal *terminal, unsigned command, const uint8_t rgb[3])
 {
-    uint8_t *destination = command == 10 ? terminal->foreground_rgb : terminal->background_rgb;
+    uint8_t *destination = command == 10 ? terminal->foreground_rgb :
+        command == 11 ? terminal->background_rgb : terminal->cursor_rgb;
     if (memcmp(destination, rgb, 3) != 0) {
         memcpy(destination, rgb, 3);
         terminal->events |= TERM_EVENT_COLOR_CHANGED;
@@ -3014,18 +3026,23 @@ void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t l
         terminal->events |= TERM_EVENT_TITLE_CHANGED;
     } else if (command == 4) {
         terminal_execute_osc_palette(terminal, bytes + separator + 1, length - separator - 1);
-    } else if (command == 10 || command == 11) {
+    } else if (command == 10 || command == 11 || command == 12) {
         terminal_execute_osc_default_color(terminal, command, bytes + separator + 1, length - separator - 1);
     } else if (command == 104) {
         terminal_reset_palette_entries(terminal, bytes + separator + 1, length - separator - 1);
-    } else if (command == 110 || command == 111) {
+    } else if (command == 110 || command == 111 || command == 112) {
         if (command == 110) {
             if (memcmp(terminal->foreground_rgb, terminal->base_foreground_rgb, 3) != 0) {
                 memcpy(terminal->foreground_rgb, terminal->base_foreground_rgb, 3);
                 terminal->events |= TERM_EVENT_COLOR_CHANGED;
             }
-        } else if (memcmp(terminal->background_rgb, terminal->base_background_rgb, 3) != 0) {
-            memcpy(terminal->background_rgb, terminal->base_background_rgb, 3);
+        } else if (command == 111) {
+            if (memcmp(terminal->background_rgb, terminal->base_background_rgb, 3) != 0) {
+                memcpy(terminal->background_rgb, terminal->base_background_rgb, 3);
+                terminal->events |= TERM_EVENT_COLOR_CHANGED;
+            }
+        } else if (memcmp(terminal->cursor_rgb, terminal->base_cursor_rgb, 3) != 0) {
+            memcpy(terminal->cursor_rgb, terminal->base_cursor_rgb, 3);
             terminal->events |= TERM_EVENT_COLOR_CHANGED;
         }
     } else if (command == 52) {

@@ -185,6 +185,7 @@ void term_set_initial_colors(TermTerminal *terminal, const uint8_t foreground[3]
                              const uint8_t (*palette16)[3]);
 void term_copy_palette(const TermTerminal *terminal, uint8_t (*palette)[3]);
 void term_default_color_rgb(const TermTerminal *terminal, bool foreground, uint8_t rgb[3]);
+void term_cursor_color_rgb(const TermTerminal *terminal, uint8_t rgb[3]);
 
 bool term_validate_invariants(const TermTerminal *terminal);
 

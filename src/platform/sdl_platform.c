@@ -1162,10 +1162,12 @@ int aegis_platform_run(int argc, char **argv)
             uint8_t palette[256][3];
             uint8_t foreground[3];
             uint8_t background[3];
+            uint8_t cursor[3];
             term_copy_palette(terminal, palette);
             term_default_color_rgb(terminal, true, foreground);
             term_default_color_rgb(terminal, false, background);
-            term_renderer_set_color_state(renderer, foreground, background, (const uint8_t (*)[3])palette);
+            term_cursor_color_rgb(terminal, cursor);
+            term_renderer_set_color_state(renderer, foreground, background, cursor, (const uint8_t (*)[3])palette);
             dirty = true;
         }
         if ((events & TERM_EVENT_SIZE_CHANGED) != 0) {
