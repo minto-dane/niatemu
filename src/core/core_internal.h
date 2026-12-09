@@ -19,6 +19,7 @@
 #define TERM_OSC52_CAPACITY 2048u
 #define TERM_TITLE_STACK_SIZE 10u
 #define TERM_COMPOSED_MAX_SCALARS 16u
+#define TERM_KITTY_KEYBOARD_STACK_SIZE 8u
 
 typedef enum TermParserState {
     TERM_PARSER_GROUND = 0,
@@ -151,6 +152,9 @@ struct TermTerminal {
     bool alternate_wrap_pending;
     TermMode modes;
     int8_t modify_key_modes[8];
+    uint8_t kitty_keyboard_flags[2];
+    uint8_t kitty_keyboard_stack[2][TERM_KITTY_KEYBOARD_STACK_SIZE];
+    uint8_t kitty_keyboard_stack_count[2];
     uint8_t decsace;
     uint8_t modify_key_ignore[8];
     uint8_t format_key_modes[8];

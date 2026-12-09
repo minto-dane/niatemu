@@ -208,6 +208,7 @@ size_t term_view_copy_text(const TermTerminal *terminal, uint16_t scroll_offset,
                            uint16_t end_row, uint16_t end_column,
                            uint8_t *destination, size_t capacity);
 TermMode term_modes(const TermTerminal *terminal);
+unsigned term_kitty_keyboard_flags(const TermTerminal *terminal);
 void term_set_color_scheme_dark(TermTerminal *terminal, bool dark);
 bool term_synchronized_output(const TermTerminal *terminal);
 enum {

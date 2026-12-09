@@ -380,7 +380,7 @@ void terminal_parser_byte(TermTerminal *terminal, uint8_t byte)
             parser_subparam_separator(terminal);
             return;
         }
-        if (byte == '?' || byte == '>' || byte == '=' || byte == '!') {
+        if (byte == '?' || byte == '>' || byte == '<' || byte == '=' || byte == '!') {
             parser_private_marker(terminal, byte);
             return;
         }

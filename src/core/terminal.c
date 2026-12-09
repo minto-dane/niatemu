@@ -605,6 +605,55 @@ uint16_t term_scrollback_count(const TermTerminal *terminal)
     return terminal->scrollback_count;
 }
 
+static uint16_t param_or(const TermTerminal *terminal, unsigned index, uint16_t fallback);
+
+static unsigned kitty_screen_index(const TermTerminal *terminal)
+{
+    return terminal->active_screen == TERM_SCREEN_ALTERNATE ? 1u : 0u;
+}
+
+unsigned term_kitty_keyboard_flags(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return 0;
+    return terminal->kitty_keyboard_flags[kitty_screen_index(terminal)];
+}
+
+static void kitty_keyboard_control(TermTerminal *terminal)
+{
+    unsigned screen = kitty_screen_index(terminal);
+    uint8_t marker = terminal->parser.private_marker;
+    unsigned flags = param_or(terminal, 0, 0);
+    if (marker == '>') {
+        uint8_t count = terminal->kitty_keyboard_stack_count[screen];
+        if (count == TERM_KITTY_KEYBOARD_STACK_SIZE) {
+            memmove(terminal->kitty_keyboard_stack[screen],
+                    terminal->kitty_keyboard_stack[screen] + 1,
+                    TERM_KITTY_KEYBOARD_STACK_SIZE - 1u);
+            count--;
+        }
+        terminal->kitty_keyboard_stack[screen][count++] = terminal->kitty_keyboard_flags[screen];
+        terminal->kitty_keyboard_stack_count[screen] = count;
+        terminal->kitty_keyboard_flags[screen] = (uint8_t)(flags & 11u);
+    } else if (marker == '<') {
+        unsigned amount = terminal->parser.param_count == 0 ? 1u : flags;
+        while (amount-- != 0 && terminal->kitty_keyboard_stack_count[screen] != 0) {
+            uint8_t count = (uint8_t)(terminal->kitty_keyboard_stack_count[screen] - 1u);
+            terminal->kitty_keyboard_flags[screen] = terminal->kitty_keyboard_stack[screen][count];
+            terminal->kitty_keyboard_stack_count[screen] = count;
+        }
+    } else if (marker == '=') {
+        unsigned mode = param_or(terminal, 1, 1);
+        if (mode == 1) terminal->kitty_keyboard_flags[screen] = (uint8_t)(flags & 11u);
+        else if (mode == 2) terminal->kitty_keyboard_flags[screen] |= (uint8_t)(flags & 11u);
+        else if (mode == 3) terminal->kitty_keyboard_flags[screen] &= (uint8_t)~(flags & 11u);
+    } else if (marker == '?') {
+        char response[32];
+        int length = snprintf(response, sizeof(response), "\x1b[?%uu",
+                              (unsigned)terminal->kitty_keyboard_flags[screen]);
+        if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
+    }
+}
+
 void term_set_color_scheme_dark(TermTerminal *terminal, bool dark)
 {
     if (terminal == NULL) return;
@@ -2782,7 +2831,14 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             terminal_save_cursor(terminal);
         }
         break;
-    case 'u': terminal_restore_cursor(terminal); break;
+    case 'u':
+        if (terminal->parser.private_marker == '>' || terminal->parser.private_marker == '<' ||
+            terminal->parser.private_marker == '=' || terminal->parser.private_marker == '?') {
+            kitty_keyboard_control(terminal);
+        } else {
+            terminal_restore_cursor(terminal);
+        }
+        break;
     case 'a':
         cursor_forward(terminal, first);
         break;

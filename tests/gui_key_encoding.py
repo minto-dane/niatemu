@@ -14,6 +14,30 @@ import time
 from pathlib import Path
 
 CASES = [
+    (
+        "kitty disambiguated ctrl+a",
+        b"\x1b[>1u",
+        "ctrl+a",
+        b"\x1b[97;5u",
+    ),
+    (
+        "kitty press and release event types",
+        b"\x1b[>3u",
+        "manual:ctrl+a",
+        b"\x1b[97;5:1u\x1b[97;5:3u",
+    ),
+    (
+        "kitty disambiguated alt+a",
+        b"\x1b[>1u",
+        "alt+a",
+        b"\x1b[97;3u",
+    ),
+    (
+        "kitty all-keys printable a",
+        b"\x1b[>8u",
+        "a",
+        b"\x1b[97u",
+    ),
     # name, setup bytes, xdotool key chord, expected exact input
     (
         "keypad extended keysym",
@@ -91,8 +115,14 @@ def run_case(application: Path, name: str, setup: bytes, chord: str, expected: b
         )
         try:
             window = activate_window()
-            subprocess.run(["xdotool", "key", "--window", window, chord],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            if chord == "manual:ctrl+a":
+                for action, keyname in [("keydown", "ctrl"), ("keydown", "a"), ("keyup", "a"), ("keyup", "ctrl")]:
+                    subprocess.run(["xdotool", action, "--window", window, keyname],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                    time.sleep(0.04)
+            else:
+                subprocess.run(["xdotool", "key", "--window", window, chord],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             data = wait_file(output, len(expected), time.time() + 3.0)
             if data[:len(expected)] != expected:
                 raise AssertionError(

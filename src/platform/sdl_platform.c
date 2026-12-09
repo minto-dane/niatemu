@@ -256,6 +256,47 @@ static bool ordinary_key_scalar(const SDL_KeyboardEvent *key, uint32_t *scalar_o
     return true;
 }
 
+static bool write_kitty_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardEvent *key,
+                            bool *suppress_text_input)
+{
+    unsigned flags = term_kitty_keyboard_flags(terminal);
+    if ((flags & (1u | 8u)) == 0) return false;
+    bool ctrl = (key->mod & SDL_KMOD_CTRL) != 0;
+    bool alt = (key->mod & SDL_KMOD_ALT) != 0;
+    bool shift = (key->mod & SDL_KMOD_SHIFT) != 0;
+    bool ordinary = (key->key & (SDLK_EXTENDED_MASK | SDLK_SCANCODE_MASK)) == 0 &&
+                    key->key >= 0x20 && key->key <= 0x10ffff;
+    bool ambiguous = key->key == SDLK_ESCAPE || key->key == SDLK_TAB || key->key == SDLK_BACKSPACE;
+    bool encode = false;
+    uint32_t scalar = 0;
+    if (ordinary) {
+        scalar = (uint32_t)key->key;
+        encode = (flags & 8u) != 0 || ((flags & 1u) != 0 && (ctrl || alt));
+    }
+    if (!encode && (flags & 1u) != 0 && ambiguous) {
+        scalar = key->key == SDLK_ESCAPE ? 27u : key->key == SDLK_TAB ? 9u : 127u;
+        encode = true;
+    }
+    if (!encode) return false;
+
+    unsigned modifier = 1u + (shift ? 1u : 0u) + (alt ? 2u : 0u) + (ctrl ? 4u : 0u);
+    unsigned event_type = key->type == SDL_EVENT_KEY_UP ? 3u : key->repeat ? 2u : 1u;
+    bool report_event = (flags & 2u) != 0;
+    char sequence[64];
+    int length;
+    if (report_event) {
+        length = snprintf(sequence, sizeof(sequence), "\x1b[%u;%u:%uu", scalar, modifier, event_type);
+    } else if (modifier == 1u) {
+        length = snprintf(sequence, sizeof(sequence), "\x1b[%uu", scalar);
+    } else {
+        length = snprintf(sequence, sizeof(sequence), "\x1b[%u;%uu", scalar, modifier);
+    }
+    if (length <= 0 || (size_t)length >= sizeof(sequence)) return false;
+    write_bytes(pty, sequence, (size_t)length);
+    if (suppress_text_input != NULL) *suppress_text_input = true;
+    return true;
+}
+
 static bool write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardEvent *key, bool *suppress_text_input)
 {
     bool ctrl = (key->mod & SDL_KMOD_CTRL) != 0;
@@ -266,6 +307,10 @@ static bool write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardE
     if (shift) key_modifiers |= TERM_KEYMOD_SHIFT;
     if (alt) key_modifiers |= TERM_KEYMOD_ALT;
     if (ctrl) key_modifiers |= TERM_KEYMOD_CTRL;
+
+    if (write_kitty_key(terminal, pty, key, suppress_text_input)) {
+        return true;
+    }
 
     char keypad_normal = 0;
     char keypad_application = 0;
@@ -1615,6 +1660,11 @@ int aegis_platform_run(int argc, char **argv)
                     (void)write_key(terminal, &pty, &event.key, &ime_key_suppresses_text);
                 } else {
                     ime_key_suppresses_text = true;
+                }
+            } else if (event.type == SDL_EVENT_KEY_UP) {
+                if ((term_kitty_keyboard_flags(terminal) & 2u) != 0) {
+                    bool ignored = false;
+                    (void)write_kitty_key(terminal, &pty, &event.key, &ignored);
                 }
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 unsigned mode = mouse_reporting_modes(terminal);

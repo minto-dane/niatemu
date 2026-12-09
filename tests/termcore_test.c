@@ -337,6 +337,31 @@ static void test_color_scheme_reports(void)
     term_free(terminal);
 }
 
+static void test_kitty_keyboard_control(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    CHECK(term_kitty_keyboard_flags(terminal) == 0);
+    write_text(terminal, "\x1b[>1u");
+    CHECK(term_kitty_keyboard_flags(terminal) == 1);
+    write_text(terminal, "\x1b[>3u");
+    CHECK(term_kitty_keyboard_flags(terminal) == 3);
+    write_text(terminal, "\x1b[<u");
+    CHECK(term_kitty_keyboard_flags(terminal) == 1);
+    write_text(terminal, "\x1b[=3;2u");
+    CHECK(term_kitty_keyboard_flags(terminal) == 3);
+    write_text(terminal, "\x1b[=1;3u");
+    CHECK(term_kitty_keyboard_flags(terminal) == 2);
+    write_text(terminal, "\x1b[?u");
+    uint8_t output[64];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    CHECK(length == 5 && memcmp(output, "\x1b[?2u", 5) == 0);
+    write_text(terminal, "\x1b[?1049h\x1b[>7u");
+    CHECK(term_kitty_keyboard_flags(terminal) == 3);
+    write_text(terminal, "\x1b[?1049l");
+    CHECK(term_kitty_keyboard_flags(terminal) == 2);
+    term_free(terminal);
+}
+
 static void test_palette_color_stack(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -1904,6 +1929,7 @@ int main(void)
     test_desktop_notifications();
     test_osc7_working_directory();
     test_color_scheme_reports();
+    test_kitty_keyboard_control();
     test_palette_color_stack();
     test_rectangle_sgr_report();
     test_decscpp_column_selection();
