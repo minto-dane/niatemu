@@ -414,13 +414,13 @@ void grid_erase_cells(TermTerminal *terminal, uint16_t amount)
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;
 }
 
-void grid_shift_columns(TermTerminal *terminal, uint16_t amount, bool left)
+void grid_shift_columns_at(TermTerminal *terminal, uint16_t amount, bool left, uint16_t first_column)
 {
     if (terminal->cursor.row < terminal->scroll_top || terminal->cursor.row > terminal->scroll_bottom ||
         terminal->cursor.column < terminal->left_margin || terminal->cursor.column > terminal->right_margin) {
         return;
     }
-    uint16_t first = terminal->left_margin;
+    uint16_t first = first_column < terminal->left_margin ? terminal->left_margin : first_column;
     uint16_t last = terminal->right_margin;
     uint16_t width = (uint16_t)(last - first + 1u);
     amount = clamp_amount(amount, width);
@@ -448,6 +448,35 @@ void grid_shift_columns(TermTerminal *terminal, uint16_t amount, bool left)
         if (row == UINT16_MAX) break;
     }
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+}
+
+void grid_shift_columns(TermTerminal *terminal, uint16_t amount, bool left)
+{
+    grid_shift_columns_at(terminal, amount, left, terminal->left_margin);
+}
+
+void terminal_back_index(TermTerminal *terminal)
+{
+    if (terminal->cursor.column == terminal->left_margin) {
+        grid_shift_columns_at(terminal, 1, false, terminal->cursor.column);
+    } else {
+        (void)terminal_cursor_back_one(terminal);
+    }
+    terminal->wrap_pending = false;
+    terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+}
+
+void terminal_forward_index(TermTerminal *terminal)
+{
+    if (terminal->cursor.column == terminal->right_margin) {
+        grid_shift_columns_at(terminal, 1, true, terminal->left_margin);
+    } else {
+        uint16_t edge = (terminal->modes & TERM_MODE_LEFT_RIGHT_MARGINS) != 0 &&
+            terminal->cursor.column <= terminal->right_margin ? terminal->right_margin : (uint16_t)(terminal->columns - 1);
+        if (terminal->cursor.column < edge) terminal->cursor.column++;
+    }
+    terminal->wrap_pending = false;
+    terminal->events |= TERM_EVENT_CURSOR_CHANGED;
 }
 
 static uint32_t map_dec_special_graphics(uint32_t scalar)

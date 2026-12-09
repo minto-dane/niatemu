@@ -809,6 +809,33 @@ static void test_horizontal_column_shifting(void)
     term_free(terminal);
 }
 
+static void test_column_insert_delete_and_indexing(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "abcdefgh\x1b[2;1HABCDEFGH");
+    write_text(terminal, "\x1b[1;3H\x1b[2'}");
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 0, 4)->scalar == 'c');
+    CHECK(term_cell_at(terminal, 0, 7)->scalar == 'f');
+    CHECK(term_cell_at(terminal, 1, 4)->scalar == 'C');
+    write_text(terminal, "\x1b[2'~");
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == 'c');
+    CHECK(term_cell_at(terminal, 0, 6)->scalar == ' ');
+    term_free(terminal);
+
+    terminal = make_terminal(8, 1);
+    write_text(terminal, "abcdefgh\x1b[1;1H\x1b""6");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == ' ');
+    CHECK(term_cell_at(terminal, 0, 1)->scalar == 'a');
+    term_free(terminal);
+
+    terminal = make_terminal(8, 1);
+    write_text(terminal, "abcdefgh\x1b[1;8H\x1b""9");
+    CHECK(term_cell_at(terminal, 0, 6)->scalar == 'h');
+    CHECK(term_cell_at(terminal, 0, 7)->scalar == ' ');
+    term_free(terminal);
+}
+
 static void test_left_right_margin_partial_scrolling(void)
 {
     TermTerminal *terminal = make_terminal(8, 3);
@@ -1084,6 +1111,7 @@ int main(void)
     test_reverse_wrap_requires_wrapped_previous_line();
     test_wrapped_lines_copy_as_one_logical_line();
     test_left_right_margins();
+    test_column_insert_delete_and_indexing();
     test_horizontal_column_shifting();
     test_left_right_margin_partial_scrolling();
     test_private_mode_save_restore_and_report();

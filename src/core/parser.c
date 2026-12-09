@@ -179,11 +179,17 @@ static void parser_escape_final(TermTerminal *terminal, uint8_t byte)
         case '_':
             parser_enter_string(terminal, TERM_PARSER_STRING_APC);
             return;
+        case '6':
+            terminal_back_index(terminal);
+            break;
         case '7':
             terminal_save_cursor(terminal);
             break;
         case '8':
             terminal_restore_cursor(terminal);
+            break;
+        case '9':
+            terminal_forward_index(terminal);
             break;
         case 'D':
             terminal_line_feed(terminal);

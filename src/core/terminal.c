@@ -1693,6 +1693,16 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             terminal->events |= TERM_EVENT_CURSOR_CHANGED;
         }
         break;
+    case '}':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '\'') {
+            grid_shift_columns_at(terminal, first, false, terminal->cursor.column);
+        }
+        break;
+    case '~':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '\'') {
+            grid_shift_columns_at(terminal, first, true, terminal->cursor.column);
+        }
+        break;
     case 'p':
         if (terminal->parser.private_marker == '?' &&
             terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {

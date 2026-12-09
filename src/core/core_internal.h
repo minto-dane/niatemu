@@ -299,6 +299,9 @@ void grid_insert_cells(TermTerminal *terminal, uint16_t amount);
 void grid_delete_cells(TermTerminal *terminal, uint16_t amount);
 void grid_erase_cells(TermTerminal *terminal, uint16_t amount);
 void grid_shift_columns(TermTerminal *terminal, uint16_t amount, bool left);
+void grid_shift_columns_at(TermTerminal *terminal, uint16_t amount, bool left, uint16_t first_column);
+void terminal_back_index(TermTerminal *terminal);
+void terminal_forward_index(TermTerminal *terminal);
 void grid_normalize_wide_row(TermTerminal *terminal, uint16_t row);
 
 #endif
