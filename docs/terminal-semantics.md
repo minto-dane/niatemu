@@ -195,3 +195,5 @@ Private mode 1041 selects the target for mouse-selection ownership: reset uses t
 XTMARGINS (`CSI > Pm e` / `CSI ? e`) controls carriage-return behavior with left/right margins. The implementation follows xterm's default option mask 7: bit 1 returns to the left margin when the cursor is at or beyond it, bit 2 returns to column one when the cursor is past the right margin, and bit 4 makes horizontal margin checks independent of vertical margins. Explicit zero clears the mask, nonzero parameters are ORed, an omitted parameter restores the default mask, and queries report `CSI > 0 ; options e`.
 
 Private modes 1020-1023 are read-only Unicode width capability reports. This implementation reports UTF-8 mode set, CJK-width override reset, emoji width set, and private-use width set, matching the implementation's utf8proc width behavior. Attempts to set or reset these modes do not mutate terminal state.
+
+DECRQDE reports the single-page displayed extent as rows, columns, and zero origin/page coordinates. DECREQTPARM supports requests 0 and 1 and reports the VT100-compatible no-parity, 8-bit, 38400-baud parameter form documented by xterm.

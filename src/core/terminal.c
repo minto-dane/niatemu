@@ -2611,6 +2611,11 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {
             TermRect rect;
             if (parse_rectangle(terminal, 0, &rect)) rectangle_copy(terminal, &rect);
+        } else if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '"') {
+            char response[64];
+            int length = snprintf(response, sizeof(response), "\x1b[%u;%u;0;0;0"w",
+                                  (unsigned)terminal->rows, (unsigned)terminal->columns);
+            if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
         }
         break;
     case 'x':
@@ -2620,6 +2625,11 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             if (parse_rectangle(terminal, 1, &rect)) rectangle_fill(terminal, &rect, scalar, false);
         } else if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '*') {
             terminal->decsace = (uint8_t)param_or(terminal, 0, 0);
+        } else if (terminal->parser.intermediate_count == 0 && param_or(terminal, 0, 0) <= 1) {
+            char response[64];
+            int length = snprintf(response, sizeof(response), "\x1b[%u;1;1;1;1;1;0x",
+                                  (unsigned)(param_or(terminal, 0, 0) + 2u));
+            if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
         }
         break;
     case 'z':
