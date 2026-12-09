@@ -828,6 +828,23 @@ static void test_horizontal_column_shifting(void)
     term_free(terminal);
 }
 
+static void test_sgr_push_pop_stack(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    write_text(terminal, "\x1b[1m\x1b[#{\x1b[0m\x1b[#}A");
+    CHECK((term_cell_at(terminal, 0, 0)->attrs & TERM_ATTR_BOLD) != 0);
+
+    write_text(terminal, "\x1b[2;1H\x1b[22m\x1b[3m\x1b[31m\x1b[30#{\x1b[23m\x1b[32m\x1b[#}B");
+    const TermCell *cell = term_cell_at(terminal, 1, 0);
+    CHECK(cell->scalar == 'B');
+    CHECK(cell->foreground.kind == TERM_COLOR_INDEXED && cell->foreground.index == 1);
+    CHECK((cell->attrs & TERM_ATTR_ITALIC) == 0);
+
+    write_text(terminal, "\x1b[1;2H\x1b[1\"q\x1b[0mC");
+    CHECK((term_cell_at(terminal, 0, 1)->attrs & TERM_ATTR_PROTECTED) != 0);
+    term_free(terminal);
+}
+
 static void test_column_insert_delete_and_indexing(void)
 {
     TermTerminal *terminal = make_terminal(8, 2);
@@ -1130,6 +1147,7 @@ int main(void)
     test_reverse_wrap_requires_wrapped_previous_line();
     test_wrapped_lines_copy_as_one_logical_line();
     test_left_right_margins();
+    test_sgr_push_pop_stack();
     test_protected_selective_erase();
     test_column_insert_delete_and_indexing();
     test_horizontal_column_shifting();

@@ -80,6 +80,10 @@ Implemented mode-sensitive behavior includes autowrap, insert mode, origin mode,
 
 `CSI Ps SP @` (SL) and `CSI Ps SP A` (SR) shift the columns inside the active left/right and top/bottom margins. Following xterm's ISO-6429 behavior, the operation is ignored when the cursor is outside either marginal region, the cursor itself is not moved, and vacated cells use the current rendition. Wide-cell pairs broken at a margin boundary are normalized rather than left half-valid.
 
+## SGR rendition stack
+
+`CSI # {` (XTPUSHSGR) saves the current rendition on a ten-level LIFO stack. Optional parameters select bold, faint, italic, underline, blink, inverse, invisible/conceal, strike-through, double-underline, foreground color, or background color; omitted parameters save the complete rendition. `CSI # }` and `CSI # q` (XTPOPSGR) restore only the selected components from the most recent save. DECSCA protection is intentionally not part of SGR reset or the rendition stack because it is a character-erasure protection state rather than a video rendition.
+
 ## DEC column operations
 
 `CSI Ps ' }` (DECIC) and `CSI Ps ' ~` (DECDC) insert or delete columns at the cursor column across the vertical margin region. `ESC 6` (DECBI) and `ESC 9` (DECFI) normally move the cursor one column; at the corresponding margin they instead shift the marginal column region horizontally. As with ISO SL/SR, these operations are ignored when the cursor row lies outside the vertical margins, and broken wide-cell pairs are normalized at margin boundaries.

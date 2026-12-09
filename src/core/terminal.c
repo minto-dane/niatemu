@@ -1185,12 +1185,70 @@ static void apply_underline_style(TermTerminal *terminal, const TermCsiParam *pa
     else terminal->pen.attrs |= TERM_ATTR_UNDERLINE;
 }
 
+static uint16_t protection_attribute_only(uint16_t attrs)
+{
+    return attrs & (uint16_t)TERM_ATTR_PROTECTED;
+}
+
+static void reset_pen_rendition(TermTerminal *terminal)
+{
+    terminal->pen.attrs = protection_attribute_only(terminal->pen.attrs);
+    terminal->pen.foreground.kind = TERM_COLOR_DEFAULT;
+    terminal->pen.background.kind = TERM_COLOR_DEFAULT;
+}
+
+static void push_sgr(TermTerminal *terminal)
+{
+    if (terminal->sgr_stack_count >= TERM_SGR_STACK_SIZE) return;
+    TermSavedSgr *slot = &terminal->sgr_stack[terminal->sgr_stack_count++];
+    slot->attrs = terminal->pen.attrs;
+    slot->foreground = terminal->pen.foreground;
+    slot->background = terminal->pen.background;
+    slot->mask = 0xffffffffu;
+    slot->save_foreground = true;
+    slot->save_background = true;
+
+    if (terminal->parser.param_count != 0 &&
+        !(terminal->parser.param_count == 1 && !terminal->parser.params[0].present)) {
+        slot->mask = 0;
+        slot->save_foreground = false;
+        slot->save_background = false;
+        for (unsigned i = 0; i < terminal->parser.param_count; i++) {
+            uint16_t value = param_raw(terminal, i);
+            if (value == 1) slot->mask |= TERM_ATTR_BOLD;
+            else if (value == 2) slot->mask |= TERM_ATTR_FAINT;
+            else if (value == 3) slot->mask |= TERM_ATTR_ITALIC;
+            else if (value == 4) slot->mask |= TERM_ATTR_UNDERLINE;
+            else if (value == 5) slot->mask |= TERM_ATTR_BLINK;
+            else if (value == 7) slot->mask |= TERM_ATTR_INVERSE;
+            else if (value == 8) slot->mask |= TERM_ATTR_CONCEAL;
+            else if (value == 9) slot->mask |= TERM_ATTR_STRIKE;
+            else if (value == 10) slot->save_foreground = true;
+            else if (value == 11) slot->save_background = true;
+            else if (value == 21) slot->mask |= TERM_ATTR_UNDERLINE_DOUBLE;
+            else if (value == 30) slot->save_foreground = true;
+            else if (value == 31) slot->save_background = true;
+        }
+    }
+}
+
+static void pop_sgr(TermTerminal *terminal)
+{
+    if (terminal->sgr_stack_count == 0) return;
+    TermSavedSgr *slot = &terminal->sgr_stack[--terminal->sgr_stack_count];
+    uint16_t protected_attr = terminal->pen.attrs & (uint16_t)TERM_ATTR_PROTECTED;
+    terminal->pen.attrs = (uint16_t)((terminal->pen.attrs & (uint16_t)~slot->mask) |
+                                    (slot->attrs & (uint16_t)slot->mask));
+    terminal->pen.attrs = (uint16_t)((terminal->pen.attrs & (uint16_t)~TERM_ATTR_PROTECTED) | protected_attr);
+    if (slot->save_foreground) terminal->pen.foreground = slot->foreground;
+    if (slot->save_background) terminal->pen.background = slot->background;
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED;
+}
+
 static void apply_sgr(TermTerminal *terminal)
 {
     if (terminal->parser.param_count == 0) {
-        terminal->pen.attrs = TERM_ATTR_NONE;
-        terminal->pen.foreground.kind = TERM_COLOR_DEFAULT;
-        terminal->pen.background.kind = TERM_COLOR_DEFAULT;
+        reset_pen_rendition(terminal);
         terminal->events |= TERM_EVENT_SCREEN_CHANGED;
         return;
     }
@@ -1198,9 +1256,7 @@ static void apply_sgr(TermTerminal *terminal)
     for (unsigned i = 0; i < terminal->parser.param_count; i++) {
         uint16_t value = param_raw(terminal, i);
         if (value == 0) {
-            terminal->pen.attrs = TERM_ATTR_NONE;
-            terminal->pen.foreground.kind = TERM_COLOR_DEFAULT;
-            terminal->pen.background.kind = TERM_COLOR_DEFAULT;
+            reset_pen_rendition(terminal);
         } else if (value == 1) terminal->pen.attrs |= TERM_ATTR_BOLD;
         else if (value == 2) terminal->pen.attrs |= TERM_ATTR_FAINT;
         else if (value == 3) terminal->pen.attrs |= TERM_ATTR_ITALIC;
@@ -1750,11 +1806,20 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             uint16_t protection = param_or(terminal, 0, 0);
             if (protection == 1) terminal->pen.attrs |= TERM_ATTR_PROTECTED;
             else terminal->pen.attrs &= (uint16_t)~TERM_ATTR_PROTECTED;
+        } else if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '#') {
+            pop_sgr(terminal);
+        }
+        break;
+    case '{':
+        if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '#') {
+            push_sgr(terminal);
         }
         break;
     case '}':
         if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '\'') {
             grid_shift_columns_at(terminal, first, false, terminal->cursor.column);
+        } else if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '#') {
+            pop_sgr(terminal);
         }
         break;
     case '~':

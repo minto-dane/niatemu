@@ -87,7 +87,17 @@ typedef struct TermSavedCursor {
     TermColor background;
 } TermSavedCursor;
 
+typedef struct TermSavedSgr {
+    uint32_t mask;
+    bool save_foreground;
+    bool save_background;
+    uint16_t attrs;
+    TermColor foreground;
+    TermColor background;
+} TermSavedSgr;
+
 #define TERM_XTSAVE_SLOTS 20u
+#define TERM_SGR_STACK_SIZE 10u
 
 struct TermTerminal {
     uint16_t columns;
@@ -138,6 +148,8 @@ struct TermTerminal {
     uint16_t right_margin;
 
     TermCell pen;
+    TermSavedSgr sgr_stack[TERM_SGR_STACK_SIZE];
+    uint8_t sgr_stack_count;
     TermParser parser;
     TermGraphemeEntry graphemes[TERM_COMPOSED_POOL_SIZE];
     uint16_t grapheme_hash_buckets[TERM_COMPOSED_HASH_SIZE];
