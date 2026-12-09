@@ -1843,6 +1843,33 @@ static void rectangle_change_attributes(TermTerminal *terminal, const TermRect *
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;
 }
 
+static void cursor_set_row_absolute(TermTerminal *terminal, uint16_t row)
+{
+    terminal->cursor.row = row == 0 ? 0 : (uint16_t)(row - 1);
+    if ((terminal->modes & TERM_MODE_ORIGIN) != 0) {
+        uint32_t origin_row = (uint32_t)terminal->scroll_top + terminal->cursor.row;
+        terminal->cursor.row = origin_row > terminal->scroll_bottom ? terminal->scroll_bottom : (uint16_t)origin_row;
+    } else if (terminal->cursor.row >= terminal->rows) {
+        terminal->cursor.row = (uint16_t)(terminal->rows - 1);
+    }
+    terminal->wrap_pending = false;
+    terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+}
+
+static void cursor_set_column_absolute(TermTerminal *terminal, uint16_t column)
+{
+    terminal->cursor.column = column == 0 ? 0 : (uint16_t)(column - 1);
+    if ((terminal->modes & (TERM_MODE_ORIGIN | TERM_MODE_LEFT_RIGHT_MARGINS)) ==
+        (TERM_MODE_ORIGIN | TERM_MODE_LEFT_RIGHT_MARGINS)) {
+        uint32_t origin_column = (uint32_t)terminal->left_margin + terminal->cursor.column;
+        terminal->cursor.column = origin_column > terminal->right_margin ? terminal->right_margin : (uint16_t)origin_column;
+    } else if (terminal->cursor.column >= terminal->columns) {
+        terminal->cursor.column = (uint16_t)(terminal->columns - 1);
+    }
+    terminal->wrap_pending = false;
+    terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+}
+
 static void repeat_last_graphic(TermTerminal *terminal, uint16_t count)
 {
     if (count == 0) count = 1;
@@ -1877,16 +1904,8 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         terminal_carriage_return(terminal);
         break;
     case 'G':
-        terminal->cursor.column = first == 0 ? 0 : (uint16_t)(first - 1);
-        if ((terminal->modes & (TERM_MODE_ORIGIN | TERM_MODE_LEFT_RIGHT_MARGINS)) ==
-            (TERM_MODE_ORIGIN | TERM_MODE_LEFT_RIGHT_MARGINS)) {
-            uint32_t column = (uint32_t)terminal->left_margin + terminal->cursor.column;
-            terminal->cursor.column = column > terminal->right_margin ? terminal->right_margin : (uint16_t)column;
-        } else if (terminal->cursor.column >= terminal->columns) {
-            terminal->cursor.column = (uint16_t)(terminal->columns - 1);
-        }
-        terminal->wrap_pending = false;
-        terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+    case '`':
+        cursor_set_column_absolute(terminal, first);
         break;
     case 'H':
     case 'f': {
@@ -2044,6 +2063,15 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         }
         break;
     case 'u': terminal_restore_cursor(terminal); break;
+    case 'a':
+        cursor_forward(terminal, first);
+        break;
+    case 'd':
+        cursor_set_row_absolute(terminal, first);
+        break;
+    case 'e':
+        cursor_down(terminal, first);
+        break;
     case 'b':
         repeat_last_graphic(terminal, first);
         break;

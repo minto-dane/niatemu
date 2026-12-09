@@ -118,6 +118,23 @@ static void test_invalid_utf8_becomes_replacement(void)
     term_free(terminal);
 }
 
+static void test_ecma_horizontal_vertical_position_aliases(void)
+{
+    TermTerminal *terminal = make_terminal(10, 6);
+    write_text(terminal, "\x1b[3;4H\x1b[2`");
+    CHECK(term_cursor(terminal).row == 2);
+    CHECK(term_cursor(terminal).column == 1);
+    write_text(terminal, "\x1b[2a");
+    CHECK(term_cursor(terminal).column == 3);
+    write_text(terminal, "\x1b[3d");
+    CHECK(term_cursor(terminal).row == 2);
+    CHECK(term_cursor(terminal).column == 3);
+    write_text(terminal, "\x1b[2e");
+    CHECK(term_cursor(terminal).row == 4);
+    CHECK(term_cursor(terminal).column == 3);
+    term_free(terminal);
+}
+
 static void test_stream_rectangle_attributes_wrap_and_skip_undrawn_cells(void)
 {
     TermTerminal *terminal = make_terminal(6, 3);
@@ -1247,6 +1264,7 @@ int main(void)
     test_scrollback_is_bounded();
     test_wide_utf8();
     test_invalid_utf8_becomes_replacement();
+    test_ecma_horizontal_vertical_position_aliases();
     test_stream_rectangle_attributes_wrap_and_skip_undrawn_cells();
     test_exact_rectangle_attributes_fill_undrawn_cells();
     test_repeat_preceding_graphic();
