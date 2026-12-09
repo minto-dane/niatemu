@@ -158,6 +158,13 @@ if sdl3.found() and fcft.found() and pixman.found()
   )
   test('font broker instantiates new faces after sandboxing', font_broker_test)
 
+  split_layout_test = executable('split-layout-test',
+    'tests/split_layout_test.c',
+    'src/platform/split_layout.c',
+    include_directories: core_inc,
+  )
+  test('split layout tree geometry and contraction', split_layout_test)
+
   python3_prog = find_program('python3', required: false)
   xdotool_prog = find_program('xdotool', required: false)
   xsel_prog = find_program('xsel', required: false)
