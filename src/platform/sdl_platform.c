@@ -750,6 +750,21 @@ static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *
     return SDL_RenderPresent(presenter->renderer);
 }
 
+static uint32_t blink_event_type = 0;
+
+static Uint32 blink_timer_callback(void *userdata, SDL_TimerID timer_id, Uint32 interval)
+{
+    (void)userdata;
+    (void)timer_id;
+    if (blink_event_type != 0) {
+        SDL_Event event;
+        SDL_zero(event);
+        event.type = blink_event_type;
+        (void)SDL_PushEvent(&event);
+    }
+    return interval;
+}
+
 static void wake_sdl_event_loop(void *userdata)
 {
     uint32_t event_type = *(uint32_t *)userdata;
@@ -854,7 +869,9 @@ int aegis_platform_run(int argc, char **argv)
     }
     (void)SDL_StartTextInput(window);
 
-    uint32_t pty_event_type = SDL_RegisterEvents(1);
+    uint32_t registered_event_base = SDL_RegisterEvents(2);
+    uint32_t pty_event_type = registered_event_base;
+    blink_event_type = registered_event_base == (uint32_t)-1 ? 0 : registered_event_base + 1u;
     PtyStream *stream = calloc(1, sizeof(*stream));
     PtyReader reader = {0};
     if (pty_event_type == (uint32_t)-1 || stream == NULL) {
@@ -880,9 +897,12 @@ int aegis_platform_run(int argc, char **argv)
         term_free(terminal);
         return 1;
     }
+    SDL_TimerID blink_timer = blink_event_type != 0 ? SDL_AddTimer(500, blink_timer_callback, NULL) : 0;
+
     SandboxResult sandbox_result = platform_sandbox_enter();
     if (sandbox_result == SANDBOX_FAILED) {
         fprintf(stderr, "required platform sandbox could not be enabled\n");
+        if (blink_timer != 0) (void)SDL_RemoveTimer(blink_timer);
         pty_reader_stop(&reader);
         free(stream);
         presenter_destroy(&presenter);
@@ -906,6 +926,7 @@ int aegis_platform_run(int argc, char **argv)
     SearchState search = {0};
     bool ime_key_suppresses_text = false;
     unsigned bell_flash_frames = 0;
+    bool blink_visible = true;
     HyperlinkPrompt hyperlink_prompt = {0};
     while (running) {
         SDL_Event event;
@@ -914,7 +935,11 @@ int aegis_platform_run(int argc, char **argv)
             if (!have_event) {
                 break;
             }
-            if (event.type == SDL_EVENT_QUIT) {
+            if (event.type == blink_event_type && blink_event_type != 0) {
+                blink_visible = !blink_visible;
+                term_renderer_set_blink_visible(renderer, blink_visible);
+                dirty = true;
+            } else if (event.type == SDL_EVENT_QUIT) {
                 running = false;
             } else if (event.type == SDL_EVENT_TEXT_INPUT) {
                 if (search.active) {
@@ -1243,6 +1268,7 @@ int aegis_platform_run(int argc, char **argv)
         }
     }
 
+    if (blink_timer != 0) (void)SDL_RemoveTimer(blink_timer);
     pty_reader_stop(&reader);
     free(stream);
     presenter_destroy(&presenter);

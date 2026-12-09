@@ -719,12 +719,18 @@ static void test_cursor_vertical_movement_ignores_scroll_region_without_origin_m
 static void test_decscusr_cursor_style(void)
 {
     TermTerminal *terminal = make_terminal(8, 2);
+    CHECK(term_cursor_blink(terminal));
     write_text(terminal, "\x1b[5 q");
     CHECK(term_cursor_style(terminal) == TERM_CURSOR_BAR);
+    CHECK(term_cursor_blink(terminal));
     write_text(terminal, "\x1b[4 q");
     CHECK(term_cursor_style(terminal) == TERM_CURSOR_UNDERLINE);
+    CHECK(!term_cursor_blink(terminal));
     write_text(terminal, "\x1b[2 q");
     CHECK(term_cursor_style(terminal) == TERM_CURSOR_BLOCK);
+    CHECK(!term_cursor_blink(terminal));
+    write_text(terminal, "\x1b[1 q");
+    CHECK(term_cursor_blink(terminal));
     term_free(terminal);
 }
 
@@ -1181,7 +1187,7 @@ static void test_decrqss_reports_exact_state(void)
     const uint8_t expected[] =
         "\x1bP1$r1;2r\x1b\\"
         "\x1bP1$r0m\x1b\\"
-        "\x1bP1$r2 q\x1b\\"
+        "\x1bP1$r1 q\x1b\\"
         "\x1bP1$r>1;2m\x1b\\"
         "\x1bP1$r>4f\x1b\\"
         "\x1bP0$r\x1b\\";

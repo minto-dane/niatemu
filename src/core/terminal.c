@@ -110,6 +110,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     }
 
     terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE;
+    terminal->cursor_blink = true;
     for (unsigned category = 0; category < 8u; category++) {
         terminal->modify_key_modes[category] = category == 1u || category == 2u ? 2 : 0;
     }
@@ -945,6 +946,11 @@ TermCursorStyle term_cursor_style(const TermTerminal *terminal)
     return terminal == NULL ? TERM_CURSOR_BLOCK : terminal->cursor_style;
 }
 
+bool term_cursor_blink(const TermTerminal *terminal)
+{
+    return terminal == NULL || terminal->cursor_blink;
+}
+
 const char *term_title(const TermTerminal *terminal)
 {
     return terminal == NULL ? "" : terminal->title;
@@ -1291,6 +1297,7 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal->decsace = 0;
     reset_key_modifier_state(terminal);
     terminal->cursor_style = TERM_CURSOR_BLOCK;
+    terminal->cursor_blink = true;
     for (unsigned set = 0; set < 4u; set++) terminal->gsets[set] = 'B';
     terminal->gl_charset = 0;
     terminal->single_shift = 0;
@@ -2489,6 +2496,7 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             if (style == 3 || style == 4) terminal->cursor_style = TERM_CURSOR_UNDERLINE;
             else if (style == 5 || style == 6) terminal->cursor_style = TERM_CURSOR_BAR;
             else terminal->cursor_style = TERM_CURSOR_BLOCK;
+            terminal->cursor_blink = style == 0 || style == 1 || style == 3 || style == 5;
             terminal->events |= TERM_EVENT_CURSOR_CHANGED;
         } else if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '"') {
             uint16_t protection = param_or(terminal, 0, 0);
@@ -2648,8 +2656,9 @@ void terminal_execute_dcs(TermTerminal *terminal, const uint8_t *bytes, size_t l
     } else if (dcs_equals(query, query_length, "m")) {
         format_sgr_reply(terminal, payload, sizeof(payload));
     } else if (dcs_equals(query, query_length, " q")) {
-        unsigned style = terminal->cursor_style == TERM_CURSOR_UNDERLINE ? 4u :
-                         terminal->cursor_style == TERM_CURSOR_BAR ? 6u : 2u;
+        unsigned style = terminal->cursor_style == TERM_CURSOR_UNDERLINE ? (terminal->cursor_blink ? 3u : 4u) :
+                         terminal->cursor_style == TERM_CURSOR_BAR ? (terminal->cursor_blink ? 5u : 6u) :
+                         (terminal->cursor_blink ? 1u : 2u);
         snprintf(payload, sizeof(payload), "%u q", style);
     } else if (dcs_equals(query, query_length, "t")) {
         snprintf(payload, sizeof(payload), "%ut", terminal->rows);

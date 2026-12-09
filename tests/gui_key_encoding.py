@@ -280,6 +280,42 @@ def run_alternate_scroll_case(application: Path) -> None:
                 process.wait(timeout=1.0)
 
 
+
+def run_blink_case(application: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="aegis-blinktest-") as directory:
+        root = Path(directory)
+        script = root / "write-blink.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            "printf '\\033[5mB'\n"
+            "sleep 5\n"
+        )
+        script.chmod(0o700)
+        process = subprocess.Popen(
+            [str(application), str(script)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            window = activate_window()
+            screenshots = []
+            for index in range(3):
+                screenshot = root / f"window-{index}.png"
+                subprocess.run(["import", "-window", window, str(screenshot)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                screenshots.append(screenshot.read_bytes())
+                time.sleep(0.6)
+            if screenshots[0] == screenshots[1] == screenshots[2]:
+                raise AssertionError("blink rendering: three timed screenshots were identical")
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=1.0)
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: gui_key_encoding.py /path/to/aegis-term", file=sys.stderr)
@@ -319,10 +355,17 @@ def main() -> int:
         run_alternate_scroll_case(application)
     except Exception as error:
         failures.append(str(error))
+    if shutil.which("import") is None:
+        failures.append("blink rendering: ImageMagick import is unavailable")
+    else:
+        try:
+            run_blink_case(application)
+        except Exception as error:
+            failures.append(str(error))
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print(f"GUI behavior passed ({len(CASES)} key cases plus OSC 52, dynamic color, DECCOLM, and alternate scroll)")
+    print(f"GUI behavior passed ({len(CASES)} key cases plus OSC 52, dynamic color, DECCOLM, alternate scroll, and blink)")
     return 0
 
 

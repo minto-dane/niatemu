@@ -95,6 +95,20 @@ int main(void)
     unsigned long faint_brightness = pixel_brightness_sum(term_renderer_pixels(renderer), pixel_count);
     CHECK(faint_brightness < normal_brightness);
 
+    const char steady_cursor[] = "\x1b[2 q";
+    CHECK(term_write(terminal, (const uint8_t *)steady_cursor, strlen(steady_cursor)) == strlen(steady_cursor));
+    CHECK(term_renderer_draw(renderer, terminal));
+    memcpy(before, term_renderer_pixels(renderer), pixel_count * sizeof(uint32_t));
+    term_renderer_set_blink_visible(renderer, false);
+    CHECK(term_renderer_draw(renderer, terminal));
+    CHECK(pixels_equal(before, term_renderer_pixels(renderer), pixel_count));
+    const char blinking_cursor[] = "\x1b[1 q";
+    CHECK(term_write(terminal, (const uint8_t *)blinking_cursor, strlen(blinking_cursor)) == strlen(blinking_cursor));
+    CHECK(term_renderer_draw(renderer, terminal));
+    CHECK(!pixels_equal(before, term_renderer_pixels(renderer), pixel_count));
+    term_renderer_set_blink_visible(renderer, true);
+    CHECK(term_renderer_draw(renderer, terminal));
+
     const char reverse_input[] = "\x1b[?5h";
     CHECK(term_write(terminal, (const uint8_t *)reverse_input, strlen(reverse_input)) == strlen(reverse_input));
     CHECK(term_renderer_draw(renderer, terminal));

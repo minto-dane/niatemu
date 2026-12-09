@@ -143,6 +143,7 @@ struct TermTerminal {
     uint8_t format_key_modes[8];
     uint8_t xt_saved_modes[TERM_XTSAVE_SLOTS];
     TermCursorStyle cursor_style;
+    bool cursor_blink;
     uint8_t gsets[4];
     uint8_t gl_charset;
     uint8_t single_shift;

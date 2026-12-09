@@ -32,8 +32,10 @@ struct TermRenderer {
     uint16_t cache_scroll_offset;
     uint8_t cache_cursor_style;
     bool cache_cursor_visible;
+    bool cache_cursor_blink;
     bool cache_reverse_video;
     bool reverse_video;
+    bool blink_visible;
     bool overlay_dirty;
 };
 
@@ -173,6 +175,7 @@ TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, cons
     renderer->cell_height = renderer->font->height > 0 ? renderer->font->height : 16;
     renderer->baseline = renderer->font->ascent;
     warm_font_fallback(renderer);
+    renderer->blink_visible = true;
     renderer->columns = columns;
     renderer->rows = rows;
     renderer->cell_cache = calloc((size_t)columns * rows, sizeof(TermCell));
@@ -222,6 +225,15 @@ void term_renderer_set_color_state(TermRenderer *renderer, const uint8_t foregro
 void term_renderer_invalidate(TermRenderer *renderer)
 {
     if (renderer != NULL) {
+        renderer->cache_valid = false;
+    }
+}
+
+void term_renderer_set_blink_visible(TermRenderer *renderer, bool visible)
+{
+    if (renderer == NULL) return;
+    if (renderer->blink_visible != visible) {
+        renderer->blink_visible = visible;
         renderer->cache_valid = false;
     }
 }
@@ -553,12 +565,14 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
     bool reverse_video = renderer->reverse_video;
     TermCellPoint cursor = term_cursor(terminal);
     bool cursor_visible = scroll_offset == 0 && (term_modes(terminal) & TERM_MODE_CURSOR_VISIBLE) != 0;
+    bool cursor_blink = term_cursor_blink(terminal);
     TermCursorStyle cursor_style = term_cursor_style(terminal);
 
     if (renderer->overlay_dirty || !renderer->cache_valid ||
         renderer->cache_scroll_offset != scroll_offset ||
         renderer->cache_cursor_style != (uint8_t)cursor_style ||
         renderer->cache_cursor_visible != cursor_visible ||
+        renderer->cache_cursor_blink != cursor_blink ||
         renderer->cache_reverse_video != reverse_video) {
         renderer->cache_valid = false;
         renderer->overlay_dirty = false;
@@ -605,7 +619,8 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
             fill_cell(renderer, x, y, cell_pixel_width, renderer->cell_height, background);
 
             if (!cell->continuation && cell->scalar >= 0x20 && cell->scalar != 0x7f &&
-                (cell->attrs & TERM_ATTR_CONCEAL) == 0 && cell->scalar != ' ') {
+                (cell->attrs & TERM_ATTR_CONCEAL) == 0 &&
+                ((cell->attrs & TERM_ATTR_BLINK) == 0 || renderer->blink_visible) && cell->scalar != ' ') {
                 draw_cell_text(renderer, terminal, cell, x, y, cell_pixel_width, foreground);
             }
 
@@ -630,11 +645,13 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
     renderer->cache_scroll_offset = scroll_offset;
     renderer->cache_cursor_style = (uint8_t)cursor_style;
     renderer->cache_cursor_visible = cursor_visible;
+    renderer->cache_cursor_blink = cursor_blink;
     renderer->cache_reverse_video = reverse_video;
 
     int cursor_x = (int)cursor.column * renderer->cell_width;
     int cursor_y = (int)cursor.row * renderer->cell_height;
-    if (scroll_offset == 0 && (term_modes(terminal) & TERM_MODE_CURSOR_VISIBLE) != 0) {
+    if (scroll_offset == 0 && (term_modes(terminal) & TERM_MODE_CURSOR_VISIBLE) != 0 &&
+        (!cursor_blink || renderer->blink_visible)) {
         pixman_color_t cursor_color = rgb_color(renderer->cursor_rgb[0], renderer->cursor_rgb[1], renderer->cursor_rgb[2]);
         TermCursorStyle style = term_cursor_style(terminal);
         if (style == TERM_CURSOR_UNDERLINE) {

@@ -186,6 +186,7 @@ unsigned term_modify_other_keys_ignore(const TermTerminal *terminal);
 unsigned term_format_other_keys(const TermTerminal *terminal);
 TermScreen term_screen(const TermTerminal *terminal);
 TermCursorStyle term_cursor_style(const TermTerminal *terminal);
+bool term_cursor_blink(const TermTerminal *terminal);
 const char *term_title(const TermTerminal *terminal);
 void term_set_initial_colors(TermTerminal *terminal, const uint8_t foreground[3], const uint8_t background[3],
                              const uint8_t (*palette16)[3]);
