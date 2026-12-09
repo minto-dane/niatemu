@@ -10,6 +10,10 @@ This document is the authoritative meaning of the terminal core. Tests must asse
 - A cursor position is always inside the screen unless the terminal is in wrap-pending state.
 - Wrap-pending means the next printable glyph starts a new line before being written.
 
+## Cursor save/restore semantics
+
+`ESC 7`/`ESC 8` and the ANSI-compatible `CSI s`/`CSI u` forms save and restore more than the cursor coordinate. Following the VT420/xterm semantics, the saved state includes the cursor position, pending-wrap flag, origin-mode state, active graphic rendition attributes, foreground/background colors, and the implemented G0/G1 charset selections. Saved cursor state is independent for the normal and alternate screens. Restore after resize clamps the coordinate to the current grid. Restoring without a previous save resets the implemented rendition and charset state to defaults. Hyperlink attachment is intentionally not part of this state because OSC 8 metadata is not an SGR rendition attribute.
+
 ## Input model
 
 Input is a byte stream from a PTY. C0 controls may occur between bytes of printable text. Invalid UTF-8 produces U+FFFD. UTF-8 decoding rejects overlong forms, surrogates, and values above U+10FFFF.
@@ -67,6 +71,10 @@ Mode state is explicit. Initially autowrap and cursor visibility are enabled. Pr
 The parser consumes CSI/OSC/DCS/APC/PM/SOS sequences as bounded strings or parameter/intermediate sequences. Malformed CSI sequences are ignored without discarding unrelated later printable input. Empty and colon-separated CSI subparameters retain distinct meanings where terminal semantics require them.
 
 Implemented mode-sensitive behavior includes autowrap, insert mode, origin mode, application cursor keys, cursor visibility/style, focus reporting, bracketed paste, mouse reporting, configurable tab stops, and DEC special graphics. OSC title changes are bounded and sanitized; clipboard-writing OSC sequences are not implicitly trusted.
+
+## Character set and shift semantics
+
+The core implements the VT locking shifts `SI`/`SO` (LS0/LS1), `ESC n`/`ESC o` (LS2/LS3), single shifts `ESC N`/`ESC O` (SS2/SS3), and four G-set designations using `ESC (`, `ESC )`, `ESC *`, and `ESC +`. DEC special graphics (`0`) and ASCII (`B`) are implemented; other national replacement character sets are consumed as unsupported designations rather than misinterpreted as ASCII. Because terminal input is UTF-8, the charset state applies to GL text bytes. GR/8-bit NRC behavior is outside the UTF-8 input model. A single shift affects exactly one subsequent GL printable scalar. Charset and locking-shift state is included in cursor save/restore state.
 
 ## Unicode grapheme semantics
 

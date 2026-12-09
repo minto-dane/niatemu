@@ -74,6 +74,19 @@ typedef struct TermParser {
     bool string_truncated;
 } TermParser;
 
+typedef struct TermSavedCursor {
+    bool valid;
+    TermCellPoint cursor;
+    bool wrap_pending;
+    bool origin_mode;
+    uint8_t gl_charset;
+    uint8_t single_shift;
+    uint8_t gsets[4];
+    uint16_t attrs;
+    TermColor foreground;
+    TermColor background;
+} TermSavedCursor;
+
 struct TermTerminal {
     uint16_t columns;
     uint16_t rows;
@@ -97,19 +110,19 @@ struct TermTerminal {
     TermCellPoint cursor;
     TermCellPoint normal_cursor;
     TermCellPoint alternate_cursor;
-    TermCellPoint saved_cursor;
+    TermSavedCursor saved_normal;
+    TermSavedCursor saved_alternate;
     bool wrap_pending;
     bool normal_wrap_pending;
     bool alternate_wrap_pending;
-    bool saved_wrap_pending;
     uint32_t modes;
     int8_t modify_key_modes[8];
     uint8_t modify_key_ignore[8];
     uint8_t format_key_modes[8];
     TermCursorStyle cursor_style;
-    uint8_t g0_charset;
-    uint8_t g1_charset;
-    bool shift_g1;
+    uint8_t gsets[4];
+    uint8_t gl_charset;
+    uint8_t single_shift;
     uint8_t tab_stops[1024u / 8u];
     bool ambiguous_width_wide;
     uint16_t scroll_top;

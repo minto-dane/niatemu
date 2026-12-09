@@ -650,6 +650,55 @@ static void test_modify_other_keys_encoding(void)
     CHECK(memcmp(encoded, "\x1b[97;3u", length) == 0);
 }
 
+static void test_charset_locking_and_single_shifts(void)
+{
+    TermTerminal *terminal = make_terminal(10, 3);
+    write_text(terminal, "\033)0\016q\017q");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 0x2500u);
+    CHECK(term_cell_at(terminal, 0, 1)->scalar == 'q');
+    term_free(terminal);
+
+    terminal = make_terminal(10, 3);
+    write_text(terminal, "\033*0\033Nqq");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 0x2500u);
+    CHECK(term_cell_at(terminal, 0, 1)->scalar == 'q');
+    term_free(terminal);
+
+    terminal = make_terminal(10, 3);
+    write_text(terminal, "\033+0\033Oqq");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 0x2500u);
+    CHECK(term_cell_at(terminal, 0, 1)->scalar == 'q');
+    term_free(terminal);
+
+    terminal = make_terminal(10, 3);
+    write_text(terminal, "\033)0\016\0337\017\033)B\0338q");
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 0x2500u);
+    term_free(terminal);
+}
+
+static void test_save_restore_restores_rendition_and_origin_mode(void)
+{
+    TermTerminal *terminal = make_terminal(10, 5);
+    write_text(terminal, "\x1b[2;3H\x1b[1;31m\0337");
+    write_text(terminal, "\x1b[0m\x1b[1;1H");
+    write_text(terminal, "\0338X");
+    const TermCell *cell = term_cell_at(terminal, 1, 2);
+    CHECK(cell != NULL && cell->scalar == 'X');
+    CHECK((cell->attrs & TERM_ATTR_BOLD) != 0);
+    CHECK(cell->foreground.kind == TERM_COLOR_INDEXED && cell->foreground.index == 1);
+    CHECK(term_cursor(terminal).row == 1);
+    CHECK(term_cursor(terminal).column == 3);
+    term_free(terminal);
+
+    terminal = make_terminal(10, 5);
+    write_text(terminal, "\x1b[2;4r\x1b[?6h\0337\x1b[?6l\0338\x1b[1;1HA");
+    cell = term_cell_at(terminal, 1, 0);
+    const TermCell *top = term_cell_at(terminal, 0, 0);
+    CHECK(cell != NULL && cell->scalar == 'A');
+    CHECK(top == NULL || top->scalar != 'A');
+    term_free(terminal);
+}
+
 static void test_key_category_modifier_encoding(void)
 {
     uint8_t encoded[64];
@@ -864,6 +913,8 @@ int main(void)
     test_output_overflow_drops_whole_response_not_partial_sequence();
     test_clipboard_and_hyperlink_osc_are_not_trusted();
     test_modify_other_keys_encoding();
+    test_charset_locking_and_single_shifts();
+    test_save_restore_restores_rendition_and_origin_mode();
     test_key_category_modifier_encoding();
     test_xtmodkeys_key_categories_are_stateful();
     test_xtmodkeys_is_not_sgr_and_reports_state();

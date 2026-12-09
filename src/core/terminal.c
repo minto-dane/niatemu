@@ -65,8 +65,9 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     terminal->pen.attrs = TERM_ATTR_NONE;
     terminal->pen.foreground = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->pen.background = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
-    terminal->g0_charset = 'B';
-    terminal->g1_charset = 'B';
+    for (unsigned set = 0; set < 4u; set++) {
+        terminal->gsets[set] = 'B';
+    }
 
     terminal->grapheme_free_count = TERM_COMPOSED_POOL_SIZE;
     for (uint16_t i = 0; i < TERM_COMPOSED_POOL_SIZE; i++) {
@@ -818,23 +819,59 @@ static void tab_stops_reset(TermTerminal *terminal)
 
 void terminal_save_cursor(TermTerminal *terminal)
 {
-    terminal->saved_cursor = terminal->cursor;
-    terminal->saved_wrap_pending = terminal->wrap_pending;
+    TermSavedCursor *saved = terminal->active_screen == TERM_SCREEN_ALTERNATE
+        ? &terminal->saved_alternate
+        : &terminal->saved_normal;
+    saved->valid = true;
+    saved->cursor = terminal->cursor;
+    saved->wrap_pending = terminal->wrap_pending;
+    saved->origin_mode = (terminal->modes & TERM_MODE_ORIGIN) != 0;
+    saved->gl_charset = terminal->gl_charset;
+    saved->single_shift = terminal->single_shift;
+    memcpy(saved->gsets, terminal->gsets, sizeof(saved->gsets));
+    saved->attrs = terminal->pen.attrs;
+    saved->foreground = terminal->pen.foreground;
+    saved->background = terminal->pen.background;
 }
 
 void terminal_restore_cursor(TermTerminal *terminal)
 {
-    terminal->cursor = terminal->saved_cursor;
-    terminal->wrap_pending = terminal->saved_wrap_pending;
-    terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+    const TermSavedCursor *saved = terminal->active_screen == TERM_SCREEN_ALTERNATE
+        ? &terminal->saved_alternate
+        : &terminal->saved_normal;
+    if (!saved->valid) {
+        terminal->cursor = (TermCellPoint){0, 0};
+        terminal->wrap_pending = false;
+        terminal->modes &= (uint32_t)~TERM_MODE_ORIGIN;
+        terminal->pen.attrs = TERM_ATTR_NONE;
+        terminal->pen.foreground.kind = TERM_COLOR_DEFAULT;
+        terminal->pen.background.kind = TERM_COLOR_DEFAULT;
+        for (unsigned set = 0; set < 4u; set++) terminal->gsets[set] = 'B';
+        terminal->gl_charset = 0;
+        terminal->single_shift = 0;
+        terminal->events |= TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCREEN_CHANGED;
+        return;
+    }
+    terminal->cursor = saved->cursor;
+    clamp_cursor(terminal, &terminal->cursor);
+    terminal->wrap_pending = saved->wrap_pending;
+    if (saved->origin_mode) terminal->modes |= TERM_MODE_ORIGIN;
+    else terminal->modes &= (uint32_t)~TERM_MODE_ORIGIN;
+    terminal->gl_charset = saved->gl_charset;
+    terminal->single_shift = saved->single_shift;
+    memcpy(terminal->gsets, saved->gsets, sizeof(terminal->gsets));
+    terminal->pen.attrs = saved->attrs;
+    terminal->pen.foreground = saved->foreground;
+    terminal->pen.background = saved->background;
+    terminal->events |= TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCREEN_CHANGED;
 }
 
 void terminal_soft_reset(TermTerminal *terminal)
 {
     terminal->cursor = (TermCellPoint){0, 0};
-    terminal->saved_cursor = terminal->cursor;
+    terminal->saved_normal = (TermSavedCursor){0};
+    terminal->saved_alternate = (TermSavedCursor){0};
     terminal->wrap_pending = false;
-    terminal->saved_wrap_pending = false;
     terminal->scroll_top = 0;
     terminal->scroll_bottom = (uint16_t)(terminal->rows - 1);
     terminal_hyperlink_unref(terminal, terminal->pen.hyperlink);
@@ -845,9 +882,9 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE;
     reset_key_modifier_state(terminal);
     terminal->cursor_style = TERM_CURSOR_BLOCK;
-    terminal->g0_charset = 'B';
-    terminal->g1_charset = 'B';
-    terminal->shift_g1 = false;
+    for (unsigned set = 0; set < 4u; set++) terminal->gsets[set] = 'B';
+    terminal->gl_charset = 0;
+    terminal->single_shift = 0;
     tab_stops_reset(terminal);
     terminal->events |= TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCREEN_CHANGED;
 }

@@ -434,7 +434,12 @@ void terminal_tab(TermTerminal *terminal)
 
 void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar)
 {
-    uint8_t charset = terminal->shift_g1 ? terminal->g1_charset : terminal->g0_charset;
+    uint8_t set = terminal->gl_charset;
+    if (terminal->single_shift != 0 && scalar < 0x80u) {
+        set = terminal->single_shift;
+        terminal->single_shift = 0;
+    }
+    uint8_t charset = terminal->gsets[set & 3u];
     if (charset == '0') {
         scalar = map_dec_special_graphics(scalar);
     }

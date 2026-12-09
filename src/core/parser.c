@@ -211,6 +211,18 @@ static void parser_escape_final(TermTerminal *terminal, uint8_t byte)
         case '>':
             terminal->modes &= ~(uint32_t)TERM_MODE_APPLICATION_KEYPAD;
             break;
+        case 'n':
+            terminal->gl_charset = 2;
+            break;
+        case 'o':
+            terminal->gl_charset = 3;
+            break;
+        case 'N':
+            terminal->single_shift = 2;
+            break;
+        case 'O':
+            terminal->single_shift = 3;
+            break;
         case 'Z':
             terminal_queue_output(terminal, "\x1b[?1;2c");
             break;
@@ -222,9 +234,10 @@ static void parser_escape_final(TermTerminal *terminal, uint8_t byte)
         if (first == '#' && byte == '8') {
             fill_screen_with(terminal, 'E');
         }
-        if ((first == '(' || first == ')') && (byte == '0' || byte == 'B')) {
-            if (first == '(') terminal->g0_charset = byte;
-            else terminal->g1_charset = byte;
+        if ((byte == '0' || byte == 'B') &&
+            (first == '(' || first == ')' || first == '*' || first == '+')) {
+            unsigned set = first == '(' ? 0u : first == ')' ? 1u : first == '*' ? 2u : 3u;
+            terminal->gsets[set] = byte;
         }
         /* Other intermediate sequences are consumed even when their target
            state is not yet implemented. */
@@ -258,10 +271,10 @@ static void parser_control(TermTerminal *terminal, uint8_t byte)
         terminal_carriage_return(terminal);
         break;
     case 0x0e:
-        terminal->shift_g1 = true;
+        terminal->gl_charset = 1;
         break;
     case 0x0f:
-        terminal->shift_g1 = false;
+        terminal->gl_charset = 0;
         break;
     case 0x1b:
         terminal->parser.intermediate_count = 0;
