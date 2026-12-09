@@ -748,12 +748,14 @@ void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar)
     cell.scalar = scalar;
     cell.width = (uint8_t)width;
     cell.continuation = false;
+    cell.drawn = true;
     terminal_assign_cell(terminal, row, column, cell);
 
     if (width == 2) {
         TermCell continuation = terminal_blank_like(terminal);
         continuation.width = 0;
         continuation.continuation = true;
+        continuation.drawn = true;
         terminal_assign_cell(terminal, row, (uint16_t)(column + 1), continuation);
     }
 

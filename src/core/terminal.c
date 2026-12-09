@@ -994,6 +994,7 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal->pen.foreground = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->pen.background = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->modes = TERM_MODE_AUTOWRAP | TERM_MODE_CURSOR_VISIBLE;
+    terminal->decsace = 0;
     reset_key_modifier_state(terminal);
     terminal->cursor_style = TERM_CURSOR_BLOCK;
     for (unsigned set = 0; set < 4u; set++) terminal->gsets[set] = 'B';
@@ -1736,15 +1737,18 @@ static void rectangle_fill(TermTerminal *terminal, const TermRect *rect, uint32_
             if (width == 2 && column < rect->right) {
                 cell.scalar = scalar;
                 cell.width = 2;
+                cell.drawn = true;
                 terminal_assign_cell(terminal, row, column, cell);
                 TermCell continuation = terminal_blank_like(terminal);
                 continuation.width = 0;
                 continuation.continuation = true;
+                continuation.drawn = true;
                 terminal_assign_cell(terminal, row, (uint16_t)(column + 1u), continuation);
                 column++;
             } else {
                 cell.scalar = width == 2 ? ' ' : scalar;
                 cell.width = 1;
+                cell.drawn = true;
                 terminal_assign_cell(terminal, row, column, cell);
             }
             if (column == UINT16_MAX) break;
@@ -1808,10 +1812,22 @@ static uint16_t rectangle_attr_mask(uint16_t value)
 
 static void rectangle_change_attributes(TermTerminal *terminal, const TermRect *rect, bool reverse)
 {
-    if (terminal->decsace != 2) return;
+    bool exact = terminal->decsace == 2;
     for (uint16_t row = rect->top; row <= rect->bottom; row++) {
-        for (uint16_t column = rect->left; column <= rect->right; column++) {
+        uint16_t left = exact || row == rect->top ? rect->left : 0;
+        uint16_t right = exact || row == rect->bottom ? rect->right : (uint16_t)(terminal->columns - 1);
+        for (uint16_t column = left; column <= right; column++) {
             TermCell cell = terminal->screen[terminal_index(terminal, row, column)];
+            if (!cell.drawn) {
+                if (!exact) {
+                    if (column == UINT16_MAX) break;
+                    continue;
+                }
+                cell.scalar = ' ';
+                cell.width = 1;
+                cell.continuation = false;
+                cell.drawn = true;
+            }
             for (unsigned index = 4; index < terminal->parser.param_count; index++) {
                 uint16_t mask = rectangle_attr_mask(param_raw(terminal, index));
                 if (reverse) cell.attrs ^= mask;
@@ -1821,6 +1837,7 @@ static void rectangle_change_attributes(TermTerminal *terminal, const TermRect *
             terminal_assign_cell(terminal, row, column, cell);
             if (column == UINT16_MAX) break;
         }
+        grid_normalize_wide_row(terminal, row);
         if (row == UINT16_MAX) break;
     }
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;

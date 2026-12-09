@@ -118,6 +118,36 @@ static void test_invalid_utf8_becomes_replacement(void)
     term_free(terminal);
 }
 
+static void test_stream_rectangle_attributes_wrap_and_skip_undrawn_cells(void)
+{
+    TermTerminal *terminal = make_terminal(6, 3);
+    write_text(terminal, "AB\r\nCD");
+    write_text(terminal, "\x1b[1;1;2;2;1$r");
+    for (uint16_t column = 0; column < 2; column++) {
+        CHECK((term_cell_at(terminal, 0, column)->attrs & TERM_ATTR_BOLD) != 0);
+        CHECK((term_cell_at(terminal, 1, column)->attrs & TERM_ATTR_BOLD) != 0);
+    }
+    const TermCell *undrawn = term_cell_at(terminal, 0, 2);
+    CHECK(!undrawn->drawn);
+    CHECK((undrawn->attrs & TERM_ATTR_BOLD) == 0);
+    CHECK(term_validate_invariants(terminal));
+    term_free(terminal);
+}
+
+static void test_exact_rectangle_attributes_fill_undrawn_cells(void)
+{
+    TermTerminal *terminal = make_terminal(6, 2);
+    write_text(terminal, "A");
+    write_text(terminal, "\x1b[2*x\x1b[1;2;1;2;1$r");
+    const TermCell *filled = term_cell_at(terminal, 0, 1);
+    CHECK(filled->drawn);
+    CHECK(filled->scalar == ' ');
+    CHECK((filled->attrs & TERM_ATTR_BOLD) != 0);
+    CHECK((term_cell_at(terminal, 0, 0)->attrs & TERM_ATTR_BOLD) == 0);
+    CHECK(term_validate_invariants(terminal));
+    term_free(terminal);
+}
+
 static void test_repeat_preceding_graphic(void)
 {
     TermTerminal *terminal = make_terminal(10, 2);
@@ -1217,6 +1247,8 @@ int main(void)
     test_scrollback_is_bounded();
     test_wide_utf8();
     test_invalid_utf8_becomes_replacement();
+    test_stream_rectangle_attributes_wrap_and_skip_undrawn_cells();
+    test_exact_rectangle_attributes_fill_undrawn_cells();
     test_repeat_preceding_graphic();
     test_repeat_preceding_grapheme_cluster();
     test_device_attributes_response();

@@ -46,6 +46,7 @@ typedef struct TermCell {
     TermScalar scalar;
     uint8_t width;
     bool continuation;
+    bool drawn;
     uint16_t attrs;
     uint16_t hyperlink;
     TermColor foreground;
