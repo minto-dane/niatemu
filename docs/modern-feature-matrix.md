@@ -9,21 +9,21 @@ Sources reviewed: [WezTerm features](https://wezterm.org/features.html), [WezTer
 | multiple OS windows | WezTerm, kitty, Ghostty | implemented process-per-window (alacritty-style crash isolation) via sandboxed broker spawn, ctrl+shift+m; no shared multiplexer | done-core |
 | session files/startup layouts | kitty sessions, WezTerm multiplexing domains | bounded workspace save/restore and autosave implemented | done/basic |
 | session/tab state save and restore | partial platform-specific support in competitors; tmux-like persistence in WezTerm | full split layout tree, ratios, per-pane scrollback/cwd, titles and active tab restore implemented (v2) | done-core |
-| persistent scrollback/history export | kitty scrollback pager, WezTerm searchable scrollback | bounded plaintext scrollback snapshots and persistent history file; no pager handoff | partial |
+| persistent scrollback/history export | kitty scrollback pager, WezTerm searchable scrollback | bounded plaintext scrollback snapshots, persistent history file, pager handoff | done-core |
 | scrollback search | all serious competitors | implemented | done |
 | scrollback pager/editor handoff | kitty, Alacritty pipes | plaintext pager handoff in a new tab implemented | done/basic |
 | vi-style keyboard navigation/selection | Alacritty, kitty | bounded navigation/selection/copy subset implemented | done/basic |
 | keyboard-driven URL/text hints | Alacritty, kitty hints | visible OSC8 URL hints implemented, maximum 26 one-key labels | done/basic |
 | image protocols | kitty graphics, iTerm2 images, Sixel in WezTerm/kitty | implemented bounded subset: kitty direct-medium PNG inline with chunked transmission, scroll-anchored placement, eviction; no file medium (sandbox); Sixel implemented with streaming decoder | done-core |
-| ligatures/font features/variable fonts | Ghostty, kitty, WezTerm | partial grapheme/fallback rendering; no correct text-run shaping | critical |
+| ligatures/font features/variable fonts | Ghostty, kitty, WezTerm | implemented: HarfBuzz-shaped text runs across all scripts, ligature glyphs verified with JetBrains Mono, per-style font variants; no variable-font axes | done-core |
 | font zoom | all mainstream terminals | implemented: runtime zoom via sandboxed font broker passing read-only mmap fds | done-core |
 | configurable keybindings | kitty, Ghostty, Alacritty, WezTerm | configurable bounded action/key subset implemented | done/basic |
 | shell integration/prompt marks | kitty, Ghostty, WezTerm, modern OSC 133 ecosystem | OSC 133 prompt navigation and command-output copy implemented | done/basic |
 | notification protocols | OSC 9/777 in modern terminals; bell urgency in xterm | OSC 9/777 overlay notifications plus bell flash implemented | done/basic |
 | light/dark mode notification | Ghostty and modern mode-2031 ecosystems | mode 2031 query/report/update implemented | done/basic |
-| kitty keyboard protocol | kitty, Ghostty, WezTerm | bounded stack/query/ASCII-key subset implemented; functional keys incomplete | partial |
+| kitty keyboard protocol | kitty, Ghostty, WezTerm | implemented: full flag set (disambiguate/event types/alternate keys/all-keys/text-as-codepoints), comprehensive functional key table including keypad/media/modifier keys; exotic layout edge cases remain | done-core |
 | synchronized output | Ghostty/modern xterm ecosystem | implemented | done |
-| true color/unicode/grapheme/emoji | all modern competitors | substantially implemented; complex shaping incomplete | partial |
+| true color/unicode/grapheme/emoji | all modern competitors | implemented: true color, grapheme clusters, ZWJ emoji, combining marks, shaped runs for complex scripts | done-core |
 | hyperlinks | all modern competitors | OSC 8 plus confirmed opening implemented | done/basic |
 | mouse reporting | all modern competitors | xterm modes implemented | done/basic |
 | IME | expected in modern desktop terminals | SDL IME pipeline implemented, daemon end-to-end unverified | partial |
