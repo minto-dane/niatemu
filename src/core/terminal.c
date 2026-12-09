@@ -888,6 +888,17 @@ static void change_mode(TermTerminal *terminal, TermMode mode, bool enabled)
     else terminal->modes &= ~mask;
 }
 
+static void change_mouse_encoding_mode(TermTerminal *terminal, TermMode mode, bool enabled)
+{
+    if (!enabled) {
+        change_mode(terminal, mode, false);
+        return;
+    }
+    uint32_t all = (uint32_t)(TERM_MODE_MOUSE_UTF8 | TERM_MODE_MOUSE_SGR | TERM_MODE_MOUSE_URXVT);
+    terminal->modes &= ~all;
+    terminal->modes |= (uint32_t)mode;
+}
+
 static void set_private_mode(TermTerminal *terminal, bool enabled)
 {
     unsigned count = terminal->parser.param_count == 0 ? 1u : terminal->parser.param_count;
@@ -914,6 +925,9 @@ static void set_private_mode(TermTerminal *terminal, bool enabled)
             if (enabled) switch_screen(terminal, TERM_SCREEN_ALTERNATE, false);
             else switch_screen(terminal, TERM_SCREEN_NORMAL, false);
             break;
+        case 9:
+            change_mode(terminal, TERM_MODE_MOUSE_X10, enabled);
+            break;
         case 1000:
             change_mode(terminal, TERM_MODE_MOUSE_CLICK, enabled);
             break;
@@ -926,8 +940,17 @@ static void set_private_mode(TermTerminal *terminal, bool enabled)
         case 1004:
             change_mode(terminal, TERM_MODE_FOCUS_EVENTS, enabled);
             break;
+        case 1005:
+            change_mouse_encoding_mode(terminal, TERM_MODE_MOUSE_UTF8, enabled);
+            break;
         case 1006:
-            change_mode(terminal, TERM_MODE_MOUSE_SGR, enabled);
+            change_mouse_encoding_mode(terminal, TERM_MODE_MOUSE_SGR, enabled);
+            break;
+        case 1015:
+            change_mouse_encoding_mode(terminal, TERM_MODE_MOUSE_URXVT, enabled);
+            break;
+        case 1016:
+            change_mode(terminal, TERM_MODE_MOUSE_PIXELS, enabled);
             break;
         case 1047:
             if (enabled) {

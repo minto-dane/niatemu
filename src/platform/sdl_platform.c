@@ -1,5 +1,6 @@
 #include "core/input.h"
 #include "core/term.h"
+#include "core/unicode.h"
 #include "platform/platform.h"
 #include "platform/pty_posix.h"
 #include "render/render.h"
@@ -19,11 +20,17 @@
 
 #define MAX_SELECTION_COPY_BYTES (1024u * 1024u)
 
+#define IME_MAX_CANDIDATES 12u
+#define IME_CANDIDATE_CAPACITY 128u
+
 typedef struct ImeState {
     bool active;
     char text[512];
     int32_t start;
     int32_t length;
+    char candidates[IME_MAX_CANDIDATES][IME_CANDIDATE_CAPACITY];
+    size_t candidate_count;
+    int32_t selected_candidate;
 } ImeState;
 
 typedef struct SelectionState {
@@ -44,17 +51,52 @@ static void write_bytes(PosixPty *pty, const void *bytes, size_t length)
     }
 }
 
-static void write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardEvent *key)
+
+static bool keypad_key(uint32_t key, char *normal, char *application)
+{
+    struct KeypadMap { uint32_t key; char normal; char application; };
+    static const struct KeypadMap map[] = {
+        {SDLK_KP_0, '0', 'p'}, {SDLK_KP_1, '1', 'q'}, {SDLK_KP_2, '2', 'r'},
+        {SDLK_KP_3, '3', 's'}, {SDLK_KP_4, '4', 't'}, {SDLK_KP_5, '5', 'u'},
+        {SDLK_KP_6, '6', 'v'}, {SDLK_KP_7, '7', 'w'}, {SDLK_KP_8, '8', 'x'},
+        {SDLK_KP_9, '9', 'y'}, {SDLK_KP_PERIOD, '.', 'n'}, {SDLK_KP_COMMA, ',', 'l'},
+        {SDLK_KP_MINUS, '-', 'm'}, {SDLK_KP_PLUS, '+', 'k'}, {SDLK_KP_MULTIPLY, '*', 'j'},
+        {SDLK_KP_DIVIDE, '/', 'o'}, {SDLK_KP_ENTER, '\r', 'M'},
+    };
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        if (map[i].key == key) {
+            *normal = map[i].normal;
+            *application = map[i].application;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardEvent *key, bool *suppress_text_input)
 {
     bool ctrl = (key->mod & SDL_KMOD_CTRL) != 0;
     bool alt = (key->mod & SDL_KMOD_ALT) != 0;
     bool shift = (key->mod & SDL_KMOD_SHIFT) != 0;
 
+    char keypad_normal = 0;
+    char keypad_application = 0;
+    if (!ctrl && !alt && !shift && keypad_key(key->key, &keypad_normal, &keypad_application)) {
+        if ((term_modes(terminal) & TERM_MODE_APPLICATION_KEYPAD) != 0) {
+            char sequence[3] = {0x1b, 'O', keypad_application};
+            write_bytes(pty, sequence, sizeof(sequence));
+        } else {
+            write_bytes(pty, &keypad_normal, 1);
+        }
+        if (suppress_text_input != NULL) *suppress_text_input = true;
+        return true;
+    }
+
     if (ctrl && key->key >= SDLK_A && key->key <= SDLK_Z) {
         uint8_t value = (uint8_t)(key->key - SDLK_A + 1u);
         if (alt) write_bytes(pty, "\x1b", 1);
         write_bytes(pty, &value, 1);
-        return;
+        return true;
     }
     if (ctrl) {
         uint8_t value = 0;
@@ -69,7 +111,7 @@ static void write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardE
         if (control) {
             if (alt) write_bytes(pty, "\x1b", 1);
             write_bytes(pty, &value, 1);
-            return;
+            return true;
         }
     }
 
@@ -78,7 +120,7 @@ static void write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardE
         if (shift && value >= 'a' && value <= 'z') value = (uint8_t)(value - 'a' + 'A');
         write_bytes(pty, "\x1b", 1);
         write_bytes(pty, &value, 1);
-        return;
+        return true;
     }
 
     TermKey mapped;
@@ -110,7 +152,7 @@ static void write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardE
     case SDLK_F10: mapped = TERM_KEY_F10; break;
     case SDLK_F11: mapped = TERM_KEY_F11; break;
     case SDLK_F12: mapped = TERM_KEY_F12; break;
-    default: return;
+    default: return false;
     }
 
     uint8_t modifiers = 0;
@@ -122,12 +164,13 @@ static void write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardE
                                     (term_modes(terminal) & TERM_MODE_APPLICATION_CURSOR) != 0,
                                     encoded, sizeof(encoded));
     write_bytes(pty, encoded, length);
+    return true;
 }
 
 static unsigned mouse_reporting_modes(TermTerminal *terminal)
 {
     uint32_t modes = term_modes(terminal);
-    return modes & (TERM_MODE_MOUSE_CLICK | TERM_MODE_MOUSE_DRAG | TERM_MODE_MOUSE_ANY);
+    return modes & (TERM_MODE_MOUSE_X10 | TERM_MODE_MOUSE_CLICK | TERM_MODE_MOUSE_DRAG | TERM_MODE_MOUSE_ANY);
 }
 
 static unsigned mouse_button_code(uint8_t button)
@@ -152,25 +195,35 @@ static unsigned mouse_modifier_bits(void)
 static void report_mouse(TermTerminal *terminal, PosixPty *pty, unsigned code, float x, float y,
                          int cell_width, int cell_height, bool release)
 {
+    uint32_t modes = term_modes(terminal);
     if (mouse_reporting_modes(terminal) == 0 || cell_width <= 0 || cell_height <= 0) {
         return;
     }
-    unsigned column = (unsigned)(x / (float)cell_width) + 1u;
-    unsigned row = (unsigned)(y / (float)cell_height) + 1u;
-    if (column == 0) column = 1;
-    if (row == 0) row = 1;
-    if (column > term_columns(terminal)) column = term_columns(terminal);
-    if (row > term_rows(terminal)) row = term_rows(terminal);
-
-    char sequence[64];
-    if ((term_modes(terminal) & TERM_MODE_MOUSE_SGR) != 0) {
-        int length = snprintf(sequence, sizeof(sequence), "\x1b[<%u;%u;%u%c",
-                              code, column, row, release ? 'm' : 'M');
-        if (length > 0) write_bytes(pty, sequence, (size_t)length);
-    } else if (column <= 223 && row <= 223 && code <= 95) {
-        uint8_t packed[6] = {0x1b, '[', 'M', (uint8_t)(code + 32u), (uint8_t)(column + 32u), (uint8_t)(row + 32u)};
-        write_bytes(pty, packed, sizeof(packed));
+    if (release && (modes & TERM_MODE_MOUSE_X10) != 0) {
+        return;
     }
+
+    unsigned column;
+    unsigned row;
+    if ((modes & TERM_MODE_MOUSE_PIXELS) != 0) {
+        column = x < 0.0f ? 1u : (unsigned)x + 1u;
+        row = y < 0.0f ? 1u : (unsigned)y + 1u;
+        unsigned width = (unsigned)term_columns(terminal) * (unsigned)cell_width;
+        unsigned height = (unsigned)term_rows(terminal) * (unsigned)cell_height;
+        if (column > width) column = width;
+        if (row > height) row = height;
+    } else {
+        column = (unsigned)(x / (float)cell_width) + 1u;
+        row = (unsigned)(y / (float)cell_height) + 1u;
+        if (column == 0) column = 1;
+        if (row == 0) row = 1;
+        if (column > term_columns(terminal)) column = term_columns(terminal);
+        if (row > term_rows(terminal)) row = term_rows(terminal);
+    }
+
+    uint8_t encoded[32];
+    size_t length = term_encode_mouse(modes, code, column, row, release, encoded, sizeof(encoded));
+    write_bytes(pty, encoded, length);
 }
 
 static void paste_text(TermTerminal *terminal, PosixPty *pty, const char *text)
@@ -348,12 +401,23 @@ static void present(SDL_Renderer *sdl_renderer, SDL_Texture *texture, TermRender
     if (!term_renderer_draw_scrolled(renderer, terminal, scroll_offset)) {
         return;
     }
+    TermCellPoint cursor = term_cursor(terminal);
+    int cursor_pixel_x = (int)cursor.column * term_renderer_cell_width(renderer);
+    int cursor_pixel_y = (int)cursor.row * term_renderer_cell_height(renderer);
     if (ime != NULL && ime->active && scroll_offset == 0) {
-        TermCellPoint cursor = term_cursor(terminal);
-        term_renderer_draw_preedit(renderer,
-                                   (int)cursor.column * term_renderer_cell_width(renderer),
-                                   (int)cursor.row * term_renderer_cell_height(renderer),
-                                   ime->text);
+        term_renderer_draw_preedit(renderer, cursor_pixel_x, cursor_pixel_y, ime->text);
+    }
+    if (ime != NULL && scroll_offset == 0) {
+        for (size_t i = 0; i < ime->candidate_count; i++) {
+            char line[IME_CANDIDATE_CAPACITY + 4];
+            int length = snprintf(line, sizeof(line), "%c%s",
+                                  (int)i == ime->selected_candidate ? '>' : ' ', ime->candidates[i]);
+            if (length <= 0) continue;
+            int row = (int)cursor.row + 1 + (int)i;
+            if (row >= term_rows(terminal)) break;
+            term_renderer_draw_preedit(renderer, cursor_pixel_x,
+                                       row * term_renderer_cell_height(renderer), line);
+        }
     }
     (void)SDL_UpdateTexture(texture,
                             NULL,
@@ -446,6 +510,7 @@ int aegis_platform_run(int argc, char **argv)
     uint32_t mouse_buttons = 0;
     SelectionState selection = {0};
     ImeState ime = {0};
+    bool ime_key_suppresses_text = false;
     while (running) {
         SDL_Event event;
         bool have_event = SDL_WaitEventTimeout(&event, 8);
@@ -458,7 +523,11 @@ int aegis_platform_run(int argc, char **argv)
             } else if (event.type == SDL_EVENT_TEXT_INPUT) {
                 ime.active = false;
                 ime.text[0] = '\0';
-                write_bytes(&pty, event.text.text, strlen(event.text.text));
+                ime.candidate_count = 0;
+                if (!ime_key_suppresses_text) {
+                    write_bytes(&pty, event.text.text, strlen(event.text.text));
+                }
+                ime_key_suppresses_text = false;
                 dirty = true;
             } else if (event.type == SDL_EVENT_TEXT_EDITING) {
                 const char *editing = event.edit.text != NULL ? event.edit.text : "";
@@ -469,8 +538,25 @@ int aegis_platform_run(int argc, char **argv)
                 ime.start = event.edit.start;
                 ime.length = event.edit.length;
                 ime.active = length != 0;
+                if (!ime.active) ime.candidate_count = 0;
+                dirty = true;
+            } else if (event.type == SDL_EVENT_TEXT_EDITING_CANDIDATES) {
+                ime.candidate_count = 0;
+                int count = event.edit_candidates.num_candidates;
+                if (count > (int)IME_MAX_CANDIDATES) count = (int)IME_MAX_CANDIDATES;
+                for (int i = 0; i < count; i++) {
+                    const char *candidate = event.edit_candidates.candidates != NULL ? event.edit_candidates.candidates[i] : NULL;
+                    if (candidate == NULL) candidate = "";
+                    size_t candidate_length = strlen(candidate);
+                    if (candidate_length >= IME_CANDIDATE_CAPACITY) candidate_length = IME_CANDIDATE_CAPACITY - 1u;
+                    memcpy(ime.candidates[i], candidate, candidate_length);
+                    ime.candidates[i][candidate_length] = '\0';
+                }
+                ime.candidate_count = (size_t)count;
+                ime.selected_candidate = event.edit_candidates.selected_candidate;
                 dirty = true;
             } else if (event.type == SDL_EVENT_KEY_DOWN) {
+                ime_key_suppresses_text = false;
                 bool shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
                 uint16_t page = term_rows(terminal) > 1 ? (uint16_t)(term_rows(terminal) - 1) : 1;
                 bool ctrl = (event.key.mod & SDL_KMOD_CTRL) != 0;
@@ -486,7 +572,7 @@ int aegis_platform_run(int argc, char **argv)
                     scroll_offset = scroll_offset > page ? (uint16_t)(scroll_offset - page) : 0;
                     dirty = true;
                 } else {
-                    write_key(terminal, &pty, &event.key);
+                    (void)write_key(terminal, &pty, &event.key, &ime_key_suppresses_text);
                 }
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 unsigned mode = mouse_reporting_modes(terminal);
@@ -516,7 +602,7 @@ int aegis_platform_run(int argc, char **argv)
                     selection.dragging = false;
                     selection_finish(&selection, terminal, scroll_offset);
                     dirty = true;
-                } else if (mode != 0 && !shift_override) {
+                } else if (mode != 0 && !shift_override && (mode & TERM_MODE_MOUSE_X10) == 0) {
                     unsigned code = mouse_button_code(event.button.button) + mouse_modifier_bits();
                     report_mouse(terminal, &pty, code, event.button.x, event.button.y,
                                  term_renderer_cell_width(renderer), term_renderer_cell_height(renderer), true);

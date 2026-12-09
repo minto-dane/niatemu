@@ -205,6 +205,12 @@ static void parser_escape_final(TermTerminal *terminal, uint8_t byte)
             }
             terminal->events |= TERM_EVENT_SCREEN_CHANGED;
             break;
+        case '=':
+            terminal->modes |= TERM_MODE_APPLICATION_KEYPAD;
+            break;
+        case '>':
+            terminal->modes &= ~(uint32_t)TERM_MODE_APPLICATION_KEYPAD;
+            break;
         case 'Z':
             terminal_queue_output(terminal, "\x1b[?1;2c");
             break;

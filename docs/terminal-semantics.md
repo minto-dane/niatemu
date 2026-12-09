@@ -77,3 +77,7 @@ East Asian Ambiguous width defaults to narrow and can be configured wide through
 ## Keyboard and IME semantics
 
 Special keys are encoded by a pure key-encoding layer rather than ad-hoc UI string construction. Cursor keys follow normal/application mode, xterm modifier parameters are used for modified special keys, Shift-Tab uses `CSI Z`, and printable text reaches the PTY through validated UTF-8 text-input events. IME preedit text is never sent to the child process before commit; it is an overlay at the terminal cursor. The input area is reported to SDL so the platform IME can position candidate UI near the cursor.
+
+## Mouse protocol semantics
+
+Mouse reporting supports X10 button-only mode, normal click mode, drag and any-motion modes, and X10-packed, UTF-8-extended (1005), SGR (1006), urxvt decimal (1015), and SGR-pixel-position (1016) encodings. Encoding is implemented in the pure input layer so byte format behavior is tested without depending on a window system. Coordinate conversion from pixels to terminal cells remains a platform-boundary responsibility.

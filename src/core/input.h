@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/term.h"
+
 typedef enum TermKey {
     TERM_KEY_ENTER = 0,
     TERM_KEY_BACKSPACE,
@@ -40,6 +42,8 @@ enum {
     TERM_KEYMOD_CTRL = 1u << 2,
 };
 
+size_t term_encode_mouse(uint32_t modes, unsigned code, unsigned column, unsigned row, bool release,
+                         uint8_t *destination, size_t capacity);
 size_t term_encode_key(TermKey key, uint8_t modifiers, bool application_cursor,
                        uint8_t *destination, size_t capacity);
 

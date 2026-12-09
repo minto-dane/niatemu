@@ -92,6 +92,11 @@ typedef enum TermMode {
     TERM_MODE_BRACKETED_PASTE = 1u << 8,
     TERM_MODE_FOCUS_EVENTS = 1u << 9,
     TERM_MODE_INSERT = 1u << 10,
+    TERM_MODE_APPLICATION_KEYPAD = 1u << 11,
+    TERM_MODE_MOUSE_X10 = 1u << 12,
+    TERM_MODE_MOUSE_UTF8 = 1u << 13,
+    TERM_MODE_MOUSE_URXVT = 1u << 14,
+    TERM_MODE_MOUSE_PIXELS = 1u << 15,
 } TermMode;
 
 typedef enum TermCursorStyle {

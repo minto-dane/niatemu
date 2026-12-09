@@ -523,6 +523,49 @@ static void test_key_encoding_is_xterm_compatible(void)
     check_key(TERM_KEY_BACKSPACE, 0, false, "\x7f");
 }
 
+static void test_application_keypad_mode_and_mouse_encoding_modes(void)
+{
+    TermTerminal *terminal = make_terminal(8, 2);
+    CHECK((term_modes(terminal) & TERM_MODE_APPLICATION_KEYPAD) == 0);
+    write_text(terminal, "\x1b=");
+    CHECK((term_modes(terminal) & TERM_MODE_APPLICATION_KEYPAD) != 0);
+    write_text(terminal, "\x1b>");
+    CHECK((term_modes(terminal) & TERM_MODE_APPLICATION_KEYPAD) == 0);
+
+    write_text(terminal, "\x1b[?1005h\x1b[?1006h");
+    CHECK((term_modes(terminal) & TERM_MODE_MOUSE_UTF8) == 0);
+    CHECK((term_modes(terminal) & TERM_MODE_MOUSE_SGR) != 0);
+    write_text(terminal, "\x1b[?1015h");
+    CHECK((term_modes(terminal) & TERM_MODE_MOUSE_SGR) == 0);
+    CHECK((term_modes(terminal) & TERM_MODE_MOUSE_URXVT) != 0);
+    write_text(terminal, "\x1b[?1016h\x1b[?1016l");
+    CHECK((term_modes(terminal) & TERM_MODE_MOUSE_PIXELS) == 0);
+    term_free(terminal);
+}
+
+static void check_mouse(uint32_t modes, unsigned code, unsigned column, unsigned row, bool release,
+                        const uint8_t *expected, size_t expected_length)
+{
+    uint8_t encoded[32] = {0};
+    size_t length = term_encode_mouse(modes, code, column, row, release, encoded, sizeof(encoded));
+    CHECK(length == expected_length);
+    CHECK(memcmp(encoded, expected, length) == 0);
+}
+
+static void test_mouse_encoding_formats(void)
+{
+    check_mouse(TERM_MODE_MOUSE_CLICK, 0, 1, 1, false,
+                (const uint8_t *)"\x1b[M !!", 6);
+    check_mouse(TERM_MODE_MOUSE_CLICK | TERM_MODE_MOUSE_SGR, 0, 10, 11, true,
+                (const uint8_t *)"\x1b[<0;10;11m", 11);
+    check_mouse(TERM_MODE_MOUSE_CLICK | TERM_MODE_MOUSE_URXVT, 0, 10, 11, false,
+                (const uint8_t *)"\x1b[32;10;11M", 11);
+    check_mouse(TERM_MODE_MOUSE_CLICK | TERM_MODE_MOUSE_UTF8, 0, 100, 1, false,
+                (const uint8_t *)"\x1b[M \xc2\x84!", 7);
+    uint8_t encoded[8];
+    CHECK(term_encode_mouse(TERM_MODE_MOUSE_X10, 0, 1, 1, true, encoded, sizeof(encoded)) == 0);
+}
+
 int main(void)
 {
     test_plain_text();
@@ -563,6 +606,8 @@ int main(void)
     test_control_sequence_breaks_grapheme_cluster();
     test_ambiguous_width_is_configurable();
     test_key_encoding_is_xterm_compatible();
+    test_application_keypad_mode_and_mouse_encoding_modes();
+    test_mouse_encoding_formats();
     puts("termcore behavior tests passed");
     return 0;
 }

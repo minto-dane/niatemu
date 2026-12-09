@@ -1,4 +1,5 @@
 #include "core/input.h"
+#include "core/unicode.h"
 
 #include <stdio.h>
 
@@ -37,6 +38,58 @@ static unsigned xterm_modifier(uint8_t modifiers)
     if ((modifiers & TERM_KEYMOD_ALT) != 0) value += 2;
     if ((modifiers & TERM_KEYMOD_CTRL) != 0) value += 4;
     return value == 1 ? 0 : value;
+}
+
+static size_t append_mouse_utf8(uint8_t *destination, size_t capacity, size_t used, unsigned value)
+{
+    uint8_t encoded[4];
+    size_t length = term_utf8_encode(value + 32u, encoded);
+    if (destination != NULL && used + length <= capacity) {
+        for (size_t i = 0; i < length; i++) {
+            destination[used + i] = encoded[i];
+        }
+    }
+    return used + length;
+}
+
+size_t term_encode_mouse(uint32_t modes, unsigned code, unsigned column, unsigned row, bool release,
+                         uint8_t *destination, size_t capacity)
+{
+    if (release && (modes & TERM_MODE_MOUSE_X10) != 0) {
+        return 0;
+    }
+    char formatted[64];
+    if ((modes & (TERM_MODE_MOUSE_SGR | TERM_MODE_MOUSE_PIXELS)) != 0) {
+        int length = snprintf(formatted, sizeof(formatted), "\x1b[<%u;%u;%u%c",
+                              code, column, row, release ? 'm' : 'M');
+        return length < 0 ? 0 : write_bytes(destination, capacity, formatted, (size_t)length);
+    }
+    if ((modes & TERM_MODE_MOUSE_URXVT) != 0) {
+        int length = snprintf(formatted, sizeof(formatted), "\x1b[%u;%u;%uM",
+                              code + 32u, column, row);
+        return length < 0 ? 0 : write_bytes(destination, capacity, formatted, (size_t)length);
+    }
+    if ((modes & TERM_MODE_MOUSE_UTF8) != 0) {
+        size_t used = 0;
+        if (destination != NULL && capacity >= 3) {
+            destination[0] = 0x1b;
+            destination[1] = '[';
+            destination[2] = 'M';
+        }
+        used = 3;
+        used = append_mouse_utf8(destination, capacity, used, code);
+        used = append_mouse_utf8(destination, capacity, used, column);
+        used = append_mouse_utf8(destination, capacity, used, row);
+        return used;
+    }
+    if (column > 223 || row > 223 || code > 95) {
+        return 0;
+    }
+    uint8_t packed[6] = {0x1b, '[', 'M', (uint8_t)(code + 32u), (uint8_t)(column + 32u), (uint8_t)(row + 32u)};
+    if (destination != NULL && capacity >= sizeof(packed)) {
+        for (size_t i = 0; i < sizeof(packed); i++) destination[i] = packed[i];
+    }
+    return sizeof(packed);
 }
 
 size_t term_encode_key(TermKey key, uint8_t modifiers, bool application_cursor,
