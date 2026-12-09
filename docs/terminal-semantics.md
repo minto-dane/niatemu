@@ -1,0 +1,177 @@
+# Terminal semantics contract
+
+This document is the authoritative meaning of the terminal core. Tests must assert these observable semantics, not implementation details.
+
+## Coordinate model
+
+- Cell coordinates are zero-based.
+- `row` increases downward; `column` increases rightward.
+- Byte offsets, pixel coordinates, and cell coordinates are distinct types and must never be silently converted.
+- A cursor position is always inside the screen unless the terminal is in wrap-pending state.
+- Wrap-pending means the next printable glyph starts a new line before being written.
+
+## Cursor save/restore semantics
+
+`ESC 7`/`ESC 8` and the ANSI-compatible `CSI s`/`CSI u` forms save and restore more than the cursor coordinate. Following the VT420/xterm semantics, the saved state includes the cursor position, pending-wrap flag, origin-mode state, active graphic rendition attributes, foreground/background colors, and the implemented G0/G1 charset selections. Saved cursor state is independent for the normal and alternate screens. Restore after resize clamps the coordinate to the current grid. Restoring without a previous save resets the implemented rendition and charset state to defaults. Hyperlink attachment is intentionally not part of this state because OSC 8 metadata is not an SGR rendition attribute.
+
+## Input model
+
+Input is a byte stream from a PTY. C0 controls may occur between bytes of printable text. Invalid UTF-8 produces U+FFFD. UTF-8 decoding rejects overlong forms, surrogates, and values above U+10FFFF.
+
+Initial implemented controls:
+
+- NUL: ignored
+- BEL: recorded as a bell event
+- BS: move one column left when possible
+- HT: move to next 8-column tab stop
+- CR: column zero
+- LF/VT/FF: line feed
+- ESC: starts escape processing
+
+## Initial CSI subset
+
+- `A/B/C/D`: cursor up/down/right/left
+- `E/F`: next/previous line, column zero
+- `G`: absolute column
+- `H`, `f`: cursor position
+- `J`: erase display modes 0, 1, 2
+- `K`: erase line modes 0, 1, 2
+- `X`: erase characters
+- `@`: insert blank characters
+- `P`: delete characters
+- `L`: insert lines
+- `M`: delete lines
+- `S/T`: scroll up/down
+- `m`: rendition attributes and colors
+- `r`: vertical scroll region
+- `s/u`: save/restore cursor
+
+Unsupported but well-formed sequences must be consumed without corrupting later input. Unsupported sequences are not silently treated as supported operations.
+
+## Grid invariants
+
+- Every cell always has a defined glyph, width, attributes, foreground, and background.
+- The right half of a wide glyph is a continuation cell and cannot independently contain text.
+- Erasing any part of a wide glyph clears both cells.
+- Scrollback is a bounded ring; oldest lines are discarded first.
+- Resize never leaves cursor, scroll region, or continuation cells outside the grid.
+
+## Security exclusions for the first milestone
+
+Hyperlinks that launch external programs require explicit confirmation. Clipboard-writing OSC 52 is disabled by default and can be explicitly enabled with `osc52=enabled`; clipboard-reading OSC 52 queries are not implemented because they disclose user data to the child process. Image protocols, shell integration execution, and network access remain disabled until their trust boundaries are separately specified.
+
+## Screen buffers and modes
+
+The terminal has a normal screen and an alternate screen. They have independent row order, contents, and active cursor state. Scrollback is collected only from the normal screen. DEC private modes 47, 1047, 1048, and 1049 follow xterm semantics: 1049 saves the cursor, enters a cleared alternate screen, and restores the cursor on exit; leaving 1047 clears the alternate screen before returning.
+
+Mode state is explicit. Initially autowrap and cursor visibility are enabled. Private mode changes are part of terminal state rather than UI-side guesses.
+
+## Input and output protocol additions
+
+The parser consumes CSI/OSC/DCS/APC/PM/SOS sequences as bounded strings or parameter/intermediate sequences. Malformed CSI sequences are ignored without discarding unrelated later printable input. Empty and colon-separated CSI subparameters retain distinct meanings where terminal semantics require them.
+
+Implemented mode-sensitive behavior includes autowrap, insert mode, origin mode, application cursor keys, cursor visibility/style, focus reporting, bracketed paste, mouse reporting, configurable tab stops, REP repetition of the preceding grapheme, ECMA HPA/HPR/VPA/VPR cursor-position aliases, and DEC special graphics. OSC title changes are bounded and sanitized. OSC 52 write payloads are limited to 2048 decoded bytes, require strict canonical base64 and valid non-NUL UTF-8, support only clipboard (`c`) and primary selection (`p`) targets, and are delivered to the window system only when explicitly enabled in UI configuration.
+
+## Character protection and selective erasure
+
+`CSI Ps " q` (DECSCA) marks subsequently written characters as protected when `Ps` is 1; values 0 and 2 return to ordinary erasable characters. Selective erase in line/display (`CSI ? Ps K` and `CSI ? Ps J`) clears only unprotected cells and normalizes wide-character pairs exposed at partial erasure boundaries. `CSI 3 J` clears saved scrollback lines, matching xterm's erase-saved-lines operation; the selective form is treated equivalently because scrollback cells no longer participate in interactive protection state.
+
+## Horizontal column shifting
+
+`CSI Ps SP @` (SL) and `CSI Ps SP A` (SR) shift the columns inside the active left/right and top/bottom margins. Following xterm's ISO-6429 behavior, the operation is ignored when the cursor is outside either marginal region, the cursor itself is not moved, and vacated cells use the current rendition. Wide-cell pairs broken at a margin boundary are normalized rather than left half-valid.
+
+## DECRQSS state reporting
+
+`DCS $ q Pt ST` implements xterm/DEC request-status-string reporting for the supported state domains: DECSCA protection, SGR rendition, DECSCUSR cursor shape, DECSTBM/DECSLRM margins, DECSLPP/DECSNLS page height, DECSACE rectangle extent, XTQMODKEYS key-modifier state, and XTQFMTKEYS key-format state. Valid replies use `DCS 1 $ r ... ST`; unknown or unsupported requests use the empty invalid reply `DCS 0 $ r ST`. The implementation was checked against xterm's exact byte format for margins, rendition, cursor shape, and invalid requests.
+
+## Rectangular area operations
+
+The VT400 rectangular operations DECERA (`CSI Pt;Pl;Pb;Pr $ z`), DECFRA (`CSI Pc;Pt;Pl;Pb;Pr $ x`), DECSERA (`CSI Pt;Pl;Pb;Pr $ {`), and DECCRA (`CSI Pt;Pl;Pb;Pr;Pp;Pt;Pl;Pp $ v`) operate on inclusive one-based rectangles. Coordinates are interpreted relative to origin-mode margins when origin mode is enabled, clamped to the valid coordinate range, and ignored if the rectangle is inverted. DECSERA preserves DECSCA-protected cells. DECCRA copies through a temporary snapshot so overlapping source and target rectangles are well-defined; page parameters are accepted but only the single current page exists.
+
+DECSACE modes 0 and 1 select stream semantics for DECCARA (`... $ r`) and DECRARA (`... $ t`): the initial coordinates are interpreted with the usual origin-mode rules, then the affected cells proceed row-major from the start position to the end position using full rows between them, independent of margin boundaries. Only cells explicitly drawn by printable or rectangle-fill operations are affected. Mode 2 selects exact-rectangle semantics; undrawn cells in the rectangle are first materialized as blank drawn cells. Character-drawn state is stored per cell and travels with rectangular copies, scrolling, and resize preservation, while erase/insertion blanking clears it.
+
+## SGR rendition stack
+
+`CSI # {` (XTPUSHSGR) saves the current rendition on a ten-level LIFO stack. Optional parameters select bold, faint, italic, underline, blink, inverse, invisible/conceal, strike-through, double-underline, foreground color, or background color; omitted parameters save the complete rendition. `CSI # }` and `CSI # q` (XTPOPSGR) restore only the selected components from the most recent save. DECSCA protection is intentionally not part of SGR reset or the rendition stack because it is a character-erasure protection state rather than a video rendition.
+
+## DEC column operations
+
+`CSI Ps ' }` (DECIC) and `CSI Ps ' ~` (DECDC) insert or delete columns at the cursor column across the vertical margin region. `ESC 6` (DECBI) and `ESC 9` (DECFI) normally move the cursor one column; at the corresponding margin they instead shift the marginal column region horizontally. As with ISO SL/SR, these operations are ignored when the cursor row lies outside the vertical margins, and broken wide-cell pairs are normalized at margin boundaries.
+
+## Wrapped-line identity and reverse wrapping
+
+Rows that are continued by automatic wrapping are marked as wrapped logical-line fragments. Copying a selection joins such rows without inserting a newline; rows separated by an explicit line feed retain the newline. The wrapped mark is stored with the physical row content, so it follows rows through ring-buffer scrolling and is preserved when complete lines enter scrollback. Clearing the end of a row clears the mark.
+
+Normal-screen resize treats scrollback plus the visible screen as one ordered sequence of logical lines. Each physical row contributes cells through its last explicitly drawn cell; trailing undrawn padding is not logical content, while explicitly written spaces and rectangle-filled blanks are content. The cursor row is extended at least through the cursor insertion column so its position survives even when no cell has been drawn there. Resize then rewraps each logical line at the new width and keeps the bottom of the resulting sequence visible: expanded lines push older rows into bounded scrollback, contracted lines may pull rows back, and rows beyond the scrollback bound are discarded oldest-first. This preserves cell text, attributes, wide-cell pairing, composed clusters, hyperlink references, and logical-line wrapped marks, but not the rectangular visual layout of the old width. The cursor is mapped through the same logical-cell sequence and pending-wrap state is reset. The alternate screen has no scrollback and therefore retains the simpler clipping preservation model rather than logical reflow.
+
+Private mode 45 enables xterm-style reverse wrapping. Backspace or backward cursor movement at the left edge moves to the right edge of the immediately previous row only when autowrap is enabled and that row is marked wrapped. Private mode 1045 enables the extended variant: wrapping does not require the previous-row mark and, at the top of the vertical scroll region, continues at its bottom.
+
+## Left/right margin semantics
+
+Private mode 69 (DECLRMM) enables inclusive left/right margins. `CSI Pl ; Pr s` sets them using one-based columns, defaults omitted values to the first and last column, resets the cursor home, and is ignored for empty or inverted ranges. With the mode disabled, `CSI s` retains its ANSI save-cursor meaning; disabling the mode or resizing resets the margins to the full width.
+
+The implemented margin effects follow current xterm behavior for the core editing operations: origin-mode cursor addressing is relative to the margins, forward/backward cursor movement and tabs stop at margin boundaries, carriage return uses the xterm margin rule, automatic wrapping continues at the left margin after the right margin, and insert/delete-character operations affect only the marginal region, and vertical scrolling within the scroll region moves only marginal columns when the horizontal margins are not full-width. Partial-width scrolled-out lines do not enter scrollback because they are not complete logical lines. Text written while the cursor is already outside the margins continues to use the full screen width, matching xterm's outside-margin rule. Character erasure and full-line/full-display erasure remain full-width operations. xterm's configurable XTMARGINS variants are not yet implemented.
+
+## Private-mode persistence and reporting
+
+`CSI ? Ps s` (XTSAVE) and `CSI ? Ps r` (XTRESTORE) provide one-level persistence for the implemented boolean DEC private modes. Mode 1048 is intentionally excluded because it is a cursor save/restore action rather than persistent boolean state. Modes 47, 1047, and 1049 report the observable alternate-screen state. Mouse encodings remain mutually exclusive when a restored mode is enabled. `CSI ? Ps $ p` implements DECRQM using xterm's exact response form `CSI ? Ps ; Pm $ y`, where state 1 is set, 2 is reset, and 0 means unrecognized; permanently-set/reset states are not used because the implementation has no immutable runtime modes.
+
+## Character set and shift semantics
+
+The core implements the VT locking shifts `SI`/`SO` (LS0/LS1), `ESC n`/`ESC o` (LS2/LS3), single shifts `ESC N`/`ESC O` (SS2/SS3), and four G-set designations using `ESC (`, `ESC )`, `ESC *`, and `ESC +`. DEC special graphics (`0`) and ASCII (`B`) are implemented; other national replacement character sets are consumed as unsupported designations rather than misinterpreted as ASCII. Because terminal input is UTF-8, the charset state applies to GL text bytes. GR/8-bit NRC behavior is outside the UTF-8 input model. A single shift affects exactly one subsequent GL printable scalar. Charset and locking-shift state is included in cursor save/restore state.
+
+## Unicode grapheme semantics
+
+Input is segmented with utf8proc grapheme-break state. A combining/ZWJ grapheme cluster occupies the cell of its base glyph rather than advancing the cursor independently. Composed clusters are interned in a bounded per-terminal table and referenced by wide-cell copies; the invariant checker compares exact reference counts across normal screen, alternate screen, and scrollback. Resource exhaustion is explicit and bounded: clusters longer than 16 scalars or beyond the 4096-entry table cannot be represented as composed clusters and must not cause unbounded allocation.
+
+East Asian Ambiguous width defaults to narrow and can be configured wide through `TermConfig`. Wide clusters occupy exactly two cells with a continuation cell; copy/paste reconstructs the original scalar sequence rather than a rendering approximation.
+
+## Keyboard and IME semantics
+
+Special keys are encoded by a pure key-encoding layer rather than ad-hoc UI string construction. Cursor keys follow normal/application mode, xterm modifier parameters are used for modified special keys, Shift-Tab uses `CSI Z`, and printable text reaches the PTY through validated UTF-8 text-input events. IME preedit text is never sent to the child process before commit; it is an overlay at the terminal cursor. The input area is reported to SDL so the platform IME can position candidate UI near the cursor.
+
+`modifyOtherKeys` modes 1-3 encode ordinary modified keys as xterm's `CSI 27;modifier;scalar~` form by default. `XTFMTKEYS` (`CSI > category ; value f`) selects the alternative `CSI scalar ; modifier u` form, and `XTQMODKEYS`/`XTQFMTKEYS` report restorable state. The XTMODKEYS ignore subparameter (`CSI > category ; value : mask m`) factors modifier bits out of the encoded modifier parameter without changing the underlying key scalar. Cursor- and function-key categories implement xterm modes -1 through 4; keypad, modifier-key, and predefined special-key categories implement the xterm extended mode 4. Mode 4 uses the Unicode private-use encoding that xterm derives from X11 keysyms. Non-extended keypad/modifier/special-key legacy interactions remain limited because those modes depend on xterm keyboard-type and XKB details outside the platform abstraction.
+
+## Mouse protocol semantics
+
+Mouse reporting supports X10 button-only mode, normal click mode, drag and any-motion modes, and X10-packed, UTF-8-extended (1005), SGR (1006), urxvt decimal (1015), and SGR-pixel-position (1016) encodings. Encoding is implemented in the pure input layer so byte format behavior is tested without depending on a window system. Coordinate conversion from pixels to terminal cells remains a platform-boundary responsibility.
+
+## Scrollback search and selection validity
+
+Ctrl+Shift+F opens a bounded scrollback search. Search operates on reconstructed logical terminal lines, including composed grapheme sequences, rather than on implementation-internal cells. Enter or live editing jumps to the most recent match and highlights the containing viewport line. Escape closes the search and clears the query.
+
+Selection coordinates use logical positions across the combined normal-screen scrollback and visible screen. Ordinary scrolling preserves selection identity because scrollback insertion increments the logical row base while visible row numbers decrease correspondingly. When bounded scrollback eviction discards lines, surviving logical positions are adjusted by the eviction count. Copied text is an immutable snapshot. Resize still invalidates UI selection because row reflow and clipping do not preserve a simple rectangular identity model.
+
+## Device attributes and window/title reporting
+
+Primary device attributes intentionally claim a VT220-compatible base (`CSI ? 62 ; 6 ; 21 ; 22 ; 28 c`) rather than overclaiming a complete VT420/VT520 implementation. The extension parameters are limited to implemented selective erase, horizontal column shifting, ANSI color, and rectangular editing. Secondary attributes report terminal type VT220 with implementation version 1 (`CSI > 1 ; 1 ; 0 c`). Tertiary attributes use the xterm-compatible zero terminal-unit-id response because no meaningful hardware identity exists.
+
+`CSI 18 t` reports the text-area size in characters. `CSI 21 t` reports the window title as xterm's `OSC l title ST` form. `CSI 22 ; Ps t` and `CSI 23 ; Ps t` implement a bounded ten-entry title stack, including xterm's optional direct slot parameter. Icon and window titles share one implementation title because the UI exposes only a window title; unsupported window manipulation operations are ignored rather than allowing the child process to move, raise, resize, or otherwise control the user's window.
+
+## Dynamic color semantics
+
+OSC 4 updates or queries entries in the full 256-color palette. The implementation accepts the bounded machine-checkable RGB forms `#RGB`, `#RRGGBB`, longer xterm-style hexadecimal RGB triples, and `rgb:r/g/b` with one to four hexadecimal digits per component; X11 color names and floating-point `rgbi:` forms are intentionally unsupported rather than silently approximated. Queries answer with canonical `rgb:rr/gg/bb` values and reuse BEL or ST according to the terminator of the query, matching xterm's response rule. OSC 10 and OSC 11 update or query the default text foreground and background. OSC 104 resets palette entries, while OSC 110 and OSC 111 reset default colors. Reset means the user's configured startup colors, not hard-coded black/white. Dynamic color state is terminal-core state and affects already-rendered default/indexed cells as terminal semantics require; the SDL renderer is updated through an explicit color-change event rather than independently interpreting escape sequences.
+
+## DECCOLM 80/132-column semantics
+
+Private mode 40 is the xterm permission gate for DECCOLM and defaults off. With it enabled, private mode 3 selects a 132-column logical screen; resetting mode 3 selects 80 columns, bounded by the terminal's configured maximum width. Private mode 95 suppresses the usual screen clear. Without mode 95, DECCOLM erases the visible screen and homes the cursor before resizing; scrollback is not erased. With mode 95, existing content passes through the same logical-line resize/reflow rules as other normal-screen resizes. The core emits an explicit size-change event, and the SDL platform reconciles the renderer, PTY window size, and host window size from the core grid rather than letting the child directly manipulate the window. Mode 3 participates in DECRQM and XTSAVE/XTRESTORE using the observable 80/132 state.
+
+## Reverse video semantics
+
+Private mode 5 (DECSCNM) swaps the dynamic default foreground and default background for rendering. Explicit indexed/RGB cell colors are not rewritten, matching the terminal-color model in which reverse video is a default-presentation mode rather than an editing operation. Cells using SGR inverse still invert their own resolved foreground/background independently. Mode 5 participates in DECRQM and XTSAVE/XTRESTORE, and renderer damage is invalidated across the mode transition.
+
+## Scroll behavior modes
+
+Private mode 1007 enables xterm-style alternate scrolling: when the alternate screen is active and mouse reporting is off, wheel motion is translated into cursor up/down input using the terminal's current normal/application cursor-key encoding. Normal-screen wheel scrolling and explicit mouse reporting take precedence, so applications that enable mouse mode receive wheel events rather than synthetic cursor keys. Private modes 1010 and 1011 implement the rxvt/xterm scroll-to-bottom-on-output and scroll-to-bottom-on-keypress preferences. They affect only the UI viewport, never terminal grid content, and default off so scrollback reading position is stable unless the application or user configuration explicitly enables them.
+
+## Text rendition semantics
+
+SGR rendition state includes bold, faint, italic, underline styles, blink, inverse, conceal, strikeout, protected cells, and overline. SGR 53 enables overline and SGR 55 disables it; overline is rendered as a one-pixel line at the top of the affected cell using the resolved foreground color.
+
+## Synchronized output semantics
+
+Private mode 2026 implements synchronized output as a presentation boundary rather than a terminal-state lock. While the mode is set, the parser and grid continue to apply output normally, but the SDL UI does not present intermediate frames. Resetting the mode emits a screen-change event, so the next presentation shows the final state. If enable and disable arrive in the same PTY batch, no intermediate frame exists at the UI boundary. This avoids tearing in full-screen applications without freezing input processing or violating the terminal state machine.
+
+## Faint, blink, and cursor-blink control semantics
+
+Faint text is rendered by scaling the resolved foreground intensity to nine sixteenths. Blinking text and blinking DECSCUSR cursor styles use a 500 millisecond visibility phase in the SDL UI; steady DECSCUSR styles do not blink. Private mode 12 is the xterm cursor-blink control and gates blinking DECSCUSR styles without changing the selected shape.
