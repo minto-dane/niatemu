@@ -1,0 +1,261 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "platform/font_broker.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define FONT_BROKER_MAGIC 0x41474642u
+#define FONT_BROKER_RESPONSE_MAGIC 0x41474652u
+#define FONT_BROKER_MAX_PATH 512u
+#define FONT_BROKER_MAX_SIZE (64u * 1024u * 1024u)
+
+typedef struct FontBrokerRequest {
+    uint32_t magic;
+    char path[FONT_BROKER_MAX_PATH];
+} FontBrokerRequest;
+
+typedef struct FontBrokerResponse {
+    uint32_t magic;
+    int32_t status;
+    uint64_t size;
+} FontBrokerResponse;
+
+static bool write_all(int fd, const void *bytes, size_t length)
+{
+    const uint8_t *position = bytes;
+    while (length != 0) {
+        ssize_t written = write(fd, position, length);
+        if (written < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        position += (size_t)written;
+        length -= (size_t)written;
+    }
+    return true;
+}
+
+static bool read_all(int fd, void *bytes, size_t length)
+{
+    uint8_t *position = bytes;
+    while (length != 0) {
+        ssize_t count = read(fd, position, length);
+        if (count < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (count == 0) return false;
+        position += (size_t)count;
+        length -= (size_t)count;
+    }
+    return true;
+}
+
+static bool send_fd(int socket, int fd, const void *bytes, size_t length)
+{
+    char control[CMSG_SPACE(sizeof(int))];
+    uint8_t copy[sizeof(FontBrokerResponse)];
+    memcpy(copy, bytes, length);
+    struct iovec iov = {.iov_base = copy, .iov_len = length};
+    struct msghdr message;
+    memset(&message, 0, sizeof(message));
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(header), &fd, sizeof(fd));
+    ssize_t sent;
+    do {
+        sent = sendmsg(socket, &message, 0);
+    } while (sent < 0 && errno == EINTR);
+    return sent == (ssize_t)length;
+}
+
+static bool send_response(int socket, const FontBrokerResponse *response, int fd)
+{
+    if (fd >= 0) return send_fd(socket, fd, response, sizeof(*response));
+    return write_all(socket, response, sizeof(*response));
+}
+
+static bool receive_response(int socket, FontBrokerResponse *response, int *fd)
+{
+    char control[CMSG_SPACE(sizeof(int))];
+    struct iovec iov = {.iov_base = response, .iov_len = sizeof(*response)};
+    struct msghdr message;
+    memset(&message, 0, sizeof(message));
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    ssize_t received;
+    do {
+        received = recvmsg(socket, &message, 0);
+    } while (received < 0 && errno == EINTR);
+    if (received != (ssize_t)sizeof(*response)) return false;
+    *fd = -1;
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    if (header != NULL && header->cmsg_level == SOL_SOCKET && header->cmsg_type == SCM_RIGHTS &&
+        header->cmsg_len >= CMSG_LEN(sizeof(int))) {
+        memcpy(fd, CMSG_DATA(header), sizeof(int));
+    }
+    return true;
+}
+
+static bool has_font_extension(const char *path)
+{
+    static const char *const extensions[] = {
+        ".ttf", ".otf", ".ttc", ".otc", ".woff", ".woff2", ".pcf", ".pcf.gz", ".bdf", ".bdf.gz",
+    };
+    size_t length = strlen(path);
+    for (size_t index = 0; index < sizeof(extensions) / sizeof(extensions[0]); index++) {
+        size_t extension_length = strlen(extensions[index]);
+        if (length >= extension_length && memcmp(path + length - extension_length, extensions[index], extension_length) == 0) return true;
+    }
+    return false;
+}
+
+static bool approved_font_path(const char *path)
+{
+    if (path[0] != '/' || strstr(path, "/../") != NULL || !has_font_extension(path)) return false;
+    static const char system_prefix[] = "/usr/share/fonts/";
+    static const char local_system_prefix[] = "/usr/local/share/fonts/";
+    if (memcmp(path, system_prefix, sizeof(system_prefix) - 1u) == 0 ||
+        memcmp(path, local_system_prefix, sizeof(local_system_prefix) - 1u) == 0) return true;
+    const char *home = getenv("HOME");
+    if (home == NULL || home[0] != '/') return false;
+    char prefix[512];
+    int length = snprintf(prefix, sizeof(prefix), "%s/.local/share/fonts/", home);
+    if (length > 0 && (size_t)length < sizeof(prefix) && memcmp(path, prefix, (size_t)length) == 0) return true;
+    length = snprintf(prefix, sizeof(prefix), "%s/.fonts/", home);
+    return length > 0 && (size_t)length < sizeof(prefix) && memcmp(path, prefix, (size_t)length) == 0;
+}
+
+static int open_approved_font(const char *path)
+{
+    if (!approved_font_path(path)) return -1;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return -1;
+    struct stat status;
+    if (fstat(fd, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size <= 0 ||
+        (uint64_t)status.st_size > FONT_BROKER_MAX_SIZE) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void font_broker_loop(int socket)
+{
+    for (;;) {
+        FontBrokerRequest request;
+        if (!read_all(socket, &request, sizeof(request))) break;
+        request.path[sizeof(request.path) - 1u] = '\0';
+        int fd = request.magic == FONT_BROKER_MAGIC ? open_approved_font(request.path) : -1;
+        struct stat status;
+        uint64_t size = 0;
+        if (fd >= 0 && fstat(fd, &status) == 0) size = (uint64_t)status.st_size;
+        FontBrokerResponse response = {
+            .magic = FONT_BROKER_RESPONSE_MAGIC,
+            .status = fd >= 0 ? 0 : -1,
+            .size = size,
+        };
+        (void)send_response(socket, &response, fd);
+        if (fd >= 0) close(fd);
+    }
+    _exit(0);
+}
+
+void font_broker_init(FontBroker *broker)
+{
+    broker->socket = -1;
+    broker->child = -1;
+}
+
+bool font_broker_start(FontBroker *broker)
+{
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) return false;
+    pid_t child = fork();
+    if (child < 0) {
+        close(pair[0]);
+        close(pair[1]);
+        return false;
+    }
+    if (child == 0) {
+        close(pair[0]);
+        font_broker_loop(pair[1]);
+    }
+    close(pair[1]);
+    broker->socket = pair[0];
+    broker->child = child;
+    return true;
+}
+
+bool font_broker_load(FontBroker *broker, const char *path, FontBrokerMemory *memory)
+{
+    memory->mapping = NULL;
+    memory->length = 0;
+    if (broker->socket < 0 || path == NULL || strlen(path) >= FONT_BROKER_MAX_PATH) return false;
+    FontBrokerRequest request = {.magic = FONT_BROKER_MAGIC};
+    memcpy(request.path, path, strlen(path) + 1u);
+    if (!write_all(broker->socket, &request, sizeof(request))) return false;
+    FontBrokerResponse response;
+    int fd = -1;
+    if (!receive_response(broker->socket, &response, &fd) || response.magic != FONT_BROKER_RESPONSE_MAGIC ||
+        response.status != 0 || response.size == 0 || response.size > FONT_BROKER_MAX_SIZE || fd < 0) {
+        if (fd >= 0) close(fd);
+        return false;
+    }
+    void *mapping = mmap(NULL, (size_t)response.size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (mapping == MAP_FAILED) return false;
+    memory->mapping = mapping;
+    memory->length = (size_t)response.size;
+    return true;
+}
+
+void font_broker_memory_release(FontBrokerMemory *memory)
+{
+    if (memory->mapping != NULL) (void)munmap(memory->mapping, memory->length);
+    memory->mapping = NULL;
+    memory->length = 0;
+}
+
+void font_broker_stop(FontBroker *broker)
+{
+    if (broker->socket >= 0) {
+        close(broker->socket);
+        broker->socket = -1;
+    }
+    if (broker->child > 0) {
+        int status;
+        for (int attempt = 0; attempt < 20; attempt++) {
+            pid_t result = waitpid(broker->child, &status, WNOHANG);
+            if (result == broker->child || result < 0) break;
+            struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000};
+            (void)nanosleep(&delay, NULL);
+        }
+        if (waitpid(broker->child, &status, WNOHANG) == 0) {
+            kill(broker->child, SIGTERM);
+            (void)waitpid(broker->child, &status, 0);
+        }
+        broker->child = -1;
+    }
+}

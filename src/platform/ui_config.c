@@ -52,7 +52,11 @@ void ui_config_defaults(UiConfig *config)
     default_keybinding(config, 13, 'g', UI_ACTION_COPY_LAST_COMMAND_OUTPUT);
     default_keybinding(config, 14, 'e', UI_ACTION_EXPORT_SCROLLBACK);
     default_keybinding(config, 15, 'p', UI_ACTION_SCROLLBACK_PAGER);
-    config->keybinding_count = 16;
+    default_keybinding(config, 16, '+', UI_ACTION_FONT_ZOOM_IN);
+    default_keybinding(config, 17, '-', UI_ACTION_FONT_ZOOM_OUT);
+    default_keybinding(config, 18, '0', UI_ACTION_FONT_ZOOM_RESET);
+    default_keybinding(config, 19, '=', UI_ACTION_FONT_ZOOM_IN);
+    config->keybinding_count = 20;
 }
 
 static char *trim(char *text)
@@ -124,6 +128,9 @@ static bool parse_action(const char *text, UiAction *action)
         {"copy_last_command_output", UI_ACTION_COPY_LAST_COMMAND_OUTPUT},
         {"export_scrollback", UI_ACTION_EXPORT_SCROLLBACK},
         {"scrollback_pager", UI_ACTION_SCROLLBACK_PAGER},
+        {"font_zoom_in", UI_ACTION_FONT_ZOOM_IN},
+        {"font_zoom_out", UI_ACTION_FONT_ZOOM_OUT},
+        {"font_zoom_reset", UI_ACTION_FONT_ZOOM_RESET},
     };
     for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
         if (strcmp(text, names[index].name) == 0) {
@@ -263,7 +270,7 @@ bool ui_config_load_file(UiConfig *config, const char *path)
                 memcpy(parsed.pager, value, strlen(value) + 1u);
             }
         } else if (strcmp(key, "keybind") == 0) {
-            static const unsigned first_custom_marker = 16u;
+            static const unsigned first_custom_marker = 20u;
             if (parsed.keybinding_count == first_custom_marker &&
                 parsed.keybindings[0].action == UI_ACTION_VI_TOGGLE) {
                 parsed.keybinding_count = 0;

@@ -27,6 +27,9 @@ if [ ! -d "$SRC/fcft" ]; then
     mkdir -p "$SRC/fcft"
     tar -xzf "$SRC/fcft-3.3.3.tar.gz" -C "$SRC/fcft" --strip-components=1
 fi
+if ! grep -q fcft_set_memory_face_loader "$SRC/fcft/fcft/fcft.h"; then
+    patch -p1 -d "$SRC/fcft" < "$ROOT/patches/fcft-memory-face-loader.patch"
+fi
 meson setup "$DEPS/fcft-build" "$SRC/fcft" \
     --prefix="$DEPS/fcft-shaped" \
     -Dsvg-backend=none -Ddocs=disabled \

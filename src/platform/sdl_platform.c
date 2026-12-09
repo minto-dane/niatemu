@@ -5,6 +5,7 @@
 #include "platform/pty_posix.h"
 #include "platform/pty_stream.h"
 #include "platform/control_server.h"
+#include "platform/font_broker.h"
 #include "platform/pty_hub.h"
 #include "platform/session_broker.h"
 #include "platform/sandbox.h"
@@ -14,6 +15,7 @@
 #include "render/render.h"
 
 #include <SDL3/SDL.h>
+#include <fcft/fcft.h>
 
 #include <errno.h>
 #include <stdint.h>
@@ -1595,6 +1597,76 @@ static Uint32 blink_timer_callback(void *userdata, SDL_TimerID timer_id, Uint32 
     return interval;
 }
 
+static void renderer_config_from_ui(const UiConfig *ui_config, TermRendererConfig *renderer_config)
+{
+    *renderer_config = (TermRendererConfig){
+        .font_size = ui_config->font_size,
+        .font_family = "",
+        .ligatures = ui_config->ligatures,
+        .foreground = {ui_config->foreground[0], ui_config->foreground[1], ui_config->foreground[2]},
+        .background = {ui_config->background[0], ui_config->background[1], ui_config->background[2]},
+    };
+    snprintf(renderer_config->font_family, sizeof(renderer_config->font_family), "%s", ui_config->font_family);
+    memcpy(renderer_config->palette, ui_config->palette, sizeof(renderer_config->palette));
+}
+
+static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRenderer **renderer_slot,
+                            UiConfig *ui_config, TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                            unsigned new_size)
+{
+    if (new_size < 6u || new_size > 48u || *renderer_slot == NULL) return false;
+    unsigned old_size = ui_config->font_size;
+    ui_config->font_size = new_size;
+    TermRendererConfig renderer_config;
+    renderer_config_from_ui(ui_config, &renderer_config);
+    uint16_t current_columns = 0;
+    uint16_t current_rows = INITIAL_ROWS;
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        if (sessions[index].active) {
+            current_columns = term_columns(sessions[index].terminal);
+            current_rows = term_rows(sessions[index].terminal);
+            break;
+        }
+    }
+    if (current_columns == 0) return false;
+    TermRenderer *replacement = term_renderer_new_configured(current_columns, (uint16_t)(current_rows + 1u), &renderer_config);
+    if (replacement == NULL) {
+        ui_config->font_size = old_size;
+        return false;
+    }
+    int pixel_width = 0;
+    int pixel_height = 0;
+    if (!SDL_GetWindowSizeInPixels(window, &pixel_width, &pixel_height) || pixel_width <= 0 || pixel_height <= 0) {
+        term_renderer_free(replacement);
+        ui_config->font_size = old_size;
+        return false;
+    }
+    uint16_t columns = (uint16_t)(pixel_width / term_renderer_cell_width(replacement));
+    uint16_t total_rows = (uint16_t)(pixel_height / term_renderer_cell_height(replacement));
+    uint16_t rows = total_rows > 1 ? (uint16_t)(total_rows - 1u) : 1;
+    if (columns < 4) columns = 4;
+    if (columns > MAX_COLUMNS) columns = MAX_COLUMNS;
+    if (rows >= MAX_ROWS) rows = (uint16_t)(MAX_ROWS - 1u);
+    if (!term_renderer_resize(replacement, columns, (uint16_t)(rows + 1u))) {
+        term_renderer_free(replacement);
+        ui_config->font_size = old_size;
+        return false;
+    }
+    term_renderer_free(*renderer_slot);
+    *renderer_slot = replacement;
+    if (!presenter->use_window_surface) {
+        SDL_DestroyTexture(presenter->texture);
+        presenter->texture = presenter_create_texture(presenter, replacement);
+    }
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        if (!sessions[index].active) continue;
+        if (term_resize(sessions[index].terminal, columns, rows)) {
+            posix_pty_resize(&sessions[index].pty, columns, rows);
+        }
+    }
+    return true;
+}
+
 static bool platform_color_scheme_dark(const UiConfig *config)
 {
     SDL_SystemTheme theme = SDL_GetSystemTheme();
@@ -1604,6 +1676,32 @@ static bool platform_color_scheme_dark(const UiConfig *config)
                          (unsigned)config->background[1] * 587u +
                          (unsigned)config->background[2] * 114u;
     return luminance < 128000u;
+}
+
+static bool font_memory_load(const char *path, const uint8_t **data, size_t *size,
+                             void **cookie, void *userdata)
+{
+    FontBroker *broker = userdata;
+    FontBrokerMemory *memory = calloc(1, sizeof(*memory));
+    if (memory == NULL) return false;
+    if (!font_broker_load(broker, path, memory)) {
+        free(memory);
+        return false;
+    }
+    *data = memory->mapping;
+    *size = memory->length;
+    *cookie = memory;
+    return true;
+}
+
+static void font_memory_release(void *cookie, void *userdata)
+{
+    (void)userdata;
+    FontBrokerMemory *memory = cookie;
+    if (memory != NULL) {
+        font_broker_memory_release(memory);
+        free(memory);
+    }
 }
 
 static void wake_sdl_event_loop(void *userdata)
@@ -1617,6 +1715,12 @@ static void wake_sdl_event_loop(void *userdata)
 
 int aegis_platform_run(int argc, char **argv)
 {
+    FontBroker font_broker;
+    font_broker_init(&font_broker);
+    bool font_broker_available = font_broker_start(&font_broker);
+    if (font_broker_available) {
+        fcft_set_memory_face_loader(font_memory_load, font_memory_release, &font_broker);
+    }
     UrlBroker url_broker;
     url_broker_init(&url_broker);
     (void)url_broker_start(&url_broker);
@@ -1629,6 +1733,7 @@ int aegis_platform_run(int argc, char **argv)
     SessionBroker session_broker;
     session_broker_init(&session_broker);
     bool session_broker_available = session_broker_start(&session_broker, shell);
+
 
     UiConfig ui_config;
     ui_config_defaults(&ui_config);
@@ -1694,15 +1799,8 @@ int aegis_platform_run(int argc, char **argv)
     term_set_initial_colors(terminal, ui_config.foreground, ui_config.background, (const uint8_t (*)[3])ui_config.palette);
     term_set_color_scheme_dark(terminal, platform_color_scheme_dark(&ui_config));
 
-    TermRendererConfig renderer_config = {
-        .font_size = ui_config.font_size,
-        .font_family = "",
-        .ligatures = ui_config.ligatures,
-        .foreground = {ui_config.foreground[0], ui_config.foreground[1], ui_config.foreground[2]},
-        .background = {ui_config.background[0], ui_config.background[1], ui_config.background[2]},
-    };
-    snprintf(renderer_config.font_family, sizeof(renderer_config.font_family), "%s", ui_config.font_family);
-    memcpy(renderer_config.palette, ui_config.palette, sizeof(renderer_config.palette));
+    TermRendererConfig renderer_config;
+    renderer_config_from_ui(&ui_config, &renderer_config);
     TermRenderer *renderer = term_renderer_new_configured(INITIAL_COLUMNS, INITIAL_ROWS + 1u, &renderer_config);
     if (renderer == NULL) {
         fprintf(stderr, "failed to create renderer\n");
@@ -2148,6 +2246,16 @@ int aegis_platform_run(int argc, char **argv)
                     if (!SDL_SetWindowFullscreen(window, !fullscreen)) {
                         fprintf(stderr, "failed to toggle fullscreen: %s\n", SDL_GetError());
                     }
+                } else if (key_action == UI_ACTION_FONT_ZOOM_IN || key_action == UI_ACTION_FONT_ZOOM_OUT ||
+                           key_action == UI_ACTION_FONT_ZOOM_RESET) {
+                    unsigned new_size = ui_config.font_size;
+                    if (key_action == UI_ACTION_FONT_ZOOM_IN) new_size++;
+                    else if (key_action == UI_ACTION_FONT_ZOOM_OUT) new_size--;
+                    else new_size = 12;
+                    if (!apply_font_size(window, &presenter, &renderer, &ui_config, sessions, new_size)) {
+                        fprintf(stderr, "failed to change terminal font size\n");
+                    }
+                    dirty = true;
                 } else if (key_action == UI_ACTION_MOVE_TAB_LEFT || key_action == UI_ACTION_MOVE_TAB_RIGHT) {
                     bool forward = key_action == UI_ACTION_MOVE_TAB_RIGHT;
                     for (unsigned step = 1; step <= PTY_HUB_MAX_SESSIONS; step++) {
@@ -2680,6 +2788,7 @@ int aegis_platform_run(int argc, char **argv)
     SDL_Quit();
     term_renderer_free(renderer);
     url_broker_stop(&url_broker);
+    font_broker_stop(&font_broker);
     session_broker_stop(&session_broker);
     if (history_file != NULL) fclose(history_file);
     if (session_fd >= 0) close(session_fd);

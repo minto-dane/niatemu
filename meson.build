@@ -86,6 +86,7 @@ if sdl3.found() and fcft.found() and pixman.found()
     'src/platform/pty_posix.c',
     'src/platform/pty_stream.c',
     'src/platform/control_server.c',
+    'src/platform/font_broker.c',
     'src/platform/pty_hub.c',
     'src/platform/sandbox.c',
     'src/platform/session_broker.c',
@@ -147,6 +148,15 @@ if sdl3.found() and fcft.found() and pixman.found()
     dependencies: [util_lib],
   )
   test('session broker spawns PTY and transfers descriptor', session_broker_test)
+
+  font_broker_test = executable('font-broker-test',
+    'tests/font_broker_test.c',
+    'src/platform/font_broker.c',
+    'src/platform/sandbox.c',
+    include_directories: core_inc,
+    dependencies: [fcft],
+  )
+  test('font broker instantiates new faces after sandboxing', font_broker_test)
 
   python3_prog = find_program('python3', required: false)
   xdotool_prog = find_program('xdotool', required: false)
@@ -264,6 +274,12 @@ if sdl3.found() and fcft.found() and pixman.found()
     test('real GUI tab attention',
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_tab_attention.py', aegis_term_exe.full_path()],
+      timeout: 10,
+      is_parallel: false,
+    )
+    test('real GUI memory-efficient font zoom',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_font_zoom.py', aegis_term_exe.full_path()],
       timeout: 10,
       is_parallel: false,
     )

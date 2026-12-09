@@ -1,0 +1,108 @@
+--- a/fcft/fcft.h
++++ b/fcft/fcft.h
+@@ -92,6 +92,17 @@
+ 
+ enum fcft_capabilities fcft_capabilities(void);
+ 
++/* Optional process-local hook used to obtain font files as memory when the
++ * caller deliberately restricts filesystem access after startup. The memory
++ * must remain valid until the release callback is invoked. */
++typedef bool (*fcft_memory_face_load_callback)(
++    const char *path, const uint8_t **data, size_t *size, void **cookie, void *userdata);
++typedef void (*fcft_memory_face_release_callback)(void *cookie, void *userdata);
++void fcft_set_memory_face_loader(
++    fcft_memory_face_load_callback load,
++    fcft_memory_face_release_callback release,
++    void *userdata);
++
+ /* First entry is the main/primary font, the remaining (if any) are
+  * custom fallback fonts */
+ struct fcft_font *fcft_from_name(
+--- a/fcft.c
++++ b/fcft.c
+@@ -96,11 +96,27 @@
+     bool valid;
+ };
+ 
++static fcft_memory_face_load_callback memory_face_load;
++static fcft_memory_face_release_callback memory_face_release;
++static void *memory_face_userdata;
++
++FCFT_EXPORT void
++fcft_set_memory_face_loader(
++    fcft_memory_face_load_callback load,
++    fcft_memory_face_release_callback release,
++    void *userdata)
++{
++    memory_face_load = load;
++    memory_face_release = release;
++    memory_face_userdata = userdata;
++}
++
+ struct instance {
+     char *name;
+     char *path;
+     FT_Face face;
+     int load_flags;
++    void *memory_cookie;
+ 
+ #if defined(FCFT_HAVE_HARFBUZZ)
+     hb_font_t *hb_font;
+@@ -452,6 +468,9 @@
+     FT_Done_Face(inst->face);
+     mtx_unlock(&ft_lock);
+ 
++    if (inst->memory_cookie != NULL && memory_face_release != NULL)
++        memory_face_release(inst->memory_cookie, memory_face_userdata);
++
+     free(inst->path);
+     free(inst->name);
+     free(inst);
+@@ -625,11 +644,28 @@
+     if (FcPatternGetString(pattern, FC_FULLNAME, 0, &full_name) != FcResultMatch)
+         LOG_WARN("failed to get full font name");
+ 
++    const uint8_t *memory_data = NULL;
++    size_t memory_size = 0;
++    void *memory_cookie = NULL;
++    bool have_memory_face = memory_face_load != NULL &&
++        memory_face_load((const char *)face_file, &memory_data, &memory_size,
++                         &memory_cookie, memory_face_userdata) &&
++        memory_data != NULL && memory_size != 0 && memory_cookie != NULL &&
++        memory_size <= FT_LONG_MAX;
++
+     mtx_lock(&ft_lock);
+     FT_Face ft_face;
+-    FT_Error ft_err = FT_New_Face(ft_lib, (const char *)face_file, face_index, &ft_face);
++    FT_Error ft_err;
++    if (have_memory_face) {
++        ft_err = FT_New_Memory_Face(ft_lib, memory_data, (FT_Long)memory_size,
++                                    face_index, &ft_face);
++    } else {
++        ft_err = FT_New_Face(ft_lib, (const char *)face_file, face_index, &ft_face);
++    }
+     mtx_unlock(&ft_lock);
+     if (ft_err != FT_Err_Ok) {
++        if (have_memory_face && memory_cookie != NULL && memory_face_release != NULL)
++            memory_face_release(memory_cookie, memory_face_userdata);
+         LOG_ERR("%s: failed to create FreeType face; %s",
+                 face_file, ft_error_string(ft_err));
+         return false;
+@@ -931,6 +967,8 @@
+     font->metrics.name = font->name;
+ 
+     underline_strikeout_metrics(ft_face, &font->metrics);
++    if (have_memory_face)
++        font->memory_cookie = memory_cookie;
+ 
+ #if defined(LOG_ENABLE_DBG) && LOG_ENABLE_DBG
+     LOG_DBG("%s: size=%.2fpt/%.2fpx, dpi=%.2f, fixup-factor: %.4f, "
+@@ -958,6 +996,8 @@
+     mtx_lock(&ft_lock);
+     FT_Done_Face(ft_face);
+     mtx_unlock(&ft_lock);
++    if (memory_cookie != NULL && memory_face_release != NULL)
++        memory_face_release(memory_cookie, memory_face_userdata);
+     return false;
+ }
+ 
