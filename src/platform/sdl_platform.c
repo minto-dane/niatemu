@@ -311,6 +311,68 @@ static bool kitty_base_layout_ascii(SDL_Scancode scancode, uint32_t *base)
     return false;
 }
 
+typedef struct KittyFunctionalKey {
+    SDL_Keycode key;
+    uint32_t number;
+    char final;
+    bool keypad_text;
+} KittyFunctionalKey;
+
+static const KittyFunctionalKey kitty_functional_keys[] = {
+    {SDLK_INSERT, 2, '~', false}, {SDLK_DELETE, 3, '~', false},
+    {SDLK_LEFT, 1, 'D', false}, {SDLK_RIGHT, 1, 'C', false},
+    {SDLK_UP, 1, 'A', false}, {SDLK_DOWN, 1, 'B', false},
+    {SDLK_PAGEUP, 5, '~', false}, {SDLK_PAGEDOWN, 6, '~', false},
+    {SDLK_HOME, 1, 'H', false}, {SDLK_END, 1, 'F', false},
+    {SDLK_CAPSLOCK, 57358, 'u', false}, {SDLK_SCROLLLOCK, 57359, 'u', false},
+    {SDLK_NUMLOCKCLEAR, 57360, 'u', false}, {SDLK_PRINTSCREEN, 57361, 'u', false},
+    {SDLK_PAUSE, 57362, 'u', false}, {SDLK_MENU, 57363, 'u', false},
+    {SDLK_F1, 1, 'P', false}, {SDLK_F2, 1, 'Q', false},
+    {SDLK_F3, 13, '~', false}, {SDLK_F4, 1, 'S', false},
+    {SDLK_F5, 15, '~', false}, {SDLK_F6, 17, '~', false},
+    {SDLK_F7, 18, '~', false}, {SDLK_F8, 19, '~', false},
+    {SDLK_F9, 20, '~', false}, {SDLK_F10, 21, '~', false},
+    {SDLK_F11, 23, '~', false}, {SDLK_F12, 24, '~', false},
+    {SDLK_F13, 57376, 'u', false}, {SDLK_F14, 57377, 'u', false},
+    {SDLK_F15, 57378, 'u', false}, {SDLK_F16, 57379, 'u', false},
+    {SDLK_F17, 57380, 'u', false}, {SDLK_F18, 57381, 'u', false},
+    {SDLK_F19, 57382, 'u', false}, {SDLK_F20, 57383, 'u', false},
+    {SDLK_F21, 57384, 'u', false}, {SDLK_F22, 57385, 'u', false},
+    {SDLK_F23, 57386, 'u', false}, {SDLK_F24, 57387, 'u', false},
+    {SDLK_KP_0, 57399, 'u', true}, {SDLK_KP_1, 57400, 'u', true},
+    {SDLK_KP_2, 57401, 'u', true}, {SDLK_KP_3, 57402, 'u', true},
+    {SDLK_KP_4, 57403, 'u', true}, {SDLK_KP_5, 57404, 'u', true},
+    {SDLK_KP_6, 57405, 'u', true}, {SDLK_KP_7, 57406, 'u', true},
+    {SDLK_KP_8, 57407, 'u', true}, {SDLK_KP_9, 57408, 'u', true},
+    {SDLK_KP_PERIOD, 57409, 'u', true}, {SDLK_KP_DIVIDE, 57410, 'u', true},
+    {SDLK_KP_MULTIPLY, 57411, 'u', true}, {SDLK_KP_MINUS, 57412, 'u', true},
+    {SDLK_KP_PLUS, 57413, 'u', true}, {SDLK_KP_ENTER, 57414, 'u', false},
+    {SDLK_KP_EQUALS, 57415, 'u', true}, {SDLK_KP_COMMA, 57416, 'u', true},
+    {SDLK_MEDIA_PLAY, 57428, 'u', false}, {SDLK_MEDIA_PAUSE, 57429, 'u', false},
+    {SDLK_MEDIA_PLAY_PAUSE, 57430, 'u', false}, {SDLK_MEDIA_STOP, 57432, 'u', false},
+    {SDLK_MEDIA_FAST_FORWARD, 57433, 'u', false}, {SDLK_MEDIA_REWIND, 57434, 'u', false},
+    {SDLK_MEDIA_NEXT_TRACK, 57435, 'u', false}, {SDLK_MEDIA_PREVIOUS_TRACK, 57436, 'u', false},
+    {SDLK_MEDIA_RECORD, 57437, 'u', false}, {SDLK_VOLUMEDOWN, 57438, 'u', false},
+    {SDLK_VOLUMEUP, 57439, 'u', false},
+    {SDLK_LSHIFT, 57441, 'u', false}, {SDLK_LCTRL, 57442, 'u', false},
+    {SDLK_LALT, 57443, 'u', false}, {SDLK_LGUI, 57444, 'u', false},
+    {SDLK_RSHIFT, 57447, 'u', false}, {SDLK_RCTRL, 57448, 'u', false},
+    {SDLK_RALT, 57449, 'u', false}, {SDLK_RGUI, 57450, 'u', false},
+};
+
+static const KittyFunctionalKey *kitty_functional_key(SDL_Keycode key)
+{
+    for (size_t index = 0; index < sizeof(kitty_functional_keys) / sizeof(kitty_functional_keys[0]); index++) {
+        if (kitty_functional_keys[index].key == key) return &kitty_functional_keys[index];
+    }
+    return NULL;
+}
+
+static bool kitty_is_modifier_key(const KittyFunctionalKey *key)
+{
+    return key != NULL && key->final == 'u' && key->number >= 57441u && key->number <= 57454u;
+}
+
 static bool write_kitty_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardEvent *key,
                             bool *suppress_text_input)
 {
@@ -321,16 +383,27 @@ static bool write_kitty_key(TermTerminal *terminal, PosixPty *pty, const SDL_Key
     bool shift = (key->mod & SDL_KMOD_SHIFT) != 0;
     bool ordinary = (key->key & (SDLK_EXTENDED_MASK | SDLK_SCANCODE_MASK)) == 0 &&
                     key->key >= 0x20 && key->key <= 0x10ffff;
-    bool ambiguous = key->key == SDLK_ESCAPE || key->key == SDLK_TAB || key->key == SDLK_BACKSPACE;
     bool encode = false;
     uint32_t scalar = 0;
+    char final = 'u';
+    const KittyFunctionalKey *functional = kitty_functional_key(key->key);
+    bool legacy_c0 = key->key == SDLK_RETURN || key->key == SDLK_TAB || key->key == SDLK_BACKSPACE;
     if (ordinary) {
         scalar = (uint32_t)key->key;
         encode = (flags & 8u) != 0 || ((flags & 1u) != 0 && (ctrl || alt));
-    }
-    if (!encode && (flags & 1u) != 0 && ambiguous) {
-        scalar = key->key == SDLK_ESCAPE ? 27u : key->key == SDLK_TAB ? 9u : 127u;
-        encode = true;
+    } else if (key->key == SDLK_ESCAPE) {
+        scalar = 27u;
+        encode = (flags & (1u | 8u)) != 0;
+    } else if (legacy_c0) {
+        scalar = key->key == SDLK_RETURN ? 13u : key->key == SDLK_TAB ? 9u : 127u;
+        encode = (flags & 8u) != 0;
+    } else if (functional != NULL) {
+        scalar = functional->number;
+        final = functional->final;
+        bool keypad_produces_text = functional->keypad_text && !ctrl && !alt;
+        bool modifier_key = kitty_is_modifier_key(functional);
+        encode = (flags & 8u) != 0 ||
+                 ((flags & 1u) != 0 && !keypad_produces_text && !modifier_key);
     }
     if (!encode) return false;
 
@@ -365,14 +438,18 @@ static bool write_kitty_key(TermTerminal *terminal, PosixPty *pty, const SDL_Key
     char sequence[128];
     int length;
     if (report_event) {
-        if (have_text) length = snprintf(sequence, sizeof(sequence), "\x1b[%s;%u:%u;%uu", key_field, modifier, event_type, text_scalar);
-        else length = snprintf(sequence, sizeof(sequence), "\x1b[%s;%u:%uu", key_field, modifier, event_type);
+        if (have_text) length = snprintf(sequence, sizeof(sequence), "\x1b[%s;%u:%u;%u%c", key_field, modifier, event_type, text_scalar, final);
+        else length = snprintf(sequence, sizeof(sequence), "\x1b[%s;%u:%u%c", key_field, modifier, event_type, final);
     } else if (have_text) {
-        length = snprintf(sequence, sizeof(sequence), "\x1b[%s;%u;%uu", key_field, modifier, text_scalar);
+        length = snprintf(sequence, sizeof(sequence), "\x1b[%s;%u;%u%c", key_field, modifier, text_scalar, final);
     } else if (modifier == 1u) {
-        length = snprintf(sequence, sizeof(sequence), "\x1b[%su", key_field);
+        if (scalar == 1u && strchr("ABCDEFHPQS", final) != NULL) {
+            length = snprintf(sequence, sizeof(sequence), "\x1b[%c", final);
+        } else {
+            length = snprintf(sequence, sizeof(sequence), "\x1b[%s%c", key_field, final);
+        }
     } else {
-        length = snprintf(sequence, sizeof(sequence), "\x1b[%s;%uu", key_field, modifier);
+        length = snprintf(sequence, sizeof(sequence), "\x1b[%s;%u%c", key_field, modifier, final);
     }
     if (length <= 0 || (size_t)length >= sizeof(sequence)) return false;
     write_bytes(pty, sequence, (size_t)length);

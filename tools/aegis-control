@@ -13,7 +13,7 @@ def socket_directory():
 
 def main():
     if len(sys.argv) < 2:
-        print("usage: aegis-control new-tab|close-tab|next-tab|previous-tab|focus-tab N|send-text TEXT|send-text-tab N TEXT|query", file=sys.stderr)
+        print("usage: aegis-control new-tab|close-tab|next-tab|previous-tab|focus-tab N|send-text TEXT|send-text-tab N TEXT|send-hex HEX|send-hex-tab N HEX|query", file=sys.stderr)
         return 2
     action = sys.argv[1]
     mapping = {
@@ -32,6 +32,10 @@ def main():
         payload = b"T" + sys.argv[2].encode().hex().encode() + b"\n"
     elif action == "send-text-tab" and len(sys.argv) == 4 and sys.argv[2].isdigit():
         payload = b"T@" + sys.argv[2].encode() + b":" + sys.argv[3].encode().hex().encode() + b"\n"
+    elif action == "send-hex" and len(sys.argv) == 3 and len(sys.argv[2]) % 2 == 0 and all(c in "0123456789abcdefABCDEF" for c in sys.argv[2]):
+        payload = b"T" + sys.argv[2].encode() + b"\n"
+    elif action == "send-hex-tab" and len(sys.argv) == 4 and sys.argv[2].isdigit() and len(sys.argv[3]) % 2 == 0 and all(c in "0123456789abcdefABCDEF" for c in sys.argv[3]):
+        payload = b"T@" + sys.argv[2].encode() + b":" + sys.argv[3].encode() + b"\n"
     else:
         print("invalid command", file=sys.stderr)
         return 2

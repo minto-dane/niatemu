@@ -42,13 +42,49 @@ CASES = [
         "kitty associated shifted text",
         b"\x1b[>25u",
         "shift+a",
-        b"\x1b[97;2;65u",
+        b"\x1b[57441;2u\x1b[97;2;65u",
     ),
     (
         "kitty all-keys printable a",
         b"\x1b[>8u",
         "a",
         b"\x1b[97u",
+    ),
+    (
+        "kitty disambiguated right arrow",
+        b"\x1b[>1u",
+        "Right",
+        b"\x1b[C",
+    ),
+    (
+        "kitty shifted right arrow",
+        b"\x1b[>1u",
+        "shift+Right",
+        b"\x1b[1;2C",
+    ),
+    (
+        "kitty control F5",
+        b"\x1b[>1u",
+        "ctrl+F5",
+        b"\x1b[15;5~",
+    ),
+    (
+        "kitty disambiguation keeps enter legacy",
+        b"\x1b[>1u",
+        "Return",
+        b"\r",
+    ),
+    (
+        "kitty all-keys enter",
+        b"\x1b[>8u",
+        "Return",
+        b"\x1b[13u",
+    ),
+    (
+        "kitty disambiguation keeps tab legacy",
+        b"\x1b[>1u",
+        "Tab",
+        b"\t",
     ),
     # name, setup bytes, xdotool key chord, expected exact input
     (
