@@ -1,0 +1,180 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "platform/control_server.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+static bool make_nonblocking(int fd)
+{
+    int flags = fcntl(fd, F_GETFL, 0);
+    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
+static void close_connection(int fd)
+{
+    if (fd >= 0) (void)close(fd);
+}
+
+static void sanitize_and_submit(ControlServer *server, const uint8_t *bytes, size_t length)
+{
+    if (length == 0 || length >= CONTROL_COMMAND_CAPACITY) return;
+    uint8_t command[CONTROL_COMMAND_CAPACITY];
+    size_t out = 0;
+    if (bytes[0] == 'T') {
+        command[out++] = 'T';
+        for (size_t index = 1; index < length && out + 1u < sizeof(command); index++) {
+            uint8_t byte = bytes[index];
+            if ((byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') ||
+                (byte >= 'A' && byte <= 'F')) {
+                command[out++] = byte;
+            }
+        }
+        if (((out - 1u) & 1u) != 0) return;
+    } else if (bytes[0] == 'N' || bytes[0] == 'C' || bytes[0] == '>' || bytes[0] == '<') {
+        command[out++] = bytes[0];
+    } else {
+        return;
+    }
+    command[out++] = '\n';
+    ssize_t written = write(server->pipefd[CONTROL_PIPE_WRITE_END], command, out);
+    (void)written;
+}
+
+static void *control_server_main(void *argument)
+{
+    ControlServer *server = argument;
+    while (atomic_load_explicit(&server->running, memory_order_acquire)) {
+        struct pollfd descriptor = {.fd = server->listener, .events = POLLIN, .revents = 0};
+        int result = poll(&descriptor, 1, 200);
+        if (result < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (result == 0 || (descriptor.revents & POLLIN) == 0) continue;
+        int connection = accept(server->listener, NULL, NULL);
+        if (connection < 0) continue;
+        uint8_t input[CONTROL_COMMAND_CAPACITY];
+        size_t length = 0;
+        bool newline = false;
+        while (length + 1u < sizeof(input)) {
+            ssize_t count = read(connection, input + length, sizeof(input) - 1u - length);
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) break;
+            length += (size_t)count;
+            if (memchr(input, '\n', length) != NULL) {
+                newline = true;
+                break;
+            }
+        }
+        close_connection(connection);
+        if (!newline && length == 0) continue;
+        uint8_t *end = memchr(input, '\n', length);
+        size_t command_length = end != NULL ? (size_t)(end - input) : length;
+        while (command_length != 0 && input[command_length - 1u] == '\r') command_length--;
+        sanitize_and_submit(server, input, command_length);
+    }
+    return NULL;
+}
+
+static bool secure_control_directory(char directory[128])
+{
+    uid_t uid = getuid();
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    if (runtime != NULL && runtime[0] == '/') {
+        int length = snprintf(directory, 128, "%s/aegis-term", runtime);
+        if (length < 0 || (size_t)length >= 128) return false;
+    } else {
+        int length = snprintf(directory, 128, "/tmp/aegis-term-%u", (unsigned)uid);
+        if (length < 0 || (size_t)length >= 128) return false;
+    }
+    if (mkdir(directory, 0700) != 0 && errno != EEXIST) return false;
+    struct stat status;
+    if (lstat(directory, &status) != 0 || !S_ISDIR(status.st_mode) || status.st_uid != uid ||
+        (status.st_mode & 077) != 0) {
+        (void)chmod(directory, 0700);
+        if (lstat(directory, &status) != 0 || !S_ISDIR(status.st_mode) || status.st_uid != uid ||
+            (status.st_mode & 077) != 0) return false;
+    }
+    return true;
+}
+
+bool control_server_start(ControlServer *server, const char *explicit_socket_path)
+{
+    memset(server, 0, sizeof(*server));
+    server->listener = -1;
+    server->pipefd[0] = -1;
+    server->pipefd[1] = -1;
+    atomic_init(&server->running, false);
+
+    char directory[128];
+    if (!secure_control_directory(directory)) return false;
+    if (explicit_socket_path != NULL && explicit_socket_path[0] != '\0' &&
+        strchr(explicit_socket_path, '/') == NULL) {
+        int length = snprintf(server->socket_path, sizeof(server->socket_path), "%s/%s",
+                              directory, explicit_socket_path);
+        if (length < 0 || (size_t)length >= sizeof(server->socket_path)) return false;
+    } else if (explicit_socket_path != NULL && explicit_socket_path[0] != '\0') {
+        return false;
+    } else {
+        int length = snprintf(server->socket_path, sizeof(server->socket_path), "%s/control-%ld.sock",
+                              directory, (long)getpid());
+        if (length < 0 || (size_t)length >= sizeof(server->socket_path)) return false;
+    }
+    if (pipe(server->pipefd) != 0) return false;
+    if (!make_nonblocking(server->pipefd[0])) goto failure;
+    server->listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (server->listener < 0) goto failure;
+    struct sockaddr_un address;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    if (strlen(server->socket_path) >= sizeof(address.sun_path)) goto failure;
+    snprintf(address.sun_path, sizeof(address.sun_path), "%s", server->socket_path);
+    (void)unlink(server->socket_path);
+    if (bind(server->listener, (struct sockaddr *)&address, sizeof(address)) != 0) goto failure;
+    if (chmod(server->socket_path, 0600) != 0) goto failure;
+    if (listen(server->listener, 8) != 0) goto failure;
+    atomic_store_explicit(&server->running, true, memory_order_release);
+    if (pthread_create(&server->thread, NULL, control_server_main, server) != 0) {
+        atomic_store_explicit(&server->running, false, memory_order_release);
+        goto failure;
+    }
+    return true;
+
+failure:
+    close_connection(server->listener);
+    close_connection(server->pipefd[0]);
+    close_connection(server->pipefd[1]);
+    server->listener = -1;
+    server->pipefd[0] = -1;
+    server->pipefd[1] = -1;
+    return false;
+}
+
+void control_server_stop(ControlServer *server)
+{
+    if (server->listener < 0) return;
+    atomic_store_explicit(&server->running, false, memory_order_release);
+    (void)pthread_join(server->thread, NULL);
+    close_connection(server->listener);
+    close_connection(server->pipefd[0]);
+    close_connection(server->pipefd[1]);
+    if (server->socket_path[0] != '\0') (void)unlink(server->socket_path);
+    server->listener = -1;
+    server->pipefd[0] = -1;
+    server->pipefd[1] = -1;
+}
+
+int control_server_command_fd(const ControlServer *server)
+{
+    return server->pipefd[CONTROL_PIPE_READ_END];
+}

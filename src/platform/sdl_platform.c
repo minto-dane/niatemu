@@ -514,6 +514,48 @@ static uint32_t logical_row_for_view(const TermTerminal *terminal, uint16_t scro
     return top + view_row;
 }
 
+static const TermCell *logical_cell_public(const TermTerminal *terminal, uint32_t row, uint16_t column)
+{
+    uint32_t scrollback = term_scrollback_count(terminal);
+    if (row < scrollback) return term_scrollback_cell_at(terminal, (uint16_t)row, column);
+    uint32_t screen_row = row - scrollback;
+    if (screen_row >= term_rows(terminal)) return NULL;
+    return term_cell_at(terminal, (uint16_t)screen_row, column);
+}
+
+static bool selection_word_scalar(uint32_t scalar)
+{
+    return (scalar >= 'a' && scalar <= 'z') || (scalar >= 'A' && scalar <= 'Z') ||
+           (scalar >= '0' && scalar <= '9') || scalar == '_' || scalar == '-' ||
+           scalar == '.' || scalar == '/' || scalar == ':' || scalar == '@';
+}
+
+static void select_word_at(TerminalSession *session, SelectionState *selection,
+                           uint32_t row, uint16_t column)
+{
+    TermTerminal *terminal = session->terminal;
+    const TermCell *center = logical_cell_public(terminal, row, column);
+    if (center == NULL || !selection_word_scalar(center->scalar)) return;
+    uint16_t first = column;
+    uint16_t last = column;
+    while (first != 0) {
+        const TermCell *cell = logical_cell_public(terminal, row, (uint16_t)(first - 1u));
+        if (cell == NULL || !selection_word_scalar(cell->scalar)) break;
+        first--;
+    }
+    while ((uint32_t)last + 1u < term_columns(terminal)) {
+        const TermCell *cell = logical_cell_public(terminal, row, (uint16_t)(last + 1u));
+        if (cell == NULL || !selection_word_scalar(cell->scalar)) break;
+        last++;
+    }
+    selection->active = true;
+    selection->dragging = false;
+    selection->anchor_row = row;
+    selection->anchor_column = first;
+    selection->current_row = row;
+    selection->current_column = last;
+}
+
 static bool adjust_selection_for_eviction(SelectionState *selection, uint32_t evictions)
 {
     if (!selection->active) {
@@ -737,7 +779,7 @@ static void selection_clear_text(SelectionState *selection)
     selection->text = NULL;
 }
 
-static void selection_finish(SelectionState *selection, TermTerminal *terminal, uint16_t scroll_offset)
+static void selection_finish(SelectionState *selection, TermTerminal *terminal, uint16_t scroll_offset, bool copy_to_clipboard)
 {
     selection_clear_text(selection);
     if (!selection->active) {
@@ -766,10 +808,9 @@ static void selection_finish(SelectionState *selection, TermTerminal *terminal, 
                                  selection->current_row, selection->current_column,
                                  (uint8_t *)text, copy_length + 1u);
     selection->text = text;
-    if ((term_modes(terminal) & TERM_MODE_SELECT_TO_CLIPBOARD) != 0) {
+    (void)SDL_SetPrimarySelectionText(text);
+    if (copy_to_clipboard || (term_modes(terminal) & TERM_MODE_SELECT_TO_CLIPBOARD) != 0) {
         (void)SDL_SetClipboardText(text);
-    } else {
-        (void)SDL_SetPrimarySelectionText(text);
     }
 }
 
@@ -1783,7 +1824,7 @@ int aegis_platform_run(int argc, char **argv)
                         if (vi.selecting || selection.active) {
                             selection.current_row = vi.row;
                             selection.current_column = vi.column;
-                            selection_finish(&selection, terminal, scroll_offset);
+                            selection_finish(&selection, terminal, scroll_offset, ui_config.copy_on_select);
                         }
                         vi.selecting = false;
                     } else if (event.key.key == SDLK_SLASH) {
@@ -1859,6 +1900,22 @@ int aegis_platform_run(int argc, char **argv)
                     selection.anchor_row = logical_row_for_view(terminal, scroll_offset, view_row);
                     selection.current_column = selection.anchor_column;
                     selection.current_row = selection.anchor_row;
+                    if (event.button.clicks == 2) {
+                        select_word_at(&sessions[active_index], &selection, selection.anchor_row, selection.anchor_column);
+                        selection_finish(&selection, terminal, scroll_offset, ui_config.copy_on_select);
+                    } else if (event.button.clicks >= 3) {
+                        uint32_t line_start = selection.anchor_row;
+                        uint32_t line_end = selection.anchor_row;
+                        uint32_t total_rows = term_scrollback_count(terminal) + term_rows(terminal);
+                        while (line_start != 0 && term_logical_row_wrapped(terminal, line_start - 1u)) line_start--;
+                        while (line_end + 1u < total_rows && term_logical_row_wrapped(terminal, line_end)) line_end++;
+                        selection.dragging = false;
+                        selection.anchor_row = line_start;
+                        selection.anchor_column = 0;
+                        selection.current_row = line_end;
+                        selection.current_column = (uint16_t)(term_columns(terminal) - 1u);
+                        selection_finish(&selection, terminal, scroll_offset, ui_config.copy_on_select);
+                    }
                     dirty = true;
                 } else if (event.button.button == SDL_BUTTON_MIDDLE && (mode == 0 || shift_override)) {
                     paste_primary_selection(terminal, &pty);
@@ -1876,7 +1933,7 @@ int aegis_platform_run(int argc, char **argv)
                     uint16_t view_row = mouse_cell_coordinate(event.button.y, term_renderer_cell_height(renderer), term_rows(terminal));
                     selection.current_row = logical_row_for_view(terminal, scroll_offset, view_row);
                     selection.dragging = false;
-                    selection_finish(&selection, terminal, scroll_offset);
+                    selection_finish(&selection, terminal, scroll_offset, ui_config.copy_on_select);
                     dirty = true;
                 } else if (mode != 0 && !shift_override && (mode & TERM_MODE_MOUSE_X10) == 0) {
                     unsigned code = mouse_button_code(event.button.button) + mouse_modifier_bits();

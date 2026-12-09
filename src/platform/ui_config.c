@@ -30,6 +30,8 @@ void ui_config_defaults(UiConfig *config)
         .scrollback_lines = 1000,
         .bell_mode = UI_BELL_VISUAL,
         .osc52_mode = UI_OSC52_DISABLED,
+        .copy_on_select = false,
+        .remote_control = false,
     };
     default_keybinding(config, 0, ' ', UI_ACTION_VI_TOGGLE);
     default_keybinding(config, 1, 'f', UI_ACTION_SEARCH_TOGGLE);
@@ -253,6 +255,14 @@ bool ui_config_load_file(UiConfig *config, const char *path)
                 valid = parse_keybinding(value, &binding);
                 if (valid) parsed.keybindings[parsed.keybinding_count++] = binding;
             }
+        } else if (strcmp(key, "copy_on_select") == 0) {
+            if (strcmp(value, "enabled") == 0) parsed.copy_on_select = true;
+            else if (strcmp(value, "disabled") == 0) parsed.copy_on_select = false;
+            else valid = false;
+        } else if (strcmp(key, "remote_control") == 0) {
+            if (strcmp(value, "enabled") == 0) parsed.remote_control = true;
+            else if (strcmp(value, "disabled") == 0) parsed.remote_control = false;
+            else valid = false;
         } else if (strcmp(key, "bell") == 0) {
             if (strcmp(value, "visual") == 0) parsed.bell_mode = UI_BELL_VISUAL;
             else if (strcmp(value, "none") == 0) parsed.bell_mode = UI_BELL_NONE;

@@ -57,6 +57,8 @@ typedef struct UiConfig {
     char session_file[512];
     UiBellMode bell_mode;
     UiOsc52Mode osc52_mode;
+    bool copy_on_select;
+    bool remote_control;
     UiKeyBinding keybindings[UI_MAX_KEYBINDINGS];
     unsigned keybinding_count;
 } UiConfig;

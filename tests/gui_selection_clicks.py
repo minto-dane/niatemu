@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+import os
+import subprocess
+import sys
+import time
+import tempfile
+from pathlib import Path
+
+application = Path(sys.argv[1]).resolve()
+
+def activate_window():
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        found = subprocess.run(["xdotool", "search", "--class", "aegis-term"], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True, check=False).stdout.split()
+        if found:
+            window = found[-1]
+            subprocess.run(["wmctrl", "-i", "-a", hex(int(window))], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
+            subprocess.run(["xdotool", "windowactivate", "--sync", window], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
+            return window
+        time.sleep(0.05)
+    raise RuntimeError("aegis-term window did not appear")
+
+def key(window, chord):
+    subprocess.run(["xdotool", "key", "--window", window, chord], check=True)
+
+def type_command(window, command):
+    subprocess.run(["xdotool", "type", "--window", window, "--delay", "12", command], check=True)
+    key(window, "Return")
+
+temporary = tempfile.TemporaryDirectory(prefix="aegis-selectconfig-")
+config = Path(temporary.name) / "config.ini"
+config.write_text("copy_on_select=enabled\n")
+env = os.environ.copy()
+env["AEGIS_CONFIG"] = str(config)
+process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+try:
+    window = activate_window()
+    type_command(window, "echo aa double-click-token zz")
+    time.sleep(0.35)
+    subprocess.run(["xdotool", "mousemove", "--window", window, "80", "20"], check=True)
+    subprocess.run(["xdotool", "click", "--repeat", "2", "--delay", "60", "1"], check=True)
+    time.sleep(0.25)
+    copied = subprocess.run(["xsel", "--primary", "--output"], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, check=False).stdout
+    if copied != b"double-click-token":
+        raise AssertionError(f"double-click word selection: {copied!r}")
+    clipboard = subprocess.run(["xsel", "--clipboard", "--output"], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, check=False).stdout
+    if clipboard != b"double-click-token":
+        raise AssertionError(f"copy-on-select clipboard: {clipboard!r}")
+    subprocess.run(["xdotool", "click", "--repeat", "3", "--delay", "45", "1"], check=True)
+    time.sleep(0.25)
+    copied = subprocess.run(["xsel", "--primary", "--output"], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, check=False).stdout
+    if b"aa double-click-token zz" not in copied:
+        raise AssertionError(f"triple-click line selection: {copied!r}")
+finally:
+    process.terminate()
+    try:
+        process.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=1.0)
+temporary.cleanup()
+print("real GUI double-click selection passed")

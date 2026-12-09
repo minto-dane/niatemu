@@ -47,6 +47,9 @@ static bool install_seccomp_filter(void)
 #ifdef SYS_accept
         ALLOW_SYSCALL(SYS_accept),
 #endif
+#ifdef SYS_accept4
+        ALLOW_SYSCALL(SYS_accept4),
+#endif
 #ifdef SYS_access
         ALLOW_SYSCALL(SYS_access),
 #endif
