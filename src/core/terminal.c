@@ -1597,13 +1597,11 @@ static void push_sgr(TermTerminal *terminal)
             if (value == 1) slot->mask |= TERM_ATTR_BOLD;
             else if (value == 2) slot->mask |= TERM_ATTR_FAINT;
             else if (value == 3) slot->mask |= TERM_ATTR_ITALIC;
-            else if (value == 4) slot->mask |= TERM_ATTR_UNDERLINE;
+            else if (value == 4) slot->mask |= TERM_ATTR_UNDERLINE | TERM_ATTR_UNDERLINE_DOUBLE | TERM_ATTR_UNDERLINE_CURLY | TERM_ATTR_UNDERLINE_DOTTED | TERM_ATTR_UNDERLINE_DASHED;
             else if (value == 5) slot->mask |= TERM_ATTR_BLINK;
             else if (value == 7) slot->mask |= TERM_ATTR_INVERSE;
             else if (value == 8) slot->mask |= TERM_ATTR_CONCEAL;
             else if (value == 9) slot->mask |= TERM_ATTR_STRIKE;
-            else if (value == 10) slot->save_foreground = true;
-            else if (value == 11) slot->save_background = true;
             else if (value == 21) slot->mask |= TERM_ATTR_UNDERLINE_DOUBLE;
             else if (value == 30) slot->save_foreground = true;
             else if (value == 31) slot->save_background = true;

@@ -1277,6 +1277,9 @@ static void test_sgr_push_pop_stack(void)
     CHECK(cell_color.kind == TERM_COLOR_INDEXED && cell_color.index == 1);
     CHECK((cell->attrs & TERM_ATTR_ITALIC) == 0);
 
+    write_text(terminal, "\x1b[1;4H\x1b[21m\x1b[4#{\x1b[24m\x1b[#}D");
+    CHECK((term_cell_at(terminal, 0, 3)->attrs & TERM_ATTR_UNDERLINE_DOUBLE) != 0);
+
     write_text(terminal, "\x1b[1;2H\x1b[1\"q\x1b[0mC");
     CHECK((term_cell_at(terminal, 0, 1)->attrs & TERM_ATTR_PROTECTED) != 0);
     term_free(terminal);
