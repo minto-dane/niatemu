@@ -94,6 +94,7 @@ m_dep = cc.find_library('m', required: false)
     'src/platform/pty_posix.c',
     'src/platform/pty_stream.c',
     'src/platform/control_server.c',
+    'src/platform/drop_filter.c',
     'src/platform/font_broker.c',
     'src/platform/pty_hub.c',
     'src/platform/sandbox.c',
@@ -142,6 +143,13 @@ m_dep = cc.find_library('m', required: false)
     include_directories: core_inc,
   )
   test('URL broker accepts only strict HTTP(S) URIs', url_broker_test)
+
+  drop_filter_test = executable('drop-filter-test',
+    'tests/drop_filter_test.c',
+    'src/platform/drop_filter.c',
+    include_directories: core_inc,
+  )
+  test('drop filter shell-escapes file paths', drop_filter_test)
 
   workspace_test = executable('workspace-test',
     'tests/workspace_test.c',

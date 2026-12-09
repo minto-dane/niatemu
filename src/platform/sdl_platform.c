@@ -10,6 +10,7 @@
 #include "platform/control_server.h"
 #include "platform/font_broker.h"
 #include "platform/pty_hub.h"
+#include "platform/drop_filter.h"
 #include "platform/session_broker.h"
 #include "platform/split_layout.h"
 #include "platform/sandbox.h"
@@ -2755,6 +2756,17 @@ int aegis_platform_run(int argc, char **argv)
                 ime.candidate_count = (size_t)count;
                 ime.selected_candidate = event.edit_candidates.selected_candidate;
                 dirty = true;
+            } else if (event.type == SDL_EVENT_DROP_FILE || event.type == SDL_EVENT_DROP_TEXT) {
+                const char *dropped = event.drop.data;
+                if (dropped != NULL && dropped[0] != '\0') {
+                    char filtered[1024];
+                    size_t used = drop_filter_text(dropped, event.type == SDL_EVENT_DROP_FILE,
+                                                   filtered, sizeof(filtered));
+                    if (used != 0) {
+                        write_bytes(&pty, filtered, used);
+                        dirty = true;
+                    }
+                }
             } else if (event.type == SDL_EVENT_KEY_DOWN) {
                 ime_key_suppresses_text = false;
                 bool shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
