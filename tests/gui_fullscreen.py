@@ -13,6 +13,8 @@ def activate_window():
                                stderr=subprocess.DEVNULL, text=True, check=False).stdout.split()
         if found:
             window = found[-1]
+            subprocess.run(["wmctrl", "-i", "-a", hex(int(window))], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
             subprocess.run(["xdotool", "windowactivate", "--sync", window], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, check=False)
             return window

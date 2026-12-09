@@ -633,7 +633,7 @@ static void kitty_keyboard_control(TermTerminal *terminal)
         }
         terminal->kitty_keyboard_stack[screen][count++] = terminal->kitty_keyboard_flags[screen];
         terminal->kitty_keyboard_stack_count[screen] = count;
-        terminal->kitty_keyboard_flags[screen] = (uint8_t)(flags & 11u);
+        terminal->kitty_keyboard_flags[screen] = (uint8_t)(flags & 31u);
     } else if (marker == '<') {
         unsigned amount = terminal->parser.param_count == 0 ? 1u : flags;
         while (amount-- != 0 && terminal->kitty_keyboard_stack_count[screen] != 0) {
@@ -643,9 +643,9 @@ static void kitty_keyboard_control(TermTerminal *terminal)
         }
     } else if (marker == '=') {
         unsigned mode = param_or(terminal, 1, 1);
-        if (mode == 1) terminal->kitty_keyboard_flags[screen] = (uint8_t)(flags & 11u);
-        else if (mode == 2) terminal->kitty_keyboard_flags[screen] |= (uint8_t)(flags & 11u);
-        else if (mode == 3) terminal->kitty_keyboard_flags[screen] &= (uint8_t)~(flags & 11u);
+        if (mode == 1) terminal->kitty_keyboard_flags[screen] = (uint8_t)(flags & 31u);
+        else if (mode == 2) terminal->kitty_keyboard_flags[screen] |= (uint8_t)(flags & 31u);
+        else if (mode == 3) terminal->kitty_keyboard_flags[screen] &= (uint8_t)~(flags & 31u);
     } else if (marker == '?') {
         char response[32];
         int length = snprintf(response, sizeof(response), "\x1b[?%uu",

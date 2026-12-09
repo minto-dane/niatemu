@@ -350,6 +350,17 @@ static void test_command_output_range(void)
     size_t length = term_logical_copy_text(terminal, start, 0, end, 19, copy, sizeof(copy));
     CHECK(length >= 4 && strstr((const char *)copy, "out") != NULL);
     term_free(terminal);
+
+    TermConfig config = {
+        .columns = 20, .rows = 2, .max_columns = 40, .max_rows = 10, .scrollback_lines = 3,
+    };
+    TermError error = TERM_ERROR_NONE;
+    terminal = term_new(&config, &error);
+    CHECK(terminal != NULL);
+    write_text(terminal, "\x1b]133;A\x07" "cmd\n" "\x1b]133;C\x07" "out\n" "\x1b]133;D;0\x07");
+    write_text(terminal, "one\ntwo\nthree\nfour\nfive\nsix\nseven\n");
+    CHECK(!term_last_command_output_range(terminal, &start, &end));
+    term_free(terminal);
 }
 
 static void test_kitty_keyboard_control(void)
@@ -371,7 +382,7 @@ static void test_kitty_keyboard_control(void)
     size_t length = term_take_output(terminal, output, sizeof(output));
     CHECK(length == 5 && memcmp(output, "\x1b[?2u", 5) == 0);
     write_text(terminal, "\x1b[?1049h\x1b[>7u");
-    CHECK(term_kitty_keyboard_flags(terminal) == 3);
+    CHECK(term_kitty_keyboard_flags(terminal) == 7);
     write_text(terminal, "\x1b[?1049l");
     CHECK(term_kitty_keyboard_flags(terminal) == 2);
     term_free(terminal);

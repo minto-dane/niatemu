@@ -15,6 +15,8 @@ def activate_window():
                                stderr=subprocess.DEVNULL, text=True, check=False).stdout.split()
         if found:
             window = found[-1]
+            subprocess.run(["wmctrl", "-i", "-a", hex(int(window))], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
             subprocess.run(["xdotool", "windowactivate", "--sync", window], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, check=False)
             return window
@@ -28,8 +30,8 @@ def type_command(window, command):
     subprocess.run(["xdotool", "type", "--window", window, "--delay", "12", command], check=True)
     key(window, "Return")
 
-def shot(path):
-    subprocess.run(["scrot", "-u", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+def shot(window, path):
+    subprocess.run(["import", "-window", window, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 def hint_pixels(path):
     image = Image.open(path).convert("RGB")
@@ -44,10 +46,10 @@ with tempfile.TemporaryDirectory(prefix="aegis-hints-") as directory:
         window = activate_window()
         type_command(window, "printf '\\033]8;;https://example.com\\007example-link\\033]8;;\\007\\n'")
         time.sleep(0.5)
-        shot(before_path)
+        shot(window, before_path)
         key(window, "ctrl+shift+o")
         time.sleep(0.35)
-        shot(after_path)
+        shot(window, after_path)
         before = hint_pixels(before_path)
         after = hint_pixels(after_path)
         if after <= before:

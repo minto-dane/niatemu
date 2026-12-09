@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from PIL import Image, ImageChops
+
+application = Path(sys.argv[1]).resolve()
+
+def activate_window():
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        found = subprocess.run(["xdotool", "search", "--class", "aegis-term"], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True, check=False).stdout.split()
+        if found:
+            window = found[-1]
+            subprocess.run(["wmctrl", "-i", "-a", hex(int(window))], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
+            subprocess.run(["xdotool", "windowactivate", "--sync", window], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
+            return window
+        time.sleep(0.05)
+    raise RuntimeError("aegis-term window did not appear")
+
+def key(window, chord):
+    subprocess.run(["xdotool", "key", "--window", window, chord], check=True)
+
+def type_text(window, text):
+    subprocess.run(["xdotool", "type", "--window", window, "--delay", "15", text], check=True)
+
+def type_command(window, command):
+    type_text(window, command)
+    key(window, "Return")
+
+def shot(window, path):
+    subprocess.run(["import", "-window", window, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+def difference(left, right):
+    a = Image.open(left).convert("RGB")
+    b = Image.open(right).convert("RGB")
+    return sum(1 for pixel in ImageChops.difference(a, b).getdata() if pixel != (0, 0, 0))
+
+with tempfile.TemporaryDirectory(prefix="aegis-searchnav-") as directory:
+    root = Path(directory)
+    first = root / "first.png"
+    second = root / "second.png"
+    process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        window = activate_window()
+        type_command(window, "printf 'alpha-old\\n'")
+        type_command(window, "printf 'filler-line\\n%.0s' 1 2 3 4 5 6 7 8")
+        type_command(window, "printf 'alpha-new\\n'")
+        time.sleep(0.3)
+        key(window, "ctrl+shift+f")
+        type_text(window, "alpha")
+        time.sleep(0.35)
+        shot(window, first)
+        key(window, "Return")
+        time.sleep(0.35)
+        shot(window, second)
+        delta = difference(first, second)
+        if delta < 50:
+            raise AssertionError(f"search next did not move viewport/highlight enough: {delta} pixels")
+        key(window, "Escape")
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=1.0)
+print("real GUI search navigation passed")

@@ -259,6 +259,40 @@ static bool ordinary_key_scalar(const SDL_KeyboardEvent *key, uint32_t *scalar_o
     return true;
 }
 
+static bool kitty_shifted_ascii(uint32_t scalar, uint32_t *shifted)
+{
+    if (scalar >= 'a' && scalar <= 'z') {
+        *shifted = scalar - 'a' + 'A';
+        return true;
+    }
+    static const char plain[] = "1234567890-=[]\\;',./`";
+    static const char shifted_symbols[] = "!@#$%^&*()_+{}|:\"<>?~";
+    for (size_t index = 0; index < sizeof(plain) - 1u; index++) {
+        if (scalar == (uint32_t)plain[index]) {
+            *shifted = (uint32_t)shifted_symbols[index];
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool kitty_base_layout_ascii(SDL_Scancode scancode, uint32_t *base)
+{
+    if (scancode >= SDL_SCANCODE_A && scancode <= SDL_SCANCODE_Z) {
+        *base = (uint32_t)('a' + (scancode - SDL_SCANCODE_A));
+        return true;
+    }
+    if (scancode >= SDL_SCANCODE_1 && scancode <= SDL_SCANCODE_9) {
+        *base = (uint32_t)('1' + (scancode - SDL_SCANCODE_1));
+        return true;
+    }
+    if (scancode == SDL_SCANCODE_0) {
+        *base = '0';
+        return true;
+    }
+    return false;
+}
+
 static bool write_kitty_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardEvent *key,
                             bool *suppress_text_input)
 {
@@ -285,14 +319,42 @@ static bool write_kitty_key(TermTerminal *terminal, PosixPty *pty, const SDL_Key
     unsigned modifier = 1u + (shift ? 1u : 0u) + (alt ? 2u : 0u) + (ctrl ? 4u : 0u);
     unsigned event_type = key->type == SDL_EVENT_KEY_UP ? 3u : key->repeat ? 2u : 1u;
     bool report_event = (flags & 2u) != 0;
-    char sequence[64];
+    char key_field[96];
+    int key_length = snprintf(key_field, sizeof(key_field), "%u", scalar);
+    if ((flags & 4u) != 0 && ordinary) {
+        uint32_t shifted_key = 0;
+        uint32_t base_key = 0;
+        bool have_shifted = shift && kitty_shifted_ascii(scalar, &shifted_key);
+        bool have_base = kitty_base_layout_ascii(key->scancode, &base_key) && base_key != scalar;
+        if (have_shifted && have_base) {
+            key_length = snprintf(key_field, sizeof(key_field), "%u:%u:%u", scalar, shifted_key, base_key);
+        } else if (have_shifted) {
+            key_length = snprintf(key_field, sizeof(key_field), "%u:%u", scalar, shifted_key);
+        } else if (have_base) {
+            key_length = snprintf(key_field, sizeof(key_field), "%u::%u", scalar, base_key);
+        }
+    }
+    if (key_length <= 0 || (size_t)key_length >= sizeof(key_field)) return false;
+    uint32_t text_scalar = 0;
+    bool have_text = false;
+    if ((flags & 16u) != 0 && event_type == 1u && ordinary && !ctrl && !alt && scalar <= 0x7eu) {
+        if (shift && kitty_shifted_ascii(scalar, &text_scalar)) have_text = true;
+        else if (!shift) {
+            text_scalar = scalar;
+            have_text = true;
+        }
+    }
+    char sequence[128];
     int length;
     if (report_event) {
-        length = snprintf(sequence, sizeof(sequence), "\x1b[%u;%u:%uu", scalar, modifier, event_type);
+        if (have_text) length = snprintf(sequence, sizeof(sequence), "\x1b[%s;%u:%u;%uu", key_field, modifier, event_type, text_scalar);
+        else length = snprintf(sequence, sizeof(sequence), "\x1b[%s;%u:%uu", key_field, modifier, event_type);
+    } else if (have_text) {
+        length = snprintf(sequence, sizeof(sequence), "\x1b[%s;%u;%uu", key_field, modifier, text_scalar);
     } else if (modifier == 1u) {
-        length = snprintf(sequence, sizeof(sequence), "\x1b[%uu", scalar);
+        length = snprintf(sequence, sizeof(sequence), "\x1b[%su", key_field);
     } else {
-        length = snprintf(sequence, sizeof(sequence), "\x1b[%u;%uu", scalar, modifier);
+        length = snprintf(sequence, sizeof(sequence), "\x1b[%s;%uu", key_field, modifier);
     }
     if (length <= 0 || (size_t)length >= sizeof(sequence)) return false;
     write_bytes(pty, sequence, (size_t)length);
@@ -805,31 +867,60 @@ static void jump_prompt(TermTerminal *terminal, uint16_t *scroll_offset, bool ba
     *dirty = true;
 }
 
-static void update_search(TermTerminal *terminal, SearchState *search, uint16_t *scroll_offset)
+static void search_scroll_to_match(TermTerminal *terminal, SearchState *search,
+                                   uint16_t *scroll_offset, uint32_t line_index)
 {
+    search->match_valid = true;
+    search->match_line = line_index;
+    uint32_t scrollback = term_scrollback_count(terminal);
+    uint32_t rows = term_rows(terminal);
+    uint32_t context = rows / 3u;
+    uint32_t desired_top = line_index > context ? line_index - context : 0;
+    int64_t offset = (int64_t)scrollback - (int64_t)desired_top;
+    if (offset < 0) offset = 0;
+    if (offset > (int64_t)scrollback) offset = (int64_t)scrollback;
+    *scroll_offset = (uint16_t)offset;
+}
+
+static void update_search_direction(TermTerminal *terminal, SearchState *search,
+                                    uint16_t *scroll_offset, bool advance, bool older)
+{
+    bool had_match = search->match_valid;
     search->match_valid = false;
+    advance = advance && had_match;
     if (search->query_length == 0) {
         return;
     }
     enum { LINE_CAPACITY = 160 * 16 * 4 + 1 };
     char line[LINE_CAPACITY];
-    uint32_t scrollback = term_scrollback_count(terminal);
-    uint32_t rows = term_rows(terminal);
-    uint32_t total = scrollback + rows;
-    for (uint32_t line_index = total; line_index-- > 0;) {
-        (void)term_line_copy_text(terminal, line_index, (uint8_t *)line, sizeof(line));
-        if (strstr(line, search->query) != NULL) {
-            search->match_valid = true;
-            search->match_line = line_index;
-            uint32_t context = rows / 3u;
-            uint32_t desired_top = line_index > context ? line_index - context : line_index;
-            int64_t offset = (int64_t)scrollback - (int64_t)desired_top;
-            if (offset < 0) offset = 0;
-            if (offset > (int64_t)scrollback) offset = (int64_t)scrollback;
-            *scroll_offset = (uint16_t)offset;
-            return;
+    uint32_t total = term_scrollback_count(terminal) + term_rows(terminal);
+    if (total == 0) return;
+    uint32_t previous_match = search->match_line;
+    if (older) {
+        int64_t start = advance && previous_match != 0 ? (int64_t)previous_match - 1 :
+                        advance && previous_match == 0 ? -1 : (int64_t)total - 1;
+        for (int64_t line_index = start; line_index >= 0; line_index--) {
+            (void)term_line_copy_text(terminal, (uint32_t)line_index, (uint8_t *)line, sizeof(line));
+            if (strstr(line, search->query) != NULL) {
+                search_scroll_to_match(terminal, search, scroll_offset, (uint32_t)line_index);
+                return;
+            }
+        }
+    } else {
+        uint32_t start = advance ? previous_match + 1u : 0u;
+        for (uint32_t line_index = start; line_index < total; line_index++) {
+            (void)term_line_copy_text(terminal, line_index, (uint8_t *)line, sizeof(line));
+            if (strstr(line, search->query) != NULL) {
+                search_scroll_to_match(terminal, search, scroll_offset, (uint32_t)line_index);
+                return;
+            }
         }
     }
+}
+
+static void update_search(TermTerminal *terminal, SearchState *search, uint16_t *scroll_offset)
+{
+    update_search_direction(terminal, search, scroll_offset, false, true);
 }
 
 static void render_search_overlay(TermRenderer *renderer,
@@ -1575,7 +1666,7 @@ int aegis_platform_run(int argc, char **argv)
                     } else if (ctrl && event.key.key == SDLK_U) {
                         search_clear(&search);
                     } else if (event.key.key == SDLK_RETURN || event.key.key == SDLK_RETURN2) {
-                        update_search(terminal, &search, &scroll_offset);
+                        update_search_direction(terminal, &search, &scroll_offset, true, !shift);
                     }
                     dirty = true;
                 } else if (key_action == UI_ACTION_SAVE_WORKSPACE) {

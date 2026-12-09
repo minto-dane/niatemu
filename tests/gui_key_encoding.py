@@ -27,10 +27,22 @@ CASES = [
         b"\x1b[97;5:1u\x1b[97;5:3u",
     ),
     (
+        "kitty alternate shifted key",
+        b"\x1b[>5u",
+        "ctrl+shift+a",
+        b"\x1b[97:65;6u",
+    ),
+    (
         "kitty disambiguated alt+a",
         b"\x1b[>1u",
         "alt+a",
         b"\x1b[97;3u",
+    ),
+    (
+        "kitty associated shifted text",
+        b"\x1b[>25u",
+        "shift+a",
+        b"\x1b[97;2;65u",
     ),
     (
         "kitty all-keys printable a",
@@ -88,6 +100,8 @@ def activate_window() -> str:
         ).stdout.split()
         if found:
             window = found[-1]
+            subprocess.run(["wmctrl", "-i", "-a", hex(int(window))],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             subprocess.run(["xdotool", "windowactivate", "--sync", window],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             return window
@@ -223,10 +237,12 @@ def run_dynamic_color_case(application: Path) -> None:
         )
         try:
             window = activate_window()
+            subprocess.run(["wmctrl", "-i", "-a", hex(int(window))],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             subprocess.run(["xdotool", "windowactivate", "--sync", window],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             screenshot = root / "window.png"
-            subprocess.run(["scrot", "-u", str(screenshot)],
+            subprocess.run(["import", "-window", window, str(screenshot)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             cyan = scan_cyan_pixels(screenshot)
             if cyan < 20:
