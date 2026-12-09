@@ -2038,6 +2038,26 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             draw_pane_selection_overlays(renderer, sessions[pane].terminal, selection, search, scroll_offset,
                                          origin_x, origin_y);
         }
+        if (term_screen(pane_terminal) == TERM_SCREEN_NORMAL) {
+            uint32_t scrollback = term_scrollback_count(pane_terminal);
+            if (scrollback > 0) {
+                uint16_t visible_rows = term_rows(pane_terminal);
+                int pane_pixel_height = (int)rects[index].rows * cell_height;
+                int bar_width = 4;
+                int track_x = origin_x + (int)rects[index].columns * cell_width - bar_width - 1;
+                double fraction = (double)visible_rows / ((double)scrollback + (double)visible_rows);
+                int thumb_height = (int)(fraction * pane_pixel_height);
+                if (thumb_height < cell_height / 2) thumb_height = cell_height / 2;
+                if (thumb_height > pane_pixel_height) thumb_height = pane_pixel_height;
+                uint32_t bottom_scroll = scrollback - (uint32_t)(is_active ? scroll_offset : 0);
+                double position = (double)bottom_scroll / (double)scrollback;
+                int thumb_y = origin_y + (int)(position * (double)(pane_pixel_height - thumb_height));
+                term_renderer_blend_rect(renderer, track_x, origin_y, bar_width, pane_pixel_height,
+                                         255, 255, 255, 16);
+                term_renderer_blend_rect(renderer, track_x, thumb_y, bar_width, thumb_height,
+                                         140, 148, 168, 170);
+            }
+        }
     }
     unsigned progress_state = term_progress_state(active_terminal);
     if (progress_state != 0) {
