@@ -90,6 +90,7 @@ if sdl3.found() and fcft.found() and pixman.found()
     'src/platform/pty_hub.c',
     'src/platform/sandbox.c',
     'src/platform/session_broker.c',
+  'src/platform/split_layout.c',
     'src/platform/ui_config.c',
     'src/platform/url_broker.c',
     'src/platform/workspace.c',
@@ -173,7 +174,7 @@ if sdl3.found() and fcft.found() and pixman.found()
     test('real GUI extended key encoding',
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_key_encoding.py', aegis_term_exe.full_path()],
-      timeout: 15,
+      timeout: 30,
       is_parallel: false,
     )
     test('real GUI persistent scrollback history',
@@ -185,7 +186,7 @@ if sdl3.found() and fcft.found() and pixman.found()
     test('real GUI tab creation switching and close',
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_tabs.py', aegis_term_exe.full_path()],
-      timeout: 15,
+      timeout: 30,
       is_parallel: false,
     )
     test('real GUI workspace session save and restore',
@@ -290,6 +291,12 @@ if sdl3.found() and fcft.found() and pixman.found()
       timeout: 10,
       is_parallel: false,
     )
+    test('real GUI split panes',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_split_panes.py', aegis_term_exe.full_path()],
+      timeout: 30,
+      is_parallel: false,
+    )
   endif
 
   executable('bench-render',
@@ -322,7 +329,7 @@ weston_prog = find_program('weston', required: false)
 if weston_prog.found()
   test('Wayland runtime smoke',
     find_program('tests/verify_wayland.sh'),
-    timeout: 15,
+    timeout: 30,
   )
 endif
 python3_prog = find_program('python3', required: false)

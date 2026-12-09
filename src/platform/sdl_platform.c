@@ -8,6 +8,7 @@
 #include "platform/font_broker.h"
 #include "platform/pty_hub.h"
 #include "platform/session_broker.h"
+#include "platform/split_layout.h"
 #include "platform/sandbox.h"
 #include "platform/ui_config.h"
 #include "platform/workspace.h"
@@ -124,12 +125,18 @@ typedef struct SessionUiState {
 
 typedef struct TerminalSession {
     bool active;
+    int tab_index;
     TermTerminal *terminal;
     PosixPty pty;
     int hub_slot;
     char fallback_working_directory[1024];
     SessionUiState ui;
 } TerminalSession;
+
+typedef struct TerminalTab {
+    bool active;
+    SplitLayout layout;
+} TerminalTab;
 
 
 static bool platform_color_scheme_dark(const UiConfig *config);
@@ -853,6 +860,97 @@ static void export_scrollback_history(TermTerminal *terminal, FILE *history_file
     (void)fflush(history_file);
 }
 
+static int tab_active_pane(const TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
+                           const TerminalSession sessions[PTY_HUB_MAX_SESSIONS], unsigned tab_index)
+{
+    if (tab_index >= PTY_HUB_MAX_SESSIONS || !tabs[tab_index].active) return -1;
+    int node = tabs[tab_index].layout.active_node;
+    if (!split_layout_leaf_valid(&tabs[tab_index].layout, node)) return -1;
+    int pane = tabs[tab_index].layout.nodes[node].pane;
+    return pane >= 0 && (unsigned)pane < PTY_HUB_MAX_SESSIONS && sessions[pane].active ? pane : -1;
+}
+
+static unsigned active_tab_index(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS], unsigned active_index)
+{
+    int tab = sessions[active_index].tab_index;
+    return tab >= 0 && (unsigned)tab < PTY_HUB_MAX_SESSIONS ? (unsigned)tab : 0;
+}
+
+static int find_tab_pane_at_cell(const TerminalTab *tab, uint16_t cell_column, uint16_t cell_row,
+                                 uint16_t columns, uint16_t rows, SplitLayoutRect *out)
+{
+    SplitLayoutRect rects[SPLIT_LAYOUT_MAX_PANES];
+    unsigned count = split_layout_rects(&tab->layout, columns, rows, rects, SPLIT_LAYOUT_MAX_PANES);
+    for (unsigned index = 0; index < count; index++) {
+        if (cell_column >= rects[index].column && cell_column < rects[index].column + rects[index].columns &&
+            cell_row >= rects[index].row && cell_row < rects[index].row + rects[index].rows) {
+            *out = rects[index];
+            return rects[index].pane;
+        }
+    }
+    return -1;
+}
+
+static bool active_pane_rect(const TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
+                             const TerminalSession sessions[PTY_HUB_MAX_SESSIONS], unsigned active_index,
+                             uint16_t columns, uint16_t rows, SplitLayoutRect *out)
+{
+    unsigned tab_index = active_tab_index(sessions, active_index);
+    SplitLayoutRect rects[SPLIT_LAYOUT_MAX_PANES];
+    unsigned count = split_layout_rects(&tabs[tab_index].layout, columns, rows, rects, SPLIT_LAYOUT_MAX_PANES);
+    for (unsigned index = 0; index < count; index++) {
+        if (rects[index].pane == (int)active_index) {
+            *out = rects[index];
+            return true;
+        }
+    }
+    return false;
+}
+
+static void reindex_tab_sessions(TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
+                                 TerminalSession sessions[PTY_HUB_MAX_SESSIONS])
+{
+    for (unsigned tab = 0; tab < PTY_HUB_MAX_SESSIONS; tab++) {
+        if (!tabs[tab].active) continue;
+        for (unsigned node = 0; node < SPLIT_LAYOUT_MAX_NODES; node++) {
+            if (!tabs[tab].layout.nodes[node].active) continue;
+            int pane = tabs[tab].layout.nodes[node].pane;
+            if (pane >= 0 && (unsigned)pane < PTY_HUB_MAX_SESSIONS && sessions[pane].active) {
+                sessions[pane].tab_index = (int)tab;
+            }
+        }
+    }
+}
+
+static void sync_tab_layout(TerminalTab tabs[PTY_HUB_MAX_SESSIONS], unsigned tab_index,
+                            TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                            uint16_t columns, uint16_t rows)
+{
+    if (tab_index >= PTY_HUB_MAX_SESSIONS || !tabs[tab_index].active) return;
+    SplitLayoutRect rects[SPLIT_LAYOUT_MAX_PANES];
+    unsigned count = split_layout_rects(&tabs[tab_index].layout, columns, rows, rects, SPLIT_LAYOUT_MAX_PANES);
+    for (unsigned index = 0; index < count; index++) {
+        int pane = rects[index].pane;
+        if (pane < 0 || (unsigned)pane >= PTY_HUB_MAX_SESSIONS || !sessions[pane].active) continue;
+        if (rects[index].columns == 0 || rects[index].rows == 0) continue;
+        if (term_columns(sessions[pane].terminal) != rects[index].columns ||
+            term_rows(sessions[pane].terminal) != rects[index].rows) {
+            if (term_resize(sessions[pane].terminal, rects[index].columns, rects[index].rows)) {
+                posix_pty_resize(&sessions[pane].pty, rects[index].columns, rects[index].rows);
+            }
+        }
+    }
+}
+
+static void sync_all_tab_layouts(TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
+                                 TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                                 uint16_t columns, uint16_t rows)
+{
+    for (unsigned tab = 0; tab < PTY_HUB_MAX_SESSIONS; tab++) {
+        if (tabs[tab].active) sync_tab_layout(tabs, tab, sessions, columns, rows);
+    }
+}
+
 static void read_hub_stream(TerminalSession *session, PtyHub *hub)
 {
     if (!session->active || session->hub_slot < 0) return;
@@ -903,6 +1001,89 @@ static bool terminal_session_create(TerminalSession *session, const TermConfig *
     return true;
 }
 
+static bool create_new_tab_session(TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                                   TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
+                                   const TermConfig *config, const UiConfig *ui_config,
+                                   SessionBroker *broker, PtyHub *hub,
+                                   const char *directory, const char *command,
+                                   unsigned *out_slot)
+{
+    unsigned slot = PTY_HUB_MAX_SESSIONS;
+    unsigned tab_slot = PTY_HUB_MAX_SESSIONS;
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        if (!sessions[index].active && slot == PTY_HUB_MAX_SESSIONS) slot = index;
+        if (!tabs[index].active && tab_slot == PTY_HUB_MAX_SESSIONS) tab_slot = index;
+    }
+    if (slot == PTY_HUB_MAX_SESSIONS || tab_slot == PTY_HUB_MAX_SESSIONS) return false;
+    if (!terminal_session_create(&sessions[slot], config, ui_config, broker, hub,
+                                 config->columns, config->rows, directory, command)) return false;
+    tabs[tab_slot].active = true;
+    split_layout_init(&tabs[tab_slot].layout, (int)slot);
+    sessions[slot].tab_index = (int)tab_slot;
+    if (directory != NULL) {
+        snprintf(sessions[slot].fallback_working_directory,
+                 sizeof(sessions[slot].fallback_working_directory), "%s", directory);
+    }
+    *out_slot = slot;
+    return true;
+}
+
+static bool split_active_pane(TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                              TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
+                              unsigned active_index, bool vertical,
+                              const TermConfig *base_config, const UiConfig *ui_config,
+                              SessionBroker *broker, PtyHub *hub,
+                              uint16_t content_columns, uint16_t content_rows,
+                              unsigned *out_slot)
+{
+    unsigned tab_index = active_tab_index(sessions, active_index);
+    TerminalTab *tab = &tabs[tab_index];
+    int leaf = split_layout_find_leaf(&tab->layout, (int)active_index);
+    if (leaf < 0) return false;
+    unsigned slot = PTY_HUB_MAX_SESSIONS;
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        if (!sessions[index].active) {
+            slot = index;
+            break;
+        }
+    }
+    if (slot == PTY_HUB_MAX_SESSIONS) return false;
+    int new_node = split_layout_split(&tab->layout, leaf, (int)slot, vertical);
+    if (new_node < 0) return false;
+    SplitLayoutRect rects[SPLIT_LAYOUT_MAX_PANES];
+    unsigned count = split_layout_rects(&tab->layout, content_columns, content_rows, rects, SPLIT_LAYOUT_MAX_PANES);
+    uint16_t pane_columns = 0;
+    uint16_t pane_rows = 0;
+    for (unsigned index = 0; index < count; index++) {
+        if (rects[index].pane == (int)slot) {
+            pane_columns = rects[index].columns;
+            pane_rows = rects[index].rows;
+        }
+    }
+    if (pane_columns < 4u || pane_rows < 2u) {
+        split_layout_close(&tab->layout, new_node);
+        return false;
+    }
+    char inherited_directory[1024];
+    const char *directory = sessions[active_index].fallback_working_directory;
+    if (term_working_directory_copy(sessions[active_index].terminal, inherited_directory, sizeof(inherited_directory)) != 0) {
+        directory = inherited_directory;
+    }
+    TermConfig pane_config = *base_config;
+    pane_config.columns = pane_columns;
+    pane_config.rows = pane_rows;
+    if (!terminal_session_create(&sessions[slot], &pane_config, ui_config, broker, hub,
+                                 pane_columns, pane_rows, directory, NULL)) {
+        split_layout_close(&tab->layout, new_node);
+        return false;
+    }
+    sessions[slot].tab_index = (int)tab_index;
+    tab->layout.active_node = new_node;
+    sync_tab_layout(tabs, tab_index, sessions, content_columns, content_rows);
+    *out_slot = slot;
+    return true;
+}
+
 static void terminal_session_close(TerminalSession *session, PtyHub *hub)
 {
     if (!session->active) return;
@@ -917,6 +1098,23 @@ static void terminal_session_close(TerminalSession *session, PtyHub *hub)
     session->ui.selection.text = NULL;
     term_free(session->terminal);
     session->terminal = NULL;
+}
+
+static void active_pane_mouse_origin(TermRenderer *renderer,
+                                     TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                                     TerminalTab tabs[PTY_HUB_MAX_SESSIONS], unsigned active_index,
+                                     uint16_t content_columns, uint16_t content_rows,
+                                     float *origin_x, float *origin_y)
+{
+    SplitLayoutRect rect = {0};
+    if (active_pane_rect(tabs, sessions, active_index,
+                         content_columns, content_rows, &rect)) {
+        *origin_x = (float)((int)rect.column * term_renderer_cell_width(renderer));
+        *origin_y = (float)((int)rect.row * term_renderer_cell_height(renderer));
+    } else {
+        *origin_x = 0.0f;
+        *origin_y = 0.0f;
+    }
 }
 
 static uint16_t mouse_cell_coordinate(float position, int cell_size, uint16_t limit)
@@ -1151,7 +1349,7 @@ static void update_search(TermTerminal *terminal, SearchState *search, uint16_t 
 
 static void render_search_overlay(TermRenderer *renderer,
                                   TermTerminal *terminal, const SearchState *search,
-                                  uint16_t scroll_offset)
+                                  uint16_t scroll_offset, int origin_x, int origin_y)
 {
     if (!search->active || !search->match_valid) {
         return;
@@ -1162,9 +1360,9 @@ static void render_search_overlay(TermRenderer *renderer,
         return;
     }
     uint32_t row = search->match_line - top;
-    term_renderer_blend_rect(renderer, 0,
-                             (int)row * term_renderer_cell_height(renderer),
-                             term_renderer_pixel_width(renderer),
+    term_renderer_blend_rect(renderer, origin_x,
+                             origin_y + (int)row * term_renderer_cell_height(renderer),
+                             (int)term_columns(terminal) * term_renderer_cell_width(renderer),
                              term_renderer_cell_height(renderer),
                              220, 180, 40, 70);
 }
@@ -1189,7 +1387,7 @@ static void normalized_selection(const SelectionState *selection,
 
 static void render_selection_overlay(TermRenderer *renderer,
                                      TermTerminal *terminal, const SelectionState *selection,
-                                     uint16_t scroll_offset)
+                                     uint16_t scroll_offset, int origin_x, int origin_y)
 {
     if (!selection->active) {
         return;
@@ -1210,8 +1408,8 @@ static void render_selection_overlay(TermRenderer *renderer,
         uint16_t first = row == start_row ? start_column : 0;
         uint16_t last = row == end_row ? end_column : (uint16_t)(term_columns(terminal) - 1);
         term_renderer_blend_rect(renderer,
-                                 (int)first * cell_width,
-                                 (int)visible_row * cell_height,
+                                 origin_x + (int)first * cell_width,
+                                 origin_y + (int)visible_row * cell_height,
                                  (int)(last - first + 1) * cell_width,
                                  cell_height,
                                  70, 120, 220, 90);
@@ -1303,32 +1501,37 @@ static bool shell_quote_single(const char *input, char *output, size_t capacity)
 }
 
 static void build_workspace_snapshot(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                                     const TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
                                      unsigned active_index, WorkspaceSnapshot *snapshot)
 {
     workspace_snapshot_init(snapshot);
     unsigned output_slot = 0;
+    unsigned active_tab = active_tab_index(sessions, active_index);
     for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
-        if (!sessions[index].active) continue;
+        if (!tabs[index].active) continue;
+        int pane = tab_active_pane(tabs, sessions, index);
+        if (pane < 0) continue;
         WorkspaceTabSnapshot *tab = &snapshot->tabs[output_slot];
         tab->present = true;
         tab->slot = output_slot;
-        const char *title = term_title(sessions[index].terminal);
+        const char *title = term_title(sessions[pane].terminal);
         snprintf(tab->title, sizeof(tab->title), "%s", title);
         char osc7_directory[1024];
-        if (term_working_directory_copy(sessions[index].terminal, osc7_directory, sizeof(osc7_directory)) != 0) {
+        if (term_working_directory_copy(sessions[pane].terminal, osc7_directory, sizeof(osc7_directory)) != 0) {
             snprintf(tab->working_directory, sizeof(tab->working_directory), "%s", osc7_directory);
         } else {
-            snprintf(tab->working_directory, sizeof(tab->working_directory), "%s", sessions[index].fallback_working_directory);
+            snprintf(tab->working_directory, sizeof(tab->working_directory), "%s", sessions[pane].fallback_working_directory);
         }
-        workspace_capture_scrollback(sessions[index].terminal, tab);
-        if (index == active_index) snapshot->active_slot = output_slot;
+        workspace_capture_scrollback(sessions[pane].terminal, tab);
+        if (index == active_tab) snapshot->active_slot = output_slot;
         output_slot++;
     }
     snapshot->tab_count = output_slot;
 }
 
 static void sync_session_presentation(Presenter *presenter, SDL_Window *window,
-                                      TermRenderer *renderer, TermTerminal *terminal)
+                                      TermRenderer *renderer, TermTerminal *terminal,
+                                      uint16_t columns, uint16_t rows)
 {
     uint8_t palette[256][3];
     uint8_t foreground[3];
@@ -1339,8 +1542,6 @@ static void sync_session_presentation(Presenter *presenter, SDL_Window *window,
     term_default_color_rgb(terminal, false, background);
     term_cursor_color_rgb(terminal, cursor);
     term_renderer_set_color_state(renderer, foreground, background, cursor, (const uint8_t (*)[3])palette);
-    uint16_t columns = term_columns(terminal);
-    uint16_t rows = term_rows(terminal);
     if (columns * (uint16_t)term_renderer_cell_width(renderer) != (uint16_t)term_renderer_pixel_width(renderer) ||
         (uint16_t)(rows + 1u) * (uint16_t)term_renderer_cell_height(renderer) != (uint16_t)term_renderer_pixel_height(renderer)) {
         if (term_renderer_resize(renderer, columns, (uint16_t)(rows + 1u)) && !presenter->use_window_surface) {
@@ -1375,42 +1576,56 @@ static void control_state_append_hex(char *destination, size_t capacity, size_t 
 
 static void control_server_publish_tabs(ControlServer *server,
                                         const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                                        const TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
                                         unsigned active_index)
 {
     char state[CONTROL_STATE_CAPACITY];
     size_t used = 0;
     state[0] = '\0';
     unsigned count = 0;
+    unsigned active_tab = active_tab_index(sessions, active_index);
     for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
-        if (sessions[index].active) count++;
+        if (tabs[index].active) count++;
     }
     char line[64];
-    (void)snprintf(line, sizeof(line), "version 1\ntabs %u %u\n", count, active_index);
+    (void)snprintf(line, sizeof(line), "version 1\ntabs %u %u\n", count, active_tab);
     control_state_append(state, sizeof(state), &used, line);
     for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
-        if (!sessions[index].active) continue;
+        if (!tabs[index].active) continue;
+        int pane = tab_active_pane(tabs, sessions, index);
+        if (pane < 0) continue;
         (void)snprintf(line, sizeof(line), "tab %u ", index);
         control_state_append(state, sizeof(state), &used, line);
-        control_state_append_hex(state, sizeof(state), &used, term_title(sessions[index].terminal), 64);
+        control_state_append_hex(state, sizeof(state), &used, term_title(sessions[pane].terminal), 64);
         control_state_append(state, sizeof(state), &used, " ");
-        control_state_append_hex(state, sizeof(state), &used, sessions[index].fallback_working_directory, 96);
+        control_state_append_hex(state, sizeof(state), &used, sessions[pane].fallback_working_directory, 96);
         control_state_append(state, sizeof(state), &used, "\n");
     }
     control_server_publish_state(server, state);
 }
 
-static void format_tab_bar(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS], unsigned active_index,
+static void format_tab_bar(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                           const TerminalTab tabs[PTY_HUB_MAX_SESSIONS], unsigned active_index,
                            char *destination, size_t capacity)
 {
     if (capacity == 0) return;
     size_t used = 0;
     destination[0] = '\0';
+    unsigned active_tab = active_tab_index(sessions, active_index);
     for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
-        if (!sessions[index].active) continue;
+        if (!tabs[index].active) continue;
+        int pane = tab_active_pane(tabs, sessions, index);
+        if (pane < 0) continue;
         char item[72];
-        const char *title = term_title(sessions[index].terminal);
-        int length = snprintf(item, sizeof(item), "%c%c%u:%.46s ", index == active_index ? '*' : ' ',
-                              sessions[index].ui.attention ? '!' : ' ', index + 1u,
+        const char *title = term_title(sessions[pane].terminal);
+        bool attention = false;
+        for (unsigned node = 0; node < SPLIT_LAYOUT_MAX_NODES; node++) {
+            int leaf_pane = tabs[index].layout.nodes[node].pane;
+            if (tabs[index].layout.nodes[node].active && leaf_pane >= 0 &&
+                (unsigned)leaf_pane < PTY_HUB_MAX_SESSIONS && sessions[leaf_pane].ui.attention) attention = true;
+        }
+        int length = snprintf(item, sizeof(item), "%c%c%u:%.46s ", index == active_tab ? '*' : ' ',
+                              attention ? '!' : ' ', index + 1u,
                               title[0] != '\0' ? title : "shell");
         if (length <= 0) continue;
         size_t item_length = (size_t)length < sizeof(item) ? (size_t)length : sizeof(item) - 1u;
@@ -1451,14 +1666,23 @@ static void url_hints_scan(TermTerminal *terminal, uint16_t scroll_offset, UrlHi
     if (state->count == 0) state->active = false;
 }
 
-static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search, const HyperlinkPrompt *hyperlink_prompt, const PastePrompt *paste_prompt, const UrlHintState *url_hints, const ViState *vi, const char *notification, const char *tab_bar, bool bell_flash)
+static void draw_pane_frame(TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset,
+                            const SelectionState *selection, const ImeState *ime, const SearchState *search,
+                            const HyperlinkPrompt *hyperlink_prompt, const PastePrompt *paste_prompt,
+                            const UrlHintState *url_hints, const ViState *vi, const char *notification,
+                            const char *tab_bar, int origin_x, int origin_y, uint16_t frame_rows,
+                            bool active_overlays)
 {
-    if (!term_renderer_draw_scrolled(renderer, terminal, scroll_offset)) {
-        return false;
+    if (!term_renderer_draw_scrolled_viewport(renderer, terminal, scroll_offset, origin_x, origin_y)) {
+        return;
     }
+    if (!active_overlays) return;
+    int cell_width = term_renderer_cell_width(renderer);
+    int cell_height = term_renderer_cell_height(renderer);
     TermCellPoint cursor = term_cursor(terminal);
-    int cursor_pixel_x = (int)cursor.column * term_renderer_cell_width(renderer);
-    int cursor_pixel_y = (int)cursor.row * term_renderer_cell_height(renderer);
+    int cursor_pixel_x = origin_x + (int)cursor.column * cell_width;
+    int cursor_pixel_y = origin_y + (int)cursor.row * cell_height;
+    int pane_width = (int)term_columns(terminal) * cell_width;
     if (ime != NULL && ime->active && scroll_offset == 0) {
         term_renderer_draw_preedit(renderer, cursor_pixel_x, cursor_pixel_y, ime->text);
     }
@@ -1466,8 +1690,8 @@ static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *
         char line[320];
         int length = snprintf(line, sizeof(line), "Search: %s", search->query);
         if (length > 0) {
-            term_renderer_draw_preedit(renderer, 0,
-                                       (int)(term_rows(terminal) - 1u) * term_renderer_cell_height(renderer), line);
+            term_renderer_draw_preedit(renderer, origin_x,
+                                       origin_y + (int)(term_rows(terminal) - 1u) * cell_height, line);
         }
     }
     if (ime != NULL && scroll_offset == 0) {
@@ -1479,24 +1703,22 @@ static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *
             int row = (int)cursor.row + 1 + (int)i;
             if (row >= term_rows(terminal)) break;
             term_renderer_draw_preedit(renderer, cursor_pixel_x,
-                                       row * term_renderer_cell_height(renderer), line);
+                                       origin_y + row * cell_height, line);
         }
     }
     if (hyperlink_prompt != NULL && hyperlink_prompt->active) {
-        int row = (int)(term_rows(terminal) - 1u) * term_renderer_cell_height(renderer);
-        term_renderer_blend_rect(renderer, 0, row,
-                                 term_renderer_pixel_width(renderer), term_renderer_cell_height(renderer),
-                                 20, 50, 90, 190);
+        int row = origin_y + (int)(term_rows(terminal) - 1u) * cell_height;
+        term_renderer_blend_rect(renderer, origin_x, row, pane_width, cell_height, 20, 50, 90, 190);
         char line[320];
         int length = snprintf(line, sizeof(line), "Open hyperlink? [y/N] %s", hyperlink_prompt->uri);
         if (length > 0) {
-            term_renderer_draw_preedit(renderer, 0, row, line);
+            term_renderer_draw_preedit(renderer, origin_x, row, line);
         }
     }
     if (tab_bar != NULL && tab_bar[0] != '\0') {
-        int row = (int)term_rows(terminal) * term_renderer_cell_height(renderer);
+        int row = (int)frame_rows * cell_height;
         term_renderer_blend_rect(renderer, 0, row,
-                                 term_renderer_pixel_width(renderer), term_renderer_cell_height(renderer),
+                                 term_renderer_pixel_width(renderer), cell_height,
                                  22, 22, 28, 255);
         term_renderer_draw_preedit(renderer, 0, row, tab_bar);
     }
@@ -1504,51 +1726,51 @@ static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *
         char line[128];
         int length = snprintf(line, sizeof(line), "Paste %u lines? [y/N]", paste_prompt->lines);
         if (length > 0) {
-            int row = (int)(term_rows(terminal) - 1u) * term_renderer_cell_height(renderer);
-            term_renderer_blend_rect(renderer, 0, row,
-                                     term_renderer_pixel_width(renderer), term_renderer_cell_height(renderer),
-                                     40, 48, 80, 220);
-            term_renderer_draw_preedit(renderer, 0, row, line);
+            int row = origin_y + (int)(term_rows(terminal) - 1u) * cell_height;
+            term_renderer_blend_rect(renderer, origin_x, row, pane_width, cell_height, 40, 48, 80, 220);
+            term_renderer_draw_preedit(renderer, origin_x, row, line);
         }
     }
     if (url_hints != NULL && url_hints->active) {
         for (unsigned index = 0; index < url_hints->count; index++) {
             char label[2] = {url_hints->entries[index].label, '\0'};
             term_renderer_draw_preedit(renderer,
-                (int)url_hints->entries[index].column * term_renderer_cell_width(renderer),
-                (int)url_hints->entries[index].row * term_renderer_cell_height(renderer), label);
+                origin_x + (int)url_hints->entries[index].column * cell_width,
+                origin_y + (int)url_hints->entries[index].row * cell_height, label);
         }
     }
     if (notification != NULL && notification[0] != '\0') {
-        int row = (int)(term_rows(terminal) - 1u) * term_renderer_cell_height(renderer);
-        term_renderer_blend_rect(renderer, 0, row,
-                                 term_renderer_pixel_width(renderer), term_renderer_cell_height(renderer),
-                                 40, 40, 40, 210);
+        int row = origin_y + (int)(term_rows(terminal) - 1u) * cell_height;
+        term_renderer_blend_rect(renderer, origin_x, row, pane_width, cell_height, 40, 40, 40, 210);
         char line[280];
         int length = snprintf(line, sizeof(line), "Notification: %s", notification);
         if (length > 0) {
-            term_renderer_draw_preedit(renderer, 0, row, line);
+            term_renderer_draw_preedit(renderer, origin_x, row, line);
         }
     }
     if (vi != NULL && vi->active) {
         uint32_t scrollback = term_scrollback_count(terminal);
         uint32_t top = scrollback - scroll_offset;
         if (vi->row >= top && vi->row < top + term_rows(terminal)) {
-            int x = (int)vi->column * term_renderer_cell_width(renderer);
-            int y = (int)(vi->row - top) * term_renderer_cell_height(renderer);
-            term_renderer_blend_rect(renderer, x, y,
-                                     term_renderer_cell_width(renderer), term_renderer_cell_height(renderer),
-                                     220, 180, 40, 90);
+            int x = origin_x + (int)vi->column * cell_width;
+            int y = origin_y + (int)(vi->row - top) * cell_height;
+            term_renderer_blend_rect(renderer, x, y, cell_width, cell_height, 220, 180, 40, 90);
         }
     }
-    render_selection_overlay(renderer, terminal, selection, scroll_offset);
-    render_search_overlay(renderer, terminal, search, scroll_offset);
-    if (bell_flash) {
-        term_renderer_blend_rect(renderer, 0, 0,
-                                 term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
-                                 255, 255, 255, 60);
-    }
+    (void)selection;
+    (void)search;
+}
 
+static void draw_pane_selection_overlays(TermRenderer *renderer, TermTerminal *terminal,
+                                         const SelectionState *selection, const SearchState *search,
+                                         uint16_t scroll_offset, int origin_x, int origin_y)
+{
+    render_selection_overlay(renderer, terminal, selection, scroll_offset, origin_x, origin_y);
+    render_search_overlay(renderer, terminal, search, scroll_offset, origin_x, origin_y);
+}
+
+static bool present_frame(Presenter *presenter, TermRenderer *renderer)
+{
     if (presenter->use_window_surface) {
         SDL_Surface *window_surface = SDL_GetWindowSurface(presenter->window);
         if (window_surface == NULL) {
@@ -1582,6 +1804,68 @@ static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *
     return SDL_RenderPresent(presenter->renderer);
 }
 
+static bool present(Presenter *presenter, TermRenderer *renderer,
+                    TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                    TerminalTab tabs[PTY_HUB_MAX_SESSIONS], unsigned active_index,
+                    uint16_t content_columns, uint16_t content_rows,
+                    uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime,
+                    const SearchState *search, const HyperlinkPrompt *hyperlink_prompt,
+                    const PastePrompt *paste_prompt, const UrlHintState *url_hints, const ViState *vi,
+                    const char *notification, const char *tab_bar, bool bell_flash)
+{
+    unsigned tab_index = active_tab_index(sessions, active_index);
+    TerminalTab *tab = &tabs[tab_index];
+    SplitLayoutRect rects[SPLIT_LAYOUT_MAX_PANES];
+    unsigned count = split_layout_rects(&tab->layout, content_columns, content_rows, rects, SPLIT_LAYOUT_MAX_PANES);
+    int cell_width = term_renderer_cell_width(renderer);
+    int cell_height = term_renderer_cell_height(renderer);
+    TermTerminal *active_terminal = sessions[active_index].terminal;
+    uint8_t background[3];
+    term_default_color_rgb(active_terminal, false, background);
+    term_renderer_blend_rect(renderer, 0, 0, term_renderer_pixel_width(renderer),
+                             term_renderer_pixel_height(renderer),
+                             background[0], background[1], background[2], 255);
+    for (unsigned index = 0; index < count; index++) {
+        if (rects[index].column + rects[index].columns < content_columns) {
+            term_renderer_blend_rect(renderer,
+                                     (int)(rects[index].column + rects[index].columns) * cell_width,
+                                     (int)rects[index].row * cell_height,
+                                     cell_width, (int)rects[index].rows * cell_height,
+                                     48, 52, 66, 255);
+        }
+        if (rects[index].row + rects[index].rows < content_rows) {
+            term_renderer_blend_rect(renderer,
+                                     (int)rects[index].column * cell_width,
+                                     (int)(rects[index].row + rects[index].rows) * cell_height,
+                                     (int)rects[index].columns * cell_width, cell_height,
+                                     48, 52, 66, 255);
+        }
+    }
+    for (unsigned index = 0; index < count; index++) {
+        int pane = rects[index].pane;
+        if (pane < 0 || (unsigned)pane >= PTY_HUB_MAX_SESSIONS || !sessions[pane].active) continue;
+        int origin_x = (int)rects[index].column * cell_width;
+        int origin_y = (int)rects[index].row * cell_height;
+        bool is_active = (unsigned)pane == active_index;
+        draw_pane_frame(renderer, sessions[pane].terminal,
+                        is_active ? scroll_offset : 0,
+                        selection, ime, search, hyperlink_prompt, paste_prompt, url_hints, vi,
+                        is_active ? notification : NULL,
+                        is_active ? tab_bar : NULL,
+                        origin_x, origin_y, content_rows, is_active);
+        if (is_active) {
+            draw_pane_selection_overlays(renderer, sessions[pane].terminal, selection, search, scroll_offset,
+                                         origin_x, origin_y);
+        }
+    }
+    if (bell_flash) {
+        term_renderer_blend_rect(renderer, 0, 0,
+                                 term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
+                                 255, 255, 255, 60);
+    }
+    return present_frame(presenter, renderer);
+}
+
 static uint32_t blink_event_type = 0;
 
 static Uint32 blink_timer_callback(void *userdata, SDL_TimerID timer_id, Uint32 interval)
@@ -1612,6 +1896,8 @@ static void renderer_config_from_ui(const UiConfig *ui_config, TermRendererConfi
 
 static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRenderer **renderer_slot,
                             UiConfig *ui_config, TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                            TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
+                            uint16_t *content_columns, uint16_t *content_rows,
                             unsigned new_size)
 {
     if (new_size < 6u || new_size > 48u || *renderer_slot == NULL) return false;
@@ -1658,12 +1944,9 @@ static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRender
         SDL_DestroyTexture(presenter->texture);
         presenter->texture = presenter_create_texture(presenter, replacement);
     }
-    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
-        if (!sessions[index].active) continue;
-        if (term_resize(sessions[index].terminal, columns, rows)) {
-            posix_pty_resize(&sessions[index].pty, columns, rows);
-        }
-    }
+    *content_columns = columns;
+    *content_rows = rows;
+    sync_all_tab_layouts(tabs, sessions, columns, rows);
     return true;
 }
 
@@ -1925,7 +2208,11 @@ int aegis_platform_run(int argc, char **argv)
         return 1;
     }
     TerminalSession sessions[PTY_HUB_MAX_SESSIONS] = {0};
+    TerminalTab tabs[PTY_HUB_MAX_SESSIONS] = {0};
+    tabs[0].active = true;
+    split_layout_init(&tabs[0].layout, 0);
     sessions[0].active = true;
+    sessions[0].tab_index = 0;
     sessions[0].terminal = terminal;
     sessions[0].pty = pty;
     sessions[0].hub_slot = initial_hub_slot;
@@ -1944,6 +2231,9 @@ int aegis_platform_run(int argc, char **argv)
             if (terminal_session_create(&sessions[slot], &tab_config, &ui_config,
                                         &session_broker, &pty_hub,
                                         INITIAL_COLUMNS, INITIAL_ROWS, directory, NULL)) {
+                tabs[slot].active = true;
+                split_layout_init(&tabs[slot].layout, (int)slot);
+                sessions[slot].tab_index = (int)slot;
                 session_restore_title(&sessions[slot], restore_snapshot.tabs[slot].title);
                 workspace_replay_scrollback(sessions[slot].terminal, &restore_snapshot.tabs[slot]);
             }
@@ -1953,6 +2243,8 @@ int aegis_platform_run(int argc, char **argv)
         sessions[restore_snapshot.active_slot].active ? restore_snapshot.active_slot : 0;
     int pending_switch = -1;
     bool pending_close = false;
+    uint16_t content_columns = INITIAL_COLUMNS;
+    uint16_t content_rows = INITIAL_ROWS;
 
     bool running = true;
     bool dirty = true;
@@ -1980,6 +2272,7 @@ int aegis_platform_run(int argc, char **argv)
         if (control_server_enabled) {
             uint8_t command_buffer[CONTROL_COMMAND_CAPACITY];
             for (unsigned command_count = 0; command_count < 8; command_count++) {
+                if (pending_close || pending_switch >= 0) break;
                 ssize_t command_length = read(control_server_command_fd(&control_server), command_buffer, sizeof(command_buffer));
                 if (command_length <= 0) break;
                 uint8_t *newline = memchr(command_buffer, '\n', (size_t)command_length);
@@ -2015,45 +2308,58 @@ int aegis_platform_run(int argc, char **argv)
                         target = target * 10u + (unsigned)(command_buffer[index] - '0');
                         index++;
                     }
-                    if (target < PTY_HUB_MAX_SESSIONS && sessions[target].active) pending_switch = (int)target;
+                    if (target < PTY_HUB_MAX_SESSIONS && tabs[target].active) {
+                        int pane = tab_active_pane(tabs, sessions, target);
+                        if (pane >= 0) pending_switch = pane;
+                    }
                 } else if (command_buffer[0] == 'C') {
                     pending_close = true;
                 } else if (command_buffer[0] == 'N') {
                     if (session_broker_available) {
-                        unsigned slot = PTY_HUB_MAX_SESSIONS;
-                        for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
-                            if (!sessions[session_index].active) {
-                                slot = session_index;
-                                break;
-                            }
+                        TermConfig tab_config = config;
+                        tab_config.columns = content_columns;
+                        tab_config.rows = content_rows;
+                        char inherited_directory[1024];
+                        const char *directory = sessions[active_index].fallback_working_directory;
+                        if (term_working_directory_copy(terminal, inherited_directory, sizeof(inherited_directory)) != 0) {
+                            directory = inherited_directory;
                         }
-                        if (slot != PTY_HUB_MAX_SESSIONS) {
-                            TermConfig tab_config = config;
-                            tab_config.columns = term_columns(terminal);
-                            tab_config.rows = term_rows(terminal);
-                            char inherited_directory[1024];
-                            const char *directory = sessions[active_index].fallback_working_directory;
-                            if (term_working_directory_copy(terminal, inherited_directory, sizeof(inherited_directory)) != 0) {
-                                directory = inherited_directory;
-                            }
-                            if (terminal_session_create(&sessions[slot], &tab_config, &ui_config,
-                                                        &session_broker, &pty_hub,
-                                                        tab_config.columns, tab_config.rows, directory, NULL)) {
-                                snprintf(sessions[slot].fallback_working_directory,
-                                         sizeof(sessions[slot].fallback_working_directory), "%s", directory);
-                                pending_switch = (int)slot;
-                            }
+                        unsigned slot = 0;
+                        if (create_new_tab_session(sessions, tabs, &tab_config, &ui_config,
+                                                   &session_broker, &pty_hub, directory, NULL, &slot)) {
+                            pending_switch = (int)slot;
+                        }
+                    }
+                } else if (command_buffer[0] == 'V' || command_buffer[0] == 'H') {
+                    unsigned slot = 0;
+                    if (split_active_pane(sessions, tabs, active_index, command_buffer[0] == 'V',
+                                          &config, &ui_config, &session_broker, &pty_hub,
+                                          content_columns, content_rows, &slot)) {
+                        pending_switch = (int)slot;
+                    }
+                } else if (command_buffer[0] == 'P') {
+                    unsigned tab_index = active_tab_index(sessions, active_index);
+                    int leaf = split_layout_find_leaf(&tabs[tab_index].layout, (int)active_index);
+                    if (leaf >= 0) {
+                        int next = split_layout_cycle_leaf(&tabs[tab_index].layout, leaf, true);
+                        if (split_layout_leaf_valid(&tabs[tab_index].layout, next)) {
+                            int pane = tabs[tab_index].layout.nodes[next].pane;
+                            if (pane >= 0 && (unsigned)pane != active_index) pending_switch = pane;
                         }
                     }
                 } else if (command_buffer[0] == '>' || command_buffer[0] == '<') {
                     bool forward = command_buffer[0] == '>';
+                    unsigned current_tab = active_tab_index(sessions, active_index);
                     for (unsigned step = 1; step <= PTY_HUB_MAX_SESSIONS; step++) {
                         unsigned candidate = forward
-                            ? (active_index + step) % PTY_HUB_MAX_SESSIONS
-                            : (active_index + PTY_HUB_MAX_SESSIONS - step) % PTY_HUB_MAX_SESSIONS;
-                        if (sessions[candidate].active) {
-                            pending_switch = (int)candidate;
-                            break;
+                            ? (current_tab + step) % PTY_HUB_MAX_SESSIONS
+                            : (current_tab + PTY_HUB_MAX_SESSIONS - step) % PTY_HUB_MAX_SESSIONS;
+                        if (tabs[candidate].active) {
+                            int pane = tab_active_pane(tabs, sessions, candidate);
+                            if (pane >= 0) {
+                                pending_switch = pane;
+                                break;
+                            }
                         }
                     }
                 }
@@ -2196,7 +2502,7 @@ int aegis_platform_run(int argc, char **argv)
                 } else if (key_action == UI_ACTION_SAVE_WORKSPACE) {
                     if (session_fd >= 0) {
                         WorkspaceSnapshot snapshot;
-                        build_workspace_snapshot(sessions, active_index, &snapshot);
+                        build_workspace_snapshot(sessions, tabs, active_index, &snapshot);
                         if (!workspace_snapshot_write_fd(session_fd, &snapshot)) {
                             fprintf(stderr, "failed to save workspace session\n");
                         }
@@ -2205,41 +2511,29 @@ int aegis_platform_run(int argc, char **argv)
                     if (!session_broker_available) {
                         fprintf(stderr, "session broker unavailable; cannot create tab\n");
                     } else {
-                        unsigned slot = PTY_HUB_MAX_SESSIONS;
-                        for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
-                            if (!sessions[session_index].active) {
-                                slot = session_index;
-                                break;
-                            }
+                        TermConfig tab_config = config;
+                        tab_config.columns = content_columns;
+                        tab_config.rows = content_rows;
+                        char inherited_directory[1024];
+                        const char *directory = sessions[active_index].fallback_working_directory;
+                        if (term_working_directory_copy(terminal, inherited_directory, sizeof(inherited_directory)) != 0) {
+                            directory = inherited_directory;
                         }
-                        if (slot == PTY_HUB_MAX_SESSIONS) {
-                            fprintf(stderr, "maximum tab count reached\n");
+                        unsigned slot = 0;
+                        if (create_new_tab_session(sessions, tabs, &tab_config, &ui_config,
+                                                   &session_broker, &pty_hub, directory, NULL, &slot)) {
+                            pending_switch = (int)slot;
                         } else {
-                            TermConfig tab_config = config;
-                            tab_config.columns = term_columns(terminal);
-                            tab_config.rows = term_rows(terminal);
-                            char inherited_directory[1024];
-                            const char *directory = sessions[active_index].fallback_working_directory;
-                            if (term_working_directory_copy(terminal, inherited_directory, sizeof(inherited_directory)) != 0) {
-                                directory = inherited_directory;
-                            }
-                            if (terminal_session_create(&sessions[slot], &tab_config, &ui_config,
-                                                        &session_broker, &pty_hub,
-                                                        tab_config.columns, tab_config.rows, directory, NULL)) {
-                                snprintf(sessions[slot].fallback_working_directory,
-                                         sizeof(sessions[slot].fallback_working_directory), "%s", directory);
-                                pending_switch = (int)slot;
-                            } else {
-                                fprintf(stderr, "failed to create terminal tab\n");
-                            }
+                            fprintf(stderr, "maximum tab count reached or spawn failed\n");
                         }
                     }
                 } else if (key_action == UI_ACTION_CLOSE_TAB) {
                     pending_close = true;
                 } else if (ctrl && shift && event.key.key >= SDLK_1 && event.key.key <= SDLK_8) {
                     unsigned candidate = (unsigned)(event.key.key - SDLK_1);
-                    if (candidate < PTY_HUB_MAX_SESSIONS && sessions[candidate].active) {
-                        pending_switch = (int)candidate;
+                    if (candidate < PTY_HUB_MAX_SESSIONS && tabs[candidate].active) {
+                        int pane = tab_active_pane(tabs, sessions, candidate);
+                        if (pane >= 0) pending_switch = pane;
                     }
                 } else if (key_action == UI_ACTION_FULLSCREEN_TOGGLE) {
                     bool fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
@@ -2252,34 +2546,61 @@ int aegis_platform_run(int argc, char **argv)
                     if (key_action == UI_ACTION_FONT_ZOOM_IN) new_size++;
                     else if (key_action == UI_ACTION_FONT_ZOOM_OUT) new_size--;
                     else new_size = 12;
-                    if (!apply_font_size(window, &presenter, &renderer, &ui_config, sessions, new_size)) {
+                    if (!apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs, &content_columns, &content_rows, new_size)) {
                         fprintf(stderr, "failed to change terminal font size\n");
                     }
                     dirty = true;
+                } else if (key_action == UI_ACTION_SPLIT_RIGHT || key_action == UI_ACTION_SPLIT_DOWN) {
+                    unsigned slot = 0;
+                    if (split_active_pane(sessions, tabs, active_index, key_action == UI_ACTION_SPLIT_RIGHT,
+                                          &config, &ui_config, &session_broker, &pty_hub,
+                                          content_columns, content_rows, &slot)) {
+                        pending_switch = (int)slot;
+                        dirty = true;
+                    } else {
+                        fprintf(stderr, "cannot split pane\n");
+                    }
+                } else if (key_action == UI_ACTION_FOCUS_NEXT_PANE) {
+                    unsigned tab_index = active_tab_index(sessions, active_index);
+                    int leaf = split_layout_find_leaf(&tabs[tab_index].layout, (int)active_index);
+                    if (leaf >= 0) {
+                        int next = split_layout_cycle_leaf(&tabs[tab_index].layout, leaf, true);
+                        if (split_layout_leaf_valid(&tabs[tab_index].layout, next)) {
+                            int pane = tabs[tab_index].layout.nodes[next].pane;
+                            if (pane >= 0 && (unsigned)pane != active_index) pending_switch = pane;
+                        }
+                    }
                 } else if (key_action == UI_ACTION_MOVE_TAB_LEFT || key_action == UI_ACTION_MOVE_TAB_RIGHT) {
                     bool forward = key_action == UI_ACTION_MOVE_TAB_RIGHT;
+                    unsigned current_tab = active_tab_index(sessions, active_index);
                     for (unsigned step = 1; step <= PTY_HUB_MAX_SESSIONS; step++) {
                         unsigned candidate = forward
-                            ? (active_index + step) % PTY_HUB_MAX_SESSIONS
-                            : (active_index + PTY_HUB_MAX_SESSIONS - step) % PTY_HUB_MAX_SESSIONS;
-                        if (sessions[candidate].active) {
-                            TerminalSession temporary = sessions[active_index];
-                            sessions[active_index] = sessions[candidate];
-                            sessions[candidate] = temporary;
-                            pending_switch = (int)candidate;
+                            ? (current_tab + step) % PTY_HUB_MAX_SESSIONS
+                            : (current_tab + PTY_HUB_MAX_SESSIONS - step) % PTY_HUB_MAX_SESSIONS;
+                        if (tabs[candidate].active) {
+                            TerminalTab temporary = tabs[current_tab];
+                            tabs[current_tab] = tabs[candidate];
+                            tabs[candidate] = temporary;
+                            reindex_tab_sessions(tabs, sessions);
+                            pending_switch = (int)active_index;
+                            dirty = true;
                             break;
                         }
                     }
                 } else if (((ctrl && shift && (event.key.key == SDLK_RIGHT || event.key.key == SDLK_LEFT)) || key_action == UI_ACTION_NEXT_TAB || key_action == UI_ACTION_PREVIOUS_TAB)) {
                     bool forward = key_action == UI_ACTION_NEXT_TAB ||
                                   (key_action != UI_ACTION_PREVIOUS_TAB && event.key.key == SDLK_RIGHT);
+                    unsigned current_tab = active_tab_index(sessions, active_index);
                     for (unsigned step = 1; step <= PTY_HUB_MAX_SESSIONS; step++) {
                         unsigned candidate = forward
-                            ? (active_index + step) % PTY_HUB_MAX_SESSIONS
-                            : (active_index + PTY_HUB_MAX_SESSIONS - step) % PTY_HUB_MAX_SESSIONS;
-                        if (sessions[candidate].active) {
-                            pending_switch = (int)candidate;
-                            break;
+                            ? (current_tab + step) % PTY_HUB_MAX_SESSIONS
+                            : (current_tab + PTY_HUB_MAX_SESSIONS - step) % PTY_HUB_MAX_SESSIONS;
+                        if (tabs[candidate].active) {
+                            int pane = tab_active_pane(tabs, sessions, candidate);
+                            if (pane >= 0) {
+                                pending_switch = pane;
+                                break;
+                            }
                         }
                     }
                 } else if (vi.active) {
@@ -2361,27 +2682,18 @@ int aegis_platform_run(int argc, char **argv)
                     } else {
                         char quoted_path[1024];
                         char command[512];
-                        unsigned slot = PTY_HUB_MAX_SESSIONS;
-                        for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
-                            if (!sessions[session_index].active) {
-                                slot = session_index;
-                                break;
-                            }
-                        }
-                        if (slot == PTY_HUB_MAX_SESSIONS) {
-                            fprintf(stderr, "maximum tab count reached\n");
-                        } else if (!shell_quote_single(ui_config.scrollback_export_file, quoted_path, sizeof(quoted_path)) ||
-                                   snprintf(command, sizeof(command), "%s -- %s", ui_config.pager, quoted_path) >= (int)sizeof(command)) {
+                        unsigned slot = 0;
+                        if (!shell_quote_single(ui_config.scrollback_export_file, quoted_path, sizeof(quoted_path)) ||
+                            snprintf(command, sizeof(command), "%s -- %s", ui_config.pager, quoted_path) >= (int)sizeof(command)) {
                             fprintf(stderr, "scrollback pager command is too long\n");
                         } else {
                             TermConfig tab_config = config;
-                            tab_config.columns = term_columns(terminal);
-                            tab_config.rows = term_rows(terminal);
-                            if (terminal_session_create(&sessions[slot], &tab_config, &ui_config,
-                                                        &session_broker, &pty_hub,
-                                                        tab_config.columns, tab_config.rows,
-                                                        sessions[active_index].fallback_working_directory,
-                                                        command)) {
+                            tab_config.columns = content_columns;
+                            tab_config.rows = content_rows;
+                            if (create_new_tab_session(sessions, tabs, &tab_config, &ui_config,
+                                                       &session_broker, &pty_hub,
+                                                       sessions[active_index].fallback_working_directory,
+                                                       command, &slot)) {
                                 pending_switch = (int)slot;
                             } else {
                                 fprintf(stderr, "failed to open scrollback pager\n");
@@ -2409,9 +2721,32 @@ int aegis_platform_run(int argc, char **argv)
                 unsigned mode = mouse_reporting_modes(terminal);
                 bool shift_override = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
                 bool ctrl_click = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
-                if (event.button.button == SDL_BUTTON_LEFT && ctrl_click) {
-                    uint16_t column = mouse_cell_coordinate(event.button.x, term_renderer_cell_width(renderer), term_columns(terminal));
-                    uint16_t row = mouse_cell_coordinate(event.button.y, term_renderer_cell_height(renderer), term_rows(terminal));
+                int mouse_cell_w = term_renderer_cell_width(renderer);
+                int mouse_cell_h = term_renderer_cell_height(renderer);
+                float mouse_x = event.button.x;
+                float mouse_y = event.button.y;
+                bool focus_click = false;
+                if (event.button.button == SDL_BUTTON_LEFT && mouse_y < (float)(content_rows * (uint16_t)mouse_cell_h)) {
+                    unsigned clicked_tab = active_tab_index(sessions, active_index);
+                    uint16_t cell_column = (uint16_t)(mouse_x / (float)mouse_cell_w);
+                    uint16_t cell_row = (uint16_t)(mouse_y / (float)mouse_cell_h);
+                    if (cell_column >= content_columns) cell_column = (uint16_t)(content_columns - 1u);
+                    if (cell_row >= content_rows) cell_row = (uint16_t)(content_rows - 1u);
+                    SplitLayoutRect hit_rect = {0};
+                    int hit_pane = find_tab_pane_at_cell(&tabs[clicked_tab], cell_column, cell_row,
+                                                         content_columns, content_rows, &hit_rect);
+                    if (hit_pane >= 0 && (unsigned)hit_pane != active_index) {
+                        pending_switch = hit_pane;
+                        focus_click = true;
+                        dirty = true;
+                    } else if (hit_pane >= 0) {
+                        mouse_x -= (float)((int)hit_rect.column * mouse_cell_w);
+                        mouse_y -= (float)((int)hit_rect.row * mouse_cell_h);
+                    }
+                }
+                if (!focus_click && event.button.button == SDL_BUTTON_LEFT && ctrl_click) {
+                    uint16_t column = mouse_cell_coordinate(mouse_x, term_renderer_cell_width(renderer), term_columns(terminal));
+                    uint16_t row = mouse_cell_coordinate(mouse_y, term_renderer_cell_height(renderer), term_rows(terminal));
                     const TermCell *cell = term_view_cell_at(terminal, row, column, scroll_offset);
                     const char *uri = term_cell_hyperlink(terminal, cell);
                     if (uri != NULL) {
@@ -2425,8 +2760,8 @@ int aegis_platform_run(int argc, char **argv)
                 } else if (event.button.button == SDL_BUTTON_LEFT && (mode == 0 || shift_override)) {
                     selection.active = true;
                     selection.dragging = true;
-                    selection.anchor_column = mouse_cell_coordinate(event.button.x, term_renderer_cell_width(renderer), term_columns(terminal));
-                    uint16_t view_row = mouse_cell_coordinate(event.button.y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    selection.anchor_column = mouse_cell_coordinate(mouse_x, term_renderer_cell_width(renderer), term_columns(terminal));
+                    uint16_t view_row = mouse_cell_coordinate(mouse_y, term_renderer_cell_height(renderer), term_rows(terminal));
                     selection.anchor_row = logical_row_for_view(terminal, scroll_offset, view_row);
                     selection.current_column = selection.anchor_column;
                     selection.current_row = selection.anchor_row;
@@ -2451,30 +2786,40 @@ int aegis_platform_run(int argc, char **argv)
                     paste_primary_selection(terminal, &pty);
                 } else if (mode != 0) {
                     unsigned code = mouse_button_code(event.button.button) + mouse_modifier_bits();
-                    report_mouse(terminal, &pty, code, event.button.x, event.button.y,
+                    report_mouse(terminal, &pty, code, mouse_x, mouse_y,
                                  term_renderer_cell_width(renderer), term_renderer_cell_height(renderer), false);
                 }
                 mouse_buttons |= 1u << event.button.button;
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
                 unsigned mode = mouse_reporting_modes(terminal);
                 bool shift_override = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
+                float pane_ox = 0.0f;
+                float pane_oy = 0.0f;
+                active_pane_mouse_origin(renderer, sessions, tabs, active_index, content_columns, content_rows, &pane_ox, &pane_oy);
+                float mouse_up_x = event.button.x - pane_ox;
+                float mouse_up_y = event.button.y - pane_oy;
                 if (event.button.button == SDL_BUTTON_LEFT && selection.dragging) {
-                    selection.current_column = mouse_cell_coordinate(event.button.x, term_renderer_cell_width(renderer), term_columns(terminal));
-                    uint16_t view_row = mouse_cell_coordinate(event.button.y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    selection.current_column = mouse_cell_coordinate(mouse_up_x, term_renderer_cell_width(renderer), term_columns(terminal));
+                    uint16_t view_row = mouse_cell_coordinate(mouse_up_y, term_renderer_cell_height(renderer), term_rows(terminal));
                     selection.current_row = logical_row_for_view(terminal, scroll_offset, view_row);
                     selection.dragging = false;
                     selection_finish(&selection, terminal, scroll_offset, ui_config.copy_on_select);
                     dirty = true;
                 } else if (mode != 0 && !shift_override && (mode & TERM_MODE_MOUSE_X10) == 0) {
                     unsigned code = mouse_button_code(event.button.button) + mouse_modifier_bits();
-                    report_mouse(terminal, &pty, code, event.button.x, event.button.y,
+                    report_mouse(terminal, &pty, code, mouse_up_x, mouse_up_y,
                                  term_renderer_cell_width(renderer), term_renderer_cell_height(renderer), true);
                 }
                 mouse_buttons &= ~(1u << event.button.button);
             } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                float pane_ox = 0.0f;
+                float pane_oy = 0.0f;
+                active_pane_mouse_origin(renderer, sessions, tabs, active_index, content_columns, content_rows, &pane_ox, &pane_oy);
+                float mouse_motion_x = event.motion.x - pane_ox;
+                float mouse_motion_y = event.motion.y - pane_oy;
                 if (selection.dragging) {
-                    selection.current_column = mouse_cell_coordinate(event.motion.x, term_renderer_cell_width(renderer), term_columns(terminal));
-                    uint16_t view_row = mouse_cell_coordinate(event.motion.y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    selection.current_column = mouse_cell_coordinate(mouse_motion_x, term_renderer_cell_width(renderer), term_columns(terminal));
+                    uint16_t view_row = mouse_cell_coordinate(mouse_motion_y, term_renderer_cell_height(renderer), term_rows(terminal));
                     selection.current_row = logical_row_for_view(terminal, scroll_offset, view_row);
                     dirty = true;
                 } else {
@@ -2483,7 +2828,7 @@ int aegis_platform_run(int argc, char **argv)
                                   ((modes & TERM_MODE_MOUSE_DRAG) != 0 && mouse_buttons != 0);
                     if (report) {
                         unsigned code = 32u + mouse_modifier_bits();
-                        report_mouse(terminal, &pty, code, event.motion.x, event.motion.y,
+                        report_mouse(terminal, &pty, code, mouse_motion_x, mouse_motion_y,
                                      term_renderer_cell_width(renderer), term_renderer_cell_height(renderer), false);
                     }
                 }
@@ -2492,7 +2837,11 @@ int aegis_platform_run(int argc, char **argv)
                 if (mouse_reporting_modes(terminal) != 0) {
                     if (ticks != 0) {
                         unsigned code = ticks > 0 ? 64u : 65u;
-                        report_mouse(terminal, &pty, code + mouse_modifier_bits(), event.wheel.mouse_x, event.wheel.mouse_y,
+                        float pane_ox = 0.0f;
+                        float pane_oy = 0.0f;
+                        active_pane_mouse_origin(renderer, sessions, tabs, active_index, content_columns, content_rows, &pane_ox, &pane_oy);
+                        report_mouse(terminal, &pty, code + mouse_modifier_bits(),
+                                     event.wheel.mouse_x - pane_ox, event.wheel.mouse_y - pane_oy,
                                      term_renderer_cell_width(renderer), term_renderer_cell_height(renderer), false);
                     }
                 } else if ((term_modes(terminal) & TERM_MODE_ALTERNATE_SCROLL) != 0 &&
@@ -2537,22 +2886,17 @@ int aegis_platform_run(int argc, char **argv)
                     if (rows < 1) rows = 1;
                     if (columns > MAX_COLUMNS) columns = MAX_COLUMNS;
                     if (rows >= MAX_ROWS) rows = (uint16_t)(MAX_ROWS - 1u);
-                    if (columns != term_columns(terminal) || rows != term_rows(terminal)) {
-                        for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
-                            if (!sessions[session_index].active) continue;
-                            if (term_resize(sessions[session_index].terminal, columns, rows)) {
-                                posix_pty_resize(&sessions[session_index].pty, columns, rows);
-                            }
+                    content_columns = columns;
+                    content_rows = rows;
+                    sync_all_tab_layouts(tabs, sessions, columns, rows);
+                    if (term_renderer_resize(renderer, columns, (uint16_t)(rows + 1u))) {
+                        selection.active = false;
+                        selection.dragging = false;
+                        if (!presenter.use_window_surface) {
+                            SDL_DestroyTexture(presenter.texture);
+                            presenter.texture = presenter_create_texture(&presenter, renderer);
                         }
-                        if (term_renderer_resize(renderer, columns, (uint16_t)(rows + 1u))) {
-                            selection.active = false;
-                            selection.dragging = false;
-                            if (!presenter.use_window_surface) {
-                                SDL_DestroyTexture(presenter.texture);
-                                presenter.texture = presenter_create_texture(&presenter, renderer);
-                            }
-                            dirty = true;
-                        }
+                        dirty = true;
                     }
                 }
             }
@@ -2646,9 +2990,12 @@ int aegis_platform_run(int argc, char **argv)
             forward_terminal_responses(terminal, &pty);
             dirty = true;
         }
-        if ((events & TERM_EVENT_SIZE_CHANGED) != 0) {
+        if ((events & TERM_EVENT_SIZE_CHANGED) != 0 &&
+            tabs[active_tab_index(sessions, active_index)].layout.pane_count == 1u) {
             uint16_t columns = term_columns(terminal);
             uint16_t rows = term_rows(terminal);
+            content_columns = columns;
+            content_rows = rows;
             if (columns * (uint16_t)term_renderer_cell_width(renderer) != (uint16_t)term_renderer_pixel_width(renderer) ||
                 rows * (uint16_t)term_renderer_cell_height(renderer) != (uint16_t)term_renderer_pixel_height(renderer)) {
                 if (term_renderer_resize(renderer, columns, (uint16_t)(rows + 1u)) && !presenter.use_window_surface) {
@@ -2677,7 +3024,7 @@ int aegis_platform_run(int argc, char **argv)
             pending_close = true;
         }
         if (control_server_enabled) {
-            control_server_publish_tabs(&control_server, sessions, active_index);
+            control_server_publish_tabs(&control_server, sessions, tabs, active_index);
         }
         if (dirty && term_synchronized_output(terminal)) {
             dirty = false;
@@ -2694,8 +3041,10 @@ int aegis_platform_run(int argc, char **argv)
             };
             (void)SDL_SetTextInputArea(window, &input_area, cursor_x);
             char tab_bar[256];
-            format_tab_bar(sessions, active_index, tab_bar, sizeof(tab_bar));
-            if (!present(&presenter, renderer, terminal, scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &paste_prompt, &url_hints, &vi, notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0)) {
+            format_tab_bar(sessions, tabs, active_index, tab_bar, sizeof(tab_bar));
+            if (!present(&presenter, renderer, sessions, tabs, active_index, content_columns, content_rows,
+                         scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &paste_prompt, &url_hints, &vi,
+                         notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0)) {
                 fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());
                 running = false;
             }
@@ -2718,31 +3067,43 @@ int aegis_platform_run(int argc, char **argv)
             }
             if (active_count == 1u && session_fd >= 0) {
                 WorkspaceSnapshot snapshot;
-                build_workspace_snapshot(sessions, active_index, &snapshot);
+                build_workspace_snapshot(sessions, tabs, active_index, &snapshot);
                 if (!workspace_snapshot_write_fd(session_fd, &snapshot)) {
                     fprintf(stderr, "failed to autosave workspace session\n");
                 }
             }
+            unsigned closing_tab = active_tab_index(sessions, active_index);
             terminal_session_close(&sessions[active_index], &pty_hub);
             pending_close = false;
             int replacement = -1;
-            for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
-                if (sessions[session_index].active) {
-                    replacement = (int)session_index;
-                    break;
+            if (tabs[closing_tab].active && tabs[closing_tab].layout.pane_count > 1u) {
+                int leaf = split_layout_find_leaf(&tabs[closing_tab].layout, (int)active_index);
+                if (leaf >= 0) (void)split_layout_close(&tabs[closing_tab].layout, leaf);
+                replacement = tab_active_pane(tabs, sessions, closing_tab);
+                sync_tab_layout(tabs, closing_tab, sessions, content_columns, content_rows);
+            } else {
+                tabs[closing_tab].active = false;
+                tabs[closing_tab].layout.root = -1;
+                tabs[closing_tab].layout.active_node = -1;
+                tabs[closing_tab].layout.pane_count = 0;
+                for (unsigned tab_index = 0; tab_index < PTY_HUB_MAX_SESSIONS; tab_index++) {
+                    if (tabs[tab_index].active) {
+                        replacement = tab_active_pane(tabs, sessions, tab_index);
+                        if (replacement >= 0) break;
+                    }
                 }
             }
             if (replacement < 0) {
                 running = false;
             } else {
                 active_index = (unsigned)replacement;
-                sync_session_presentation(&presenter, window, renderer, sessions[active_index].terminal);
+                sync_session_presentation(&presenter, window, renderer, sessions[active_index].terminal, content_columns, content_rows);
                 dirty = true;
             }
         } else if (pending_switch >= 0 && pending_switch < (int)PTY_HUB_MAX_SESSIONS &&
                    sessions[pending_switch].active) {
             active_index = (unsigned)pending_switch;
-            sync_session_presentation(&presenter, window, renderer, sessions[active_index].terminal);
+            sync_session_presentation(&presenter, window, renderer, sessions[active_index].terminal, content_columns, content_rows);
             dirty = true;
         }
         pending_switch = -1;
@@ -2772,7 +3133,7 @@ int aegis_platform_run(int argc, char **argv)
     }
     if (any_active_session && session_fd >= 0) {
         WorkspaceSnapshot snapshot;
-        build_workspace_snapshot(sessions, active_index, &snapshot);
+        build_workspace_snapshot(sessions, tabs, active_index, &snapshot);
         if (!workspace_snapshot_write_fd(session_fd, &snapshot)) {
             fprintf(stderr, "failed to autosave workspace session\n");
         }

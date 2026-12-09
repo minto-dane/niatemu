@@ -42,6 +42,9 @@ typedef enum UiAction {
     UI_ACTION_FONT_ZOOM_IN,
     UI_ACTION_FONT_ZOOM_OUT,
     UI_ACTION_FONT_ZOOM_RESET,
+    UI_ACTION_SPLIT_RIGHT,
+    UI_ACTION_SPLIT_DOWN,
+    UI_ACTION_FOCUS_NEXT_PANE,
 } UiAction;
 
 typedef struct UiKeyBinding {

@@ -51,7 +51,8 @@ static void sanitize_and_submit(ControlServer *server, const uint8_t *bytes, siz
             command[out++] = bytes[index];
         }
         if (out == 1) return;
-    } else if (bytes[0] == 'N' || bytes[0] == 'C' || bytes[0] == '>' || bytes[0] == '<') {
+    } else if (bytes[0] == 'N' || bytes[0] == 'C' || bytes[0] == '>' || bytes[0] == '<' ||
+               bytes[0] == 'V' || bytes[0] == 'H' || bytes[0] == 'P') {
         command[out++] = bytes[0];
     } else {
         return;

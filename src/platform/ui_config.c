@@ -56,7 +56,10 @@ void ui_config_defaults(UiConfig *config)
     default_keybinding(config, 17, '-', UI_ACTION_FONT_ZOOM_OUT);
     default_keybinding(config, 18, '0', UI_ACTION_FONT_ZOOM_RESET);
     default_keybinding(config, 19, '=', UI_ACTION_FONT_ZOOM_IN);
-    config->keybinding_count = 20;
+    default_keybinding(config, 20, 'd', UI_ACTION_SPLIT_RIGHT);
+    default_keybinding(config, 21, 'j', UI_ACTION_SPLIT_DOWN);
+    default_keybinding(config, 22, 'n', UI_ACTION_FOCUS_NEXT_PANE);
+    config->keybinding_count = 23;
 }
 
 static char *trim(char *text)
@@ -131,6 +134,9 @@ static bool parse_action(const char *text, UiAction *action)
         {"font_zoom_in", UI_ACTION_FONT_ZOOM_IN},
         {"font_zoom_out", UI_ACTION_FONT_ZOOM_OUT},
         {"font_zoom_reset", UI_ACTION_FONT_ZOOM_RESET},
+        {"split_right", UI_ACTION_SPLIT_RIGHT},
+        {"split_down", UI_ACTION_SPLIT_DOWN},
+        {"focus_next_pane", UI_ACTION_FOCUS_NEXT_PANE},
     };
     for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
         if (strcmp(text, names[index].name) == 0) {
@@ -270,7 +276,7 @@ bool ui_config_load_file(UiConfig *config, const char *path)
                 memcpy(parsed.pager, value, strlen(value) + 1u);
             }
         } else if (strcmp(key, "keybind") == 0) {
-            static const unsigned first_custom_marker = 20u;
+            static const unsigned first_custom_marker = 23u;
             if (parsed.keybinding_count == first_custom_marker &&
                 parsed.keybindings[0].action == UI_ACTION_VI_TOGGLE) {
                 parsed.keybinding_count = 0;

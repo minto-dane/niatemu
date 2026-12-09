@@ -5,7 +5,7 @@ Sources reviewed: [WezTerm features](https://wezterm.org/features.html), [WezTer
 | Feature area | Modern competitors | aegis-term status | Priority |
 |---|---|---|---|
 | tabs | WezTerm, kitty, Ghostty | implemented with broker-created sandboxed PTYs | done/basic |
-| splits/panes/layouts | WezTerm, kitty, Ghostty | absent | critical |
+| splits/panes/layouts | WezTerm, kitty, Ghostty | implemented basic: binary-tree splits, focus cycling, close contraction, separators; no layout persistence or directional focus yet | high |
 | multiple OS windows | WezTerm, kitty, Ghostty | absent | high |
 | session files/startup layouts | kitty sessions, WezTerm multiplexing domains | bounded workspace save/restore and autosave implemented | done/basic |
 | session/tab state save and restore | partial platform-specific support in competitors; tmux-like persistence in WezTerm | bounded titles/cwd/active-tab/scrollback restore implemented | done/basic |

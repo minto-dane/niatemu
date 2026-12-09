@@ -13,7 +13,7 @@ def socket_directory():
 
 def main():
     if len(sys.argv) < 2:
-        print("usage: aegis-control new-tab|close-tab|next-tab|previous-tab|focus-tab N|send-text TEXT|send-text-tab N TEXT|send-hex HEX|send-hex-tab N HEX|query", file=sys.stderr)
+        print("usage: aegis-control new-tab|close-tab|next-tab|previous-tab|focus-tab N|send-text TEXT|send-text-tab N TEXT|send-hex HEX|send-hex-tab N HEX|split-right|split-down|focus-next-pane|query", file=sys.stderr)
         return 2
     action = sys.argv[1]
     mapping = {
@@ -21,6 +21,9 @@ def main():
         "close-tab": b"C\n",
         "next-tab": b">\n",
         "previous-tab": b"<\n",
+        "split-right": b"V\n",
+        "split-down": b"H\n",
+        "focus-next-pane": b"P\n",
     }
     if action in mapping:
         payload = mapping[action]
