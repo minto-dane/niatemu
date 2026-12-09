@@ -5,6 +5,8 @@
 #include "platform/pty_posix.h"
 #include "platform/pty_stream.h"
 #include "platform/sandbox.h"
+#include "platform/ui_config.h"
+#include "platform/url_broker.h"
 #include "render/render.h"
 
 #include <SDL3/SDL.h>
@@ -59,6 +61,11 @@ typedef struct Presenter {
     SDL_Texture *texture;
     bool use_window_surface;
 } Presenter;
+
+typedef struct HyperlinkPrompt {
+    bool active;
+    char uri[256];
+} HyperlinkPrompt;
 
 
 static void write_bytes(PosixPty *pty, const void *bytes, size_t length)
@@ -566,7 +573,7 @@ static SDL_Texture *presenter_create_texture(Presenter *presenter, TermRenderer 
                              term_renderer_pixel_height(renderer));
 }
 
-static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search)
+static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime, const SearchState *search, const HyperlinkPrompt *hyperlink_prompt, bool bell_flash)
 {
     if (!term_renderer_draw_scrolled(renderer, terminal, scroll_offset)) {
         return false;
@@ -597,8 +604,24 @@ static bool present(Presenter *presenter, TermRenderer *renderer, TermTerminal *
                                        row * term_renderer_cell_height(renderer), line);
         }
     }
+    if (hyperlink_prompt != NULL && hyperlink_prompt->active) {
+        int row = (int)(term_rows(terminal) - 1u) * term_renderer_cell_height(renderer);
+        term_renderer_blend_rect(renderer, 0, row,
+                                 term_renderer_pixel_width(renderer), term_renderer_cell_height(renderer),
+                                 20, 50, 90, 190);
+        char line[320];
+        int length = snprintf(line, sizeof(line), "Open hyperlink? [y/N] %s", hyperlink_prompt->uri);
+        if (length > 0) {
+            term_renderer_draw_preedit(renderer, 0, row, line);
+        }
+    }
     render_selection_overlay(renderer, terminal, selection, scroll_offset);
     render_search_overlay(renderer, terminal, search, scroll_offset);
+    if (bell_flash) {
+        term_renderer_blend_rect(renderer, 0, 0,
+                                 term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
+                                 255, 255, 255, 60);
+    }
 
     if (presenter->use_window_surface) {
         SDL_Surface *window_surface = SDL_GetWindowSurface(presenter->window);
@@ -644,10 +667,20 @@ static void wake_sdl_event_loop(void *userdata)
 
 int aegis_platform_run(int argc, char **argv)
 {
+    UrlBroker url_broker;
+    url_broker_init(&url_broker);
+    (void)url_broker_start(&url_broker);
     (void)argc;
     const char *shell = argc > 1 ? argv[1] : getenv("SHELL");
     if (shell == NULL) {
         shell = "/bin/sh";
+    }
+
+    UiConfig ui_config;
+    ui_config_defaults(&ui_config);
+    const char *explicit_config = getenv("AEGIS_CONFIG");
+    if (!ui_config_load_default(&ui_config) && explicit_config != NULL && *explicit_config != '\0') {
+        fprintf(stderr, "invalid configuration file '%s'; using defaults\n", explicit_config);
     }
 
     TermConfig config = {
@@ -655,7 +688,7 @@ int aegis_platform_run(int argc, char **argv)
         .rows = INITIAL_ROWS,
         .max_columns = MAX_COLUMNS,
         .max_rows = MAX_ROWS,
-        .scrollback_lines = 1000,
+        .scrollback_lines = (uint16_t)ui_config.scrollback_lines,
     };
     TermError error = TERM_ERROR_NONE;
     TermTerminal *terminal = term_new(&config, &error);
@@ -664,7 +697,13 @@ int aegis_platform_run(int argc, char **argv)
         return 1;
     }
 
-    TermRenderer *renderer = term_renderer_new(INITIAL_COLUMNS, INITIAL_ROWS);
+    TermRendererConfig renderer_config = {
+        .font_size = ui_config.font_size,
+        .foreground = {ui_config.foreground[0], ui_config.foreground[1], ui_config.foreground[2]},
+        .background = {ui_config.background[0], ui_config.background[1], ui_config.background[2]},
+    };
+    memcpy(renderer_config.palette, ui_config.palette, sizeof(renderer_config.palette));
+    TermRenderer *renderer = term_renderer_new_configured(INITIAL_COLUMNS, INITIAL_ROWS, &renderer_config);
     if (renderer == NULL) {
         fprintf(stderr, "failed to create renderer\n");
         term_free(terminal);
@@ -771,6 +810,8 @@ int aegis_platform_run(int argc, char **argv)
     ImeState ime = {0};
     SearchState search = {0};
     bool ime_key_suppresses_text = false;
+    unsigned bell_flash_frames = 0;
+    HyperlinkPrompt hyperlink_prompt = {0};
     while (running) {
         SDL_Event event;
         bool have_event = dirty ? SDL_PollEvent(&event) : SDL_WaitEvent(&event);
@@ -830,7 +871,18 @@ int aegis_platform_run(int argc, char **argv)
                 bool shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
                 uint16_t page = term_rows(terminal) > 1 ? (uint16_t)(term_rows(terminal) - 1) : 1;
                 bool ctrl = (event.key.mod & SDL_KMOD_CTRL) != 0;
-                if (ctrl && shift && event.key.key == SDLK_F) {
+                if (hyperlink_prompt.active) {
+                    ime_key_suppresses_text = true;
+                    if (event.key.key == SDLK_Y) {
+                        if (!url_broker_open(&url_broker, hyperlink_prompt.uri)) {
+                            fprintf(stderr, "unable to open confirmed hyperlink\n");
+                        }
+                        hyperlink_prompt.active = false;
+                    } else if (event.key.key == SDLK_N || event.key.key == SDLK_ESCAPE) {
+                        hyperlink_prompt.active = false;
+                    }
+                    dirty = true;
+                } else if (ctrl && shift && event.key.key == SDLK_F) {
                     search.active = !search.active;
                     if (!search.active) {
                         search_clear(&search);
@@ -866,7 +918,21 @@ int aegis_platform_run(int argc, char **argv)
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 unsigned mode = mouse_reporting_modes(terminal);
                 bool shift_override = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
-                if (event.button.button == SDL_BUTTON_LEFT && (mode == 0 || shift_override)) {
+                bool ctrl_click = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
+                if (event.button.button == SDL_BUTTON_LEFT && ctrl_click) {
+                    uint16_t column = mouse_cell_coordinate(event.button.x, term_renderer_cell_width(renderer), term_columns(terminal));
+                    uint16_t row = mouse_cell_coordinate(event.button.y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    const TermCell *cell = term_view_cell_at(terminal, row, column, scroll_offset);
+                    const char *uri = term_cell_hyperlink(terminal, cell);
+                    if (uri != NULL) {
+                        size_t length = strlen(uri);
+                        if (length >= sizeof(hyperlink_prompt.uri)) length = sizeof(hyperlink_prompt.uri) - 1u;
+                        memcpy(hyperlink_prompt.uri, uri, length);
+                        hyperlink_prompt.uri[length] = '\0';
+                        hyperlink_prompt.active = true;
+                        dirty = true;
+                    }
+                } else if (event.button.button == SDL_BUTTON_LEFT && (mode == 0 || shift_override)) {
                     selection.active = true;
                     selection.dragging = true;
                     selection.anchor_column = mouse_cell_coordinate(event.button.x, term_renderer_cell_width(renderer), term_columns(terminal));
@@ -990,6 +1056,10 @@ int aegis_platform_run(int argc, char **argv)
         } else if (scroll_offset > current_scrollback_count) {
             scroll_offset = current_scrollback_count;
         }
+        if ((events & TERM_EVENT_BELL) != 0 && ui_config.bell_mode == UI_BELL_VISUAL) {
+            bell_flash_frames = 2;
+            dirty = true;
+        }
         if ((events & TERM_EVENT_TITLE_CHANGED) != 0) {
             (void)SDL_SetWindowTitle(window, term_title(terminal));
         }
@@ -1010,11 +1080,15 @@ int aegis_platform_run(int argc, char **argv)
                 .h = term_renderer_cell_height(renderer),
             };
             (void)SDL_SetTextInputArea(window, &input_area, cursor_x);
-            if (!present(&presenter, renderer, terminal, scroll_offset, &selection, &ime, &search)) {
+            if (!present(&presenter, renderer, terminal, scroll_offset, &selection, &ime, &search, &hyperlink_prompt, bell_flash_frames != 0)) {
                 fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());
                 running = false;
             }
             dirty = false;
+            if (bell_flash_frames != 0) {
+                bell_flash_frames--;
+                dirty = true;
+            }
         }
     }
 
@@ -1027,5 +1101,6 @@ int aegis_platform_run(int argc, char **argv)
     selection_clear_text(&selection);
     term_renderer_free(renderer);
     term_free(terminal);
+    url_broker_stop(&url_broker);
     return 0;
 }

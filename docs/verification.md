@@ -15,7 +15,7 @@ The dependency setup script also downloads and hash-checks `tla2tools.jar`. CBMC
 
 ## Behavior-level checks currently enabled
 
-- `termcore behavior`: public terminal behavior including printable text, line wrapping, CSI/SGR behavior, scrollback order, alternate screen state, exact mouse encodings, output-queue overflow signaling, untrusted OSC consumption, resize clamping, wide UTF-8 cells, invalid UTF-8 replacement, grapheme references, and absolute scrollback-line extraction.
+- `termcore behavior`: public terminal behavior including printable text, line wrapping, CSI/SGR behavior, scrollback order, alternate screen state, exact mouse encodings, output-queue overflow signaling, untrusted OSC consumption, resize clamping, wide UTF-8 cells, invalid UTF-8 replacement, grapheme references, and absolute scrollback-line extraction, and bounded safe-scheme OSC 8 hyperlink metadata.
 - `renderer observable output`: real pixman/fcft rendering. Cached and invalidated rendering must be pixel-identical, a newly written cell must change pixels, and preedit output must change pixels.
 - `sandbox blocks new filesystem access`: a separate process enters the same production Linux seccomp filter used by the GUI, then proves `openat` and `execve` are denied before exiting with a deliberate nonzero witness status.
 - `CBMC UTF-8 semantics and mutant detection`: bounded model checking of the production UTF-8 encode/decode code for the stated scalar roundtrip and output-range properties. The harness intentionally corrupts canonicalization in a temporary copy and requires CBMC to reject that mutant, proving the check can fail.
@@ -24,7 +24,7 @@ The dependency setup script also downloads and hash-checks `tla2tools.jar`. CBMC
 - ASan/UBSan builds run the behavior tests when configured with `-Db_sanitize=address,undefined`.
 - `fuzz-core` consumes arbitrary bytes and checks terminal invariants after input and repeated resizes.
 
-Manual GUI evidence on Linux/X11 additionally checked typed shell input/output, colors, cursor visibility, Unicode/emoji rendering, mouse reporting in `tmux`, alternate-screen behavior in `vim`, `less`, `htop`, and `tmux`, resize, and `/proc/<pid>/status` showing `Seccomp: 2` while the application remained functional.
+Manual GUI evidence on Linux/X11 additionally checked typed shell input/output, colors, cursor visibility, Unicode/emoji rendering, mouse reporting in `tmux`, alternate-screen behavior in `vim`, `less`, `htop`, and `tmux`, resize, and `/proc/<pid>/status` showing `Seccomp: 2` while the application remained functional. It also checked configured light-theme rendering/font sizing and a remapped ANSI color, visible visual-bell flash, OSC 8 underline rendering, ctrl-click explicit confirmation, cancellation with `n`, and confirmed opening through the pre-sandbox URL broker using a test `xdg-open` while the UI remained under `Seccomp: 2`.
 
 ## Formal-verification scope and limits
 

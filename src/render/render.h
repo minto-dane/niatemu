@@ -9,7 +9,15 @@
 
 typedef struct TermRenderer TermRenderer;
 
+typedef struct TermRendererConfig {
+    unsigned font_size;
+    uint8_t foreground[3];
+    uint8_t background[3];
+    uint8_t palette[16][3];
+} TermRendererConfig;
+
 TermRenderer *term_renderer_new(uint16_t columns, uint16_t rows);
+TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, const TermRendererConfig *config);
 void term_renderer_free(TermRenderer *renderer);
 void term_renderer_invalidate(TermRenderer *renderer);
 bool term_renderer_resize(TermRenderer *renderer, uint16_t columns, uint16_t rows);

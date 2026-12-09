@@ -4,6 +4,7 @@
 #include <fcft/fcft.h>
 #include <pixman.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,6 +22,9 @@ struct TermRenderer {
     int baseline;
     uint16_t columns;
     uint16_t rows;
+    uint8_t default_foreground_rgb[3];
+    uint8_t default_background_rgb[3];
+    uint8_t palette[16][3];
     TermCell *cell_cache;
     uint16_t *cursor_cache;
     bool cache_valid;
@@ -42,16 +46,10 @@ static pixman_color_t rgb_color(uint8_t r, uint8_t g, uint8_t b)
     };
 }
 
-static pixman_color_t indexed_color(uint8_t index)
+static pixman_color_t indexed_color(const TermRenderer *renderer, uint8_t index)
 {
-    static const uint8_t palette[16][3] = {
-        {0x00, 0x00, 0x00}, {0xcc, 0x00, 0x00}, {0x00, 0xcc, 0x00}, {0xcc, 0xcc, 0x00},
-        {0x00, 0x00, 0xee}, {0xcc, 0x00, 0xcc}, {0x00, 0xcc, 0xcc}, {0xcc, 0xcc, 0xcc},
-        {0x77, 0x77, 0x77}, {0xff, 0x00, 0x00}, {0x00, 0xff, 0x00}, {0xff, 0xff, 0x00},
-        {0x5c, 0x5c, 0xff}, {0xff, 0x00, 0xff}, {0x00, 0xff, 0xff}, {0xff, 0xff, 0xff},
-    };
     if (index < 16) {
-        return rgb_color(palette[index][0], palette[index][1], palette[index][2]);
+        return rgb_color(renderer->palette[index][0], renderer->palette[index][1], renderer->palette[index][2]);
     }
     if (index >= 16 && index <= 231) {
         static const uint8_t levels[6] = {0, 95, 135, 175, 215, 255};
@@ -64,16 +62,16 @@ static pixman_color_t indexed_color(uint8_t index)
     }
     return rgb_color(0xff, 0xff, 0xff);
 }
-
-static pixman_color_t resolve_color(TermColor color, bool foreground)
+static pixman_color_t resolve_color(const TermRenderer *renderer, TermColor color, bool foreground)
 {
     if (color.kind == TERM_COLOR_INDEXED) {
-        return indexed_color(color.index);
+        return indexed_color(renderer, color.index);
     }
     if (color.kind == TERM_COLOR_RGB) {
         return rgb_color(color.r, color.g, color.b);
     }
-    return foreground ? rgb_color(0xdd, 0xdd, 0xdd) : rgb_color(0x00, 0x00, 0x00);
+    const uint8_t *rgb = foreground ? renderer->default_foreground_rgb : renderer->default_background_rgb;
+    return rgb_color(rgb[0], rgb[1], rgb[2]);
 }
 
 static bool allocate_image(TermRenderer *renderer)
@@ -100,7 +98,14 @@ static bool allocate_image(TermRenderer *renderer)
     return renderer->image != NULL;
 }
 
-TermRenderer *term_renderer_new(uint16_t columns, uint16_t rows)
+static const uint8_t default_palette[16][3] = {
+    {0x00, 0x00, 0x00}, {0xcc, 0x00, 0x00}, {0x00, 0xcc, 0x00}, {0xcc, 0xcc, 0x00},
+    {0x00, 0x00, 0xee}, {0xcc, 0x00, 0xcc}, {0x00, 0xcc, 0xcc}, {0xcc, 0xcc, 0xcc},
+    {0x77, 0x77, 0x77}, {0xff, 0x00, 0x00}, {0x00, 0xff, 0x00}, {0xff, 0xff, 0x00},
+    {0x5c, 0x5c, 0xff}, {0xff, 0x00, 0xff}, {0x00, 0xff, 0xff}, {0xff, 0xff, 0xff},
+};
+
+TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, const TermRendererConfig *config)
 {
     if (columns == 0 || rows == 0) {
         return NULL;
@@ -113,7 +118,20 @@ TermRenderer *term_renderer_new(uint16_t columns, uint16_t rows)
     if (renderer == NULL) {
         return NULL;
     }
-    const char *names[] = {"monospace:size=12"};
+    unsigned font_size = config != NULL ? config->font_size : 12u;
+    if (font_size < 6u || font_size > 48u) font_size = 12u;
+    if (config != NULL) {
+        memcpy(renderer->default_foreground_rgb, config->foreground, sizeof(renderer->default_foreground_rgb));
+        memcpy(renderer->default_background_rgb, config->background, sizeof(renderer->default_background_rgb));
+        memcpy(renderer->palette, config->palette, sizeof(renderer->palette));
+    } else {
+        renderer->default_foreground_rgb[0] = renderer->default_foreground_rgb[1] = renderer->default_foreground_rgb[2] = 0xdd;
+        renderer->default_background_rgb[0] = renderer->default_background_rgb[1] = renderer->default_background_rgb[2] = 0x00;
+        memcpy(renderer->palette, default_palette, sizeof(renderer->palette));
+    }
+    char font_pattern[64];
+    (void)snprintf(font_pattern, sizeof(font_pattern), "monospace:size=%u", font_size);
+    const char *names[] = {font_pattern};
     renderer->font = fcft_from_name(1, names, NULL);
     if (renderer->font == NULL) {
         free(renderer);
@@ -143,6 +161,11 @@ TermRenderer *term_renderer_new(uint16_t columns, uint16_t rows)
         return NULL;
     }
     return renderer;
+}
+
+TermRenderer *term_renderer_new(uint16_t columns, uint16_t rows)
+{
+    return term_renderer_new_configured(columns, rows, NULL);
 }
 
 void term_renderer_free(TermRenderer *renderer)
@@ -436,6 +459,7 @@ static bool same_cell(const TermCell *left, const TermCell *right)
            left->width == right->width &&
            left->continuation == right->continuation &&
            left->attrs == right->attrs &&
+           left->hyperlink == right->hyperlink &&
            left->foreground.kind == right->foreground.kind &&
            left->foreground.index == right->foreground.index &&
            left->foreground.r == right->foreground.r &&
@@ -488,8 +512,8 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
         return false;
     }
 
-    pixman_color_t default_foreground = rgb_color(0xdd, 0xdd, 0xdd);
-    pixman_color_t default_background = rgb_color(0x00, 0x00, 0x00);
+    pixman_color_t default_foreground = rgb_color(renderer->default_foreground_rgb[0], renderer->default_foreground_rgb[1], renderer->default_foreground_rgb[2]);
+    pixman_color_t default_background = rgb_color(renderer->default_background_rgb[0], renderer->default_background_rgb[1], renderer->default_background_rgb[2]);
     TermCellPoint cursor = term_cursor(terminal);
     bool cursor_visible = scroll_offset == 0 && (term_modes(terminal) & TERM_MODE_CURSOR_VISIBLE) != 0;
     TermCursorStyle cursor_style = term_cursor_style(terminal);
@@ -530,8 +554,8 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
             }
             int cell_pixel_width = renderer->cell_width * (cell->width == 2 ? 2 : 1);
 
-            pixman_color_t foreground = resolve_color(cell->foreground, true);
-            pixman_color_t background = resolve_color(cell->background, false);
+            pixman_color_t foreground = resolve_color(renderer, cell->foreground, true);
+            pixman_color_t background = resolve_color(renderer, cell->background, false);
             if ((cell->attrs & TERM_ATTR_INVERSE) != 0) {
                 pixman_color_t temporary = foreground;
                 foreground = background;
@@ -544,7 +568,8 @@ bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *ter
                 draw_cell_text(renderer, terminal, cell, x, y, cell_pixel_width, foreground);
             }
 
-            if ((cell->attrs & (TERM_ATTR_UNDERLINE | TERM_ATTR_UNDERLINE_DOUBLE |
+            if (cell->hyperlink != 0 ||
+                (cell->attrs & (TERM_ATTR_UNDERLINE | TERM_ATTR_UNDERLINE_DOUBLE |
                                 TERM_ATTR_UNDERLINE_CURLY | TERM_ATTR_UNDERLINE_DOTTED |
                                 TERM_ATTR_UNDERLINE_DASHED)) != 0) {
                 draw_underline(renderer, cell, x, y, cell_pixel_width, foreground);

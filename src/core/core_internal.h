@@ -13,6 +13,8 @@
 #define TERM_OUTPUT_CAPACITY 4096u
 #define TERM_COMPOSED_BASE 0x110000u
 #define TERM_COMPOSED_POOL_SIZE 4096u
+#define TERM_HYPERLINK_POOL_SIZE 1024u
+#define TERM_HYPERLINK_CAPACITY 256u
 #define TERM_COMPOSED_MAX_SCALARS 16u
 
 typedef enum TermParserState {
@@ -42,6 +44,12 @@ typedef struct TermGraphemeEntry {
     uint8_t length;
     uint8_t width;
 } TermGraphemeEntry;
+
+typedef struct TermHyperlinkEntry {
+    char uri[TERM_HYPERLINK_CAPACITY];
+    uint32_t references;
+    uint8_t length;
+} TermHyperlinkEntry;
 
 typedef struct TermParser {
     TermParserState state;
@@ -106,6 +114,7 @@ struct TermTerminal {
     TermCell pen;
     TermParser parser;
     TermGraphemeEntry graphemes[TERM_COMPOSED_POOL_SIZE];
+    TermHyperlinkEntry hyperlinks[TERM_HYPERLINK_POOL_SIZE];
 
     uint8_t output[TERM_OUTPUT_CAPACITY];
     size_t output_length;
@@ -140,6 +149,40 @@ static inline void terminal_grapheme_unref(TermTerminal *terminal, TermScalar sc
     if (entry->references != 0) {
         entry->references--;
     }
+}
+
+static inline void terminal_hyperlink_ref(TermTerminal *terminal, uint16_t hyperlink)
+{
+    if (hyperlink != 0 && hyperlink <= TERM_HYPERLINK_POOL_SIZE) {
+        terminal->hyperlinks[hyperlink - 1].references++;
+    }
+}
+
+static inline void terminal_hyperlink_unref(TermTerminal *terminal, uint16_t hyperlink)
+{
+    if (hyperlink == 0 || hyperlink > TERM_HYPERLINK_POOL_SIZE) {
+        return;
+    }
+    TermHyperlinkEntry *entry = &terminal->hyperlinks[hyperlink - 1];
+    if (entry->references != 0) {
+        entry->references--;
+    }
+    if (entry->references == 0) {
+        entry->length = 0;
+        entry->uri[0] = '\0';
+    }
+}
+
+static inline void terminal_cell_ref(TermTerminal *terminal, TermCell cell)
+{
+    terminal_grapheme_ref(terminal, cell.scalar);
+    terminal_hyperlink_ref(terminal, cell.hyperlink);
+}
+
+static inline void terminal_cell_unref(TermTerminal *terminal, TermCell cell)
+{
+    terminal_grapheme_unref(terminal, cell.scalar);
+    terminal_hyperlink_unref(terminal, cell.hyperlink);
 }
 
 size_t terminal_index(const TermTerminal *terminal, uint16_t row, uint16_t column);

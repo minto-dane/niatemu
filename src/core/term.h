@@ -46,6 +46,7 @@ typedef struct TermCell {
     uint8_t width;
     bool continuation;
     uint16_t attrs;
+    uint16_t hyperlink;
     TermColor foreground;
     TermColor background;
 } TermCell;
@@ -123,6 +124,7 @@ uint16_t term_rows(const TermTerminal *terminal);
 TermCellPoint term_cursor(const TermTerminal *terminal);
 bool term_wrap_pending(const TermTerminal *terminal);
 const TermCell *term_cell_at(const TermTerminal *terminal, uint16_t row, uint16_t column);
+const char *term_cell_hyperlink(const TermTerminal *terminal, const TermCell *cell);
 size_t term_cell_grapheme(const TermTerminal *terminal, const TermCell *cell, uint32_t *scalars_out, size_t capacity);
 uint32_t term_take_events(TermTerminal *terminal);
 size_t term_take_output(TermTerminal *terminal, uint8_t *destination, size_t capacity);

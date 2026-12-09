@@ -61,6 +61,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     terminal->pen.scalar = ' ';
     terminal->pen.width = 1;
     terminal->pen.continuation = false;
+    terminal->pen.hyperlink = 0;
     terminal->pen.attrs = TERM_ATTR_NONE;
     terminal->pen.foreground = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->pen.background = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
@@ -134,13 +135,13 @@ static void resize_grid_storage(TermTerminal *terminal, TermCell *buffer, uint16
     for (uint16_t row = 0; row < common_rows; row++) {
         for (uint16_t column = 0; column < common_columns; column++) {
             TermCell copied = buffer[(size_t)order[row] * terminal->max_columns + column];
-            terminal_grapheme_ref(terminal, copied.scalar);
+            terminal_cell_ref(terminal, copied);
             copy[(size_t)row * terminal->max_columns + column] = copied;
         }
     }
 
     for (size_t i = 0; i < capacity; i++) {
-        terminal_grapheme_unref(terminal, buffer[i].scalar);
+        terminal_cell_unref(terminal, buffer[i]);
     }
     memcpy(buffer, copy, capacity * sizeof(TermCell));
     free(copy);
@@ -211,6 +212,16 @@ const TermCell *term_cell_at(const TermTerminal *terminal, uint16_t row, uint16_
         return NULL;
     }
     return &terminal->screen[terminal_index(terminal, row, column)];
+}
+
+const char *term_cell_hyperlink(const TermTerminal *terminal, const TermCell *cell)
+{
+    if (terminal == NULL || cell == NULL || cell->hyperlink == 0 ||
+        cell->hyperlink > TERM_HYPERLINK_POOL_SIZE) {
+        return NULL;
+    }
+    const TermHyperlinkEntry *entry = &terminal->hyperlinks[cell->hyperlink - 1u];
+    return entry->references == 0 ? NULL : entry->uri;
 }
 
 uint32_t term_take_events(TermTerminal *terminal)
@@ -530,20 +541,35 @@ bool term_validate_invariants(const TermTerminal *terminal)
     }
 
     uint32_t observed[TERM_COMPOSED_POOL_SIZE] = {0};
+    uint32_t observed_links[TERM_HYPERLINK_POOL_SIZE] = {0};
     size_t screen_capacity = (size_t)terminal->max_columns * terminal->max_rows;
     for (size_t i = 0; i < screen_capacity; i++) {
         TermScalar scalar = terminal->normal_screen[i].scalar;
         if (scalar >= TERM_COMPOSED_BASE && scalar < TERM_COMPOSED_BASE + TERM_COMPOSED_POOL_SIZE) observed[scalar - TERM_COMPOSED_BASE]++;
         scalar = terminal->alternate_screen[i].scalar;
         if (scalar >= TERM_COMPOSED_BASE && scalar < TERM_COMPOSED_BASE + TERM_COMPOSED_POOL_SIZE) observed[scalar - TERM_COMPOSED_BASE]++;
+        uint16_t link = terminal->normal_screen[i].hyperlink;
+        if (link != 0 && link <= TERM_HYPERLINK_POOL_SIZE) observed_links[link - 1u]++;
+        link = terminal->alternate_screen[i].hyperlink;
+        if (link != 0 && link <= TERM_HYPERLINK_POOL_SIZE) observed_links[link - 1u]++;
     }
     size_t scrollback_capacity = (size_t)terminal->scrollback_limit * terminal->max_columns;
     for (size_t i = 0; i < scrollback_capacity; i++) {
         TermScalar scalar = terminal->scrollback[i].scalar;
         if (scalar >= TERM_COMPOSED_BASE && scalar < TERM_COMPOSED_BASE + TERM_COMPOSED_POOL_SIZE) observed[scalar - TERM_COMPOSED_BASE]++;
+        uint16_t link = terminal->scrollback[i].hyperlink;
+        if (link != 0 && link <= TERM_HYPERLINK_POOL_SIZE) observed_links[link - 1u]++;
+    }
+    if (terminal->pen.hyperlink != 0 && terminal->pen.hyperlink <= TERM_HYPERLINK_POOL_SIZE) {
+        observed_links[terminal->pen.hyperlink - 1u]++;
     }
     for (size_t i = 0; i < TERM_COMPOSED_POOL_SIZE; i++) {
         if (terminal->graphemes[i].references != observed[i]) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < TERM_HYPERLINK_POOL_SIZE; i++) {
+        if (terminal->hyperlinks[i].references != observed_links[i]) {
             return false;
         }
     }
@@ -720,6 +746,8 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal->saved_wrap_pending = false;
     terminal->scroll_top = 0;
     terminal->scroll_bottom = (uint16_t)(terminal->rows - 1);
+    terminal_hyperlink_unref(terminal, terminal->pen.hyperlink);
+    terminal->pen.hyperlink = 0;
     terminal->pen.attrs = TERM_ATTR_NONE;
     terminal->pen.foreground = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
     terminal->pen.background = (TermColor){TERM_COLOR_DEFAULT, 0, 0, 0, 0};
@@ -1304,6 +1332,63 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
 }
 
 
+
+static bool valid_hyperlink_uri(const uint8_t *bytes, size_t length)
+{
+    if (length == 0 || length >= TERM_HYPERLINK_CAPACITY) {
+        return false;
+    }
+    bool scheme_valid = (length > 7 && memcmp(bytes, "http://", 7) == 0) ||
+                        (length > 8 && memcmp(bytes, "https://", 8) == 0);
+    if (!scheme_valid) {
+        return false;
+    }
+    for (size_t i = 0; i < length; i++) {
+        if (bytes[i] <= 0x20 || bytes[i] == 0x7f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+
+static uint16_t terminal_hyperlink_intern(TermTerminal *terminal, const uint8_t *bytes, size_t length)
+{
+    uint16_t empty = 0;
+    for (uint16_t i = 0; i < TERM_HYPERLINK_POOL_SIZE; i++) {
+        TermHyperlinkEntry *entry = &terminal->hyperlinks[i];
+        if (entry->references != 0 && entry->length == length &&
+            memcmp(entry->uri, bytes, length) == 0) {
+            return (uint16_t)(i + 1u);
+        }
+        if (empty == 0 && entry->references == 0) {
+            empty = (uint16_t)(i + 1u);
+        }
+    }
+    if (empty == 0) {
+        return 0;
+    }
+    TermHyperlinkEntry *entry = &terminal->hyperlinks[empty - 1u];
+    memcpy(entry->uri, bytes, length);
+    entry->uri[length] = '\0';
+    entry->length = (uint8_t)length;
+    return empty;
+}
+
+static void terminal_set_pen_hyperlink(TermTerminal *terminal, const uint8_t *bytes, size_t length)
+{
+    uint16_t hyperlink = 0;
+    if (length != 0 && valid_hyperlink_uri(bytes, length)) {
+        hyperlink = terminal_hyperlink_intern(terminal, bytes, length);
+    }
+    if (hyperlink != 0) {
+        terminal_hyperlink_ref(terminal, hyperlink);
+    }
+    uint16_t old = terminal->pen.hyperlink;
+    terminal->pen.hyperlink = hyperlink;
+    terminal_hyperlink_unref(terminal, old);
+}
+
 static void sanitize_osc_text(const uint8_t *bytes, size_t length, char destination[TERM_TITLE_CAPACITY])
 {
     size_t used = 0;
@@ -1357,5 +1442,17 @@ void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t l
     if (command == 0 || command == 2) {
         sanitize_osc_text(bytes + separator + 1, length - separator - 1, terminal->title);
         terminal->events |= TERM_EVENT_TITLE_CHANGED;
+    } else if (command == 8) {
+        const uint8_t *payload = bytes + separator + 1;
+        size_t payload_length = length - separator - 1;
+        size_t uri_separator = 0;
+        while (uri_separator < payload_length && payload[uri_separator] != ';') {
+            uri_separator++;
+        }
+        if (uri_separator < payload_length) {
+            terminal_set_pen_hyperlink(terminal,
+                                       payload + uri_separator + 1,
+                                       payload_length - uri_separator - 1);
+        }
     }
 }

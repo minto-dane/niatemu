@@ -85,6 +85,8 @@ if sdl3.found() and fcft.found() and pixman.found()
     'src/platform/pty_posix.c',
     'src/platform/pty_stream.c',
     'src/platform/sandbox.c',
+    'src/platform/ui_config.c',
+    'src/platform/url_broker.c',
     'src/render/pixman_render.c',
     dependencies: [termcore_dep, sdl3, fcft, pixman, util_lib, threads_dep],
     install: true,
@@ -104,6 +106,20 @@ if sdl3.found() and fcft.found() and pixman.found()
     find_program('tests/verify_sandbox.sh'),
     args: [sandbox_violation.full_path()],
   )
+
+  ui_config_test = executable('ui-config-test',
+    'tests/ui_config_test.c',
+    'src/platform/ui_config.c',
+    include_directories: core_inc,
+  )
+  test('UI config atomic parsing', ui_config_test)
+
+  url_broker_test = executable('url-broker-test',
+    'tests/url_broker_test.c',
+    'src/platform/url_broker.c',
+    include_directories: core_inc,
+  )
+  test('URL broker accepts only strict HTTP(S) URIs', url_broker_test)
 
   executable('bench-render',
     'tools/bench_render.c',

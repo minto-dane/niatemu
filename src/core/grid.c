@@ -30,10 +30,10 @@ TermCell terminal_blank_like(const TermTerminal *terminal)
 void terminal_assign_cell(TermTerminal *terminal, uint16_t row, uint16_t column, TermCell cell)
 {
     size_t index = terminal_index(terminal, row, column);
-    terminal_grapheme_ref(terminal, cell.scalar);
-    TermScalar old_scalar = terminal->screen[index].scalar;
+    terminal_cell_ref(terminal, cell);
+    TermCell old_cell = terminal->screen[index];
     terminal->screen[index] = cell;
-    terminal_grapheme_unref(terminal, old_scalar);
+    terminal_cell_unref(terminal, old_cell);
 }
 
 void terminal_clear_cell(TermTerminal *terminal, uint16_t row, uint16_t column)
@@ -138,10 +138,10 @@ static void copy_screen_row(TermTerminal *terminal, uint16_t destination, uint16
     TermCell *destination_row = &terminal->screen[terminal_index(terminal, destination, 0)];
     TermCell *source_row = &terminal->screen[terminal_index(terminal, source, 0)];
     for (uint16_t column = 0; column < terminal->max_columns; column++) {
-        terminal_grapheme_ref(terminal, source_row[column].scalar);
+        terminal_cell_ref(terminal, source_row[column]);
     }
     for (uint16_t column = 0; column < terminal->max_columns; column++) {
-        terminal_grapheme_unref(terminal, destination_row[column].scalar);
+        terminal_cell_unref(terminal, destination_row[column]);
     }
     memcpy(destination_row, source_row, (size_t)terminal->max_columns * sizeof(TermCell));
 }
@@ -164,10 +164,10 @@ static void push_scrollback_row(TermTerminal *terminal, uint16_t row)
     TermCell *destination = &terminal->scrollback[(size_t)slot * terminal->max_columns];
     TermCell *source = &terminal->screen[terminal_index(terminal, row, 0)];
     for (uint16_t column = 0; column < terminal->max_columns; column++) {
-        terminal_grapheme_ref(terminal, source[column].scalar);
+        terminal_cell_ref(terminal, source[column]);
     }
     for (uint16_t column = 0; column < terminal->max_columns; column++) {
-        terminal_grapheme_unref(terminal, destination[column].scalar);
+        terminal_cell_unref(terminal, destination[column]);
     }
     memcpy(destination, source, (size_t)terminal->max_columns * sizeof(TermCell));
     terminal->scrollback_length[slot] = terminal->columns;
@@ -285,7 +285,7 @@ void grid_insert_cells(TermTerminal *terminal, uint16_t amount)
     memcpy(original, &terminal->screen[terminal_index(terminal, row, 0)],
            (size_t)terminal->max_columns * sizeof(TermCell));
     for (uint16_t i = 0; i < terminal->max_columns; i++) {
-        terminal_grapheme_ref(terminal, original[i].scalar);
+        terminal_cell_ref(terminal, original[i]);
     }
     for (uint16_t target = column; target < terminal->columns; target++) {
         TermCell cell = terminal_blank_like(terminal);
@@ -295,7 +295,7 @@ void grid_insert_cells(TermTerminal *terminal, uint16_t amount)
         terminal_assign_cell(terminal, row, target, cell);
     }
     for (uint16_t i = 0; i < terminal->max_columns; i++) {
-        terminal_grapheme_unref(terminal, original[i].scalar);
+        terminal_cell_unref(terminal, original[i]);
     }
     grid_normalize_wide_row(terminal, row);
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;
@@ -312,7 +312,7 @@ void grid_delete_cells(TermTerminal *terminal, uint16_t amount)
     memcpy(original, &terminal->screen[terminal_index(terminal, row, 0)],
            (size_t)terminal->max_columns * sizeof(TermCell));
     for (uint16_t i = 0; i < terminal->max_columns; i++) {
-        terminal_grapheme_ref(terminal, original[i].scalar);
+        terminal_cell_ref(terminal, original[i]);
     }
     for (uint16_t target = column; target < terminal->columns; target++) {
         TermCell cell = terminal_blank_like(terminal);
@@ -322,7 +322,7 @@ void grid_delete_cells(TermTerminal *terminal, uint16_t amount)
         terminal_assign_cell(terminal, row, target, cell);
     }
     for (uint16_t i = 0; i < terminal->max_columns; i++) {
-        terminal_grapheme_unref(terminal, original[i].scalar);
+        terminal_cell_unref(terminal, original[i]);
     }
     grid_normalize_wide_row(terminal, row);
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;

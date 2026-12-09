@@ -17,12 +17,13 @@ The platform boundary calls `cap_enter()` on FreeBSD at the same point in startu
 The parser currently consumes but does not trust:
 
 - OSC 52 clipboard writes
-- OSC 8 hyperlinks as launchable targets
 - image protocols
 - shell-integration command execution
 - network access
 
-Ignoring these features is the current security control, not a claim of terminal-feature completeness. Any future hyperlink opening or clipboard-writing integration must require an explicit user action and must not execute shell commands derived directly from terminal output.
+OSC 8 hyperlinks are stored only when they are bounded `http://` or `https://` URIs without control characters or whitespace. They are not launchable terminal commands. Opening requires ctrl-click followed by an explicit `y` confirmation. Confirmed URIs are sent through a fixed-length binary pipe protocol to a small broker process that is forked before the PTY, SDL, terminal buffers, and sandbox exist. The broker therefore does not inherit terminal output buffers or later file descriptors. It independently revalidates the same strict URI shape and invokes `xdg-open` with the URI as an argv string, never through a shell. This preserves hyperlink functionality while the sandboxed UI retains no `execve` capability.
+
+Ignoring OSC 52, image protocols, shell-integration execution, and network access is the current security control, not a claim of terminal-feature completeness. Any future clipboard-writing integration must require an explicit user action and must not execute shell commands derived directly from terminal output.
 
 ## Bounded queues and backpressure
 
@@ -33,7 +34,7 @@ Terminal-generated responses use a fixed output queue. If the queue is full, the
 ## Explicit limitations
 
 - `ioctl`, `fcntl`, shared-memory operations, and X11 socket messages are necessarily still allowed for the running GUI. This is not a complete sandbox.
-- The X server and font libraries remain part of the trusted computing base.
+- The X server, font libraries, URL broker, and `xdg-open` remain part of the trusted computing base. The broker is intentionally small and separated, but it is not itself seccomp-confined because its purpose is controlled process launching.
 - Font fallback that requires opening a font not already initialized may fail with `EPERM` after sandbox entry. Common monochrome and color-emoji paths are warmed before sandbox entry, but complete font coverage is not claimed.
 - The filter is architecture-specific and currently verified on x86_64 Linux only.
 - `AEGIS_DISABLE_SANDBOX=1` is an explicit debugging escape hatch. It is not influenced by terminal output because terminal output cannot modify the process environment.

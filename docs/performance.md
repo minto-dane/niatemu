@@ -40,7 +40,7 @@ The GUI now uses a blocking-`poll` PTY reader thread plus a bounded 256 KiB sing
 
 After adding bounded reference-counted grapheme storage and utf8proc segmentation, five consecutive `./build/bench-core` runs on the same VM produced a noisy range of about 17.5–28.7 MiB/s. A later 100,000-iteration run wrote 7,300,000 bytes in about 0.24 seconds (about 29 MiB/s) with 99% CPU and maximum RSS 4992 KiB. The large spread is currently machine noise; no stronger performance claim is made. This regression versus the pre-grapheme 44–46 MiB/s baseline is a known optimization target, not accepted as final.
 
-GUI memory after loading color emoji shaping remained low in the same manually measured window: RSS about 16.7 MiB, PSS about 10.5 MiB.
+GUI memory after loading color emoji shaping remained low in the same manually measured window: RSS about 16.7 MiB, PSS about 10.5 MiB. With the pre-sandbox URL broker enabled, the main GUI measured about 15.8 MiB RSS and the mostly copy-on-write broker child about 0.7 MiB RSS on this VM.
 
 ## 2026-12-09 presentation-path memory observation
 

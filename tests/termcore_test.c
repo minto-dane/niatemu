@@ -672,6 +672,35 @@ static void test_logical_selection_copy_uses_stable_scrollback_positions(void)
     term_free(terminal);
 }
 
+
+static void test_hyperlink_osc8_is_bounded_cell_metadata(void)
+{
+    TermTerminal *terminal = make_terminal(30, 3);
+    write_text(terminal, "\x1b]8;;https://example.invalid/\x07link\x1b]8;;\x07plain");
+    const TermCell *linked = term_cell_at(terminal, 0, 0);
+    const TermCell *plain = term_cell_at(terminal, 0, 4);
+    CHECK(linked != NULL && linked->scalar == 'l');
+    CHECK(term_cell_hyperlink(terminal, linked) != NULL);
+    CHECK(strcmp(term_cell_hyperlink(terminal, linked), "https://example.invalid/") == 0);
+    CHECK(plain != NULL && plain->scalar == 'p');
+    CHECK(term_cell_hyperlink(terminal, plain) == NULL);
+    CHECK(term_validate_invariants(terminal));
+    write_text(terminal, "\x1b[H\x1b[J");
+    CHECK(term_validate_invariants(terminal));
+    term_free(terminal);
+}
+
+static void test_hyperlink_rejects_unsafe_or_truncated_uri(void)
+{
+    TermTerminal *terminal = make_terminal(30, 3);
+    write_text(terminal, "\x1b]8;;file:///etc/passwd\x07x");
+    CHECK(term_cell_hyperlink(terminal, term_cell_at(terminal, 0, 0)) == NULL);
+    write_text(terminal, "\x1b]8;;https://example.invalid/a space\x07y");
+    CHECK(term_cell_hyperlink(terminal, term_cell_at(terminal, 0, 1)) == NULL);
+    CHECK(term_validate_invariants(terminal));
+    term_free(terminal);
+}
+
 int main(void)
 {
     test_plain_text();
@@ -720,6 +749,8 @@ int main(void)
     test_modify_other_keys_encoding();
     test_xtmodkeys_is_not_sgr_and_reports_state();
     test_logical_selection_copy_uses_stable_scrollback_positions();
+    test_hyperlink_osc8_is_bounded_cell_metadata();
+    test_hyperlink_rejects_unsafe_or_truncated_uri();
     puts("termcore behavior tests passed");
     return 0;
 }
