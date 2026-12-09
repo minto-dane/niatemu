@@ -1,0 +1,58 @@
+#include "core/term.h"
+#include "render/render.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(condition) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "render smoke failure %s:%d: %s\n", __FILE__, __LINE__, #condition); \
+        return 1; \
+    } \
+} while (0)
+
+static size_t differing_pixels(const uint32_t *before, const uint32_t *after, size_t count)
+{
+    size_t differences = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (before[i] != after[i]) differences++;
+    }
+    return differences;
+}
+
+int main(void)
+{
+    TermConfig config = {
+        .columns = 20,
+        .rows = 4,
+        .max_columns = 40,
+        .max_rows = 10,
+        .scrollback_lines = 10,
+    };
+    TermError error = TERM_ERROR_NONE;
+    TermTerminal *terminal = term_new(&config, &error);
+    CHECK(terminal != NULL && error == TERM_ERROR_NONE);
+    TermRenderer *renderer = term_renderer_new(20, 4);
+    CHECK(renderer != NULL);
+
+    const char input[] = "e\xcc\x81";
+    CHECK(term_write(terminal, (const uint8_t *)input, strlen(input)) == strlen(input));
+    CHECK(term_renderer_draw(renderer, terminal));
+
+    size_t pixel_count = (size_t)term_renderer_pixel_width(renderer) * (size_t)term_renderer_pixel_height(renderer);
+    uint32_t *before = malloc(pixel_count * sizeof(uint32_t));
+    CHECK(before != NULL);
+    memcpy(before, term_renderer_pixels(renderer), pixel_count * sizeof(uint32_t));
+
+    size_t width_before = differing_pixels(before, term_renderer_pixels(renderer), pixel_count);
+    CHECK(width_before == 0);
+    term_renderer_draw_preedit(renderer, 0, 0, "\xe3\x81\x82\xe3\x81\x84");
+    size_t preedit_differences = differing_pixels(before, term_renderer_pixels(renderer), pixel_count);
+    CHECK(preedit_differences > 20);
+
+    free(before);
+    term_renderer_free(renderer);
+    term_free(terminal);
+    return 0;
+}

@@ -73,3 +73,7 @@ Implemented mode-sensitive behavior includes autowrap, insert mode, origin mode,
 Input is segmented with utf8proc grapheme-break state. A combining/ZWJ grapheme cluster occupies the cell of its base glyph rather than advancing the cursor independently. Composed clusters are interned in a bounded per-terminal table and referenced by wide-cell copies; the invariant checker compares exact reference counts across normal screen, alternate screen, and scrollback. Resource exhaustion is explicit and bounded: clusters longer than 16 scalars or beyond the 4096-entry table cannot be represented as composed clusters and must not cause unbounded allocation.
 
 East Asian Ambiguous width defaults to narrow and can be configured wide through `TermConfig`. Wide clusters occupy exactly two cells with a continuation cell; copy/paste reconstructs the original scalar sequence rather than a rendering approximation.
+
+## Keyboard and IME semantics
+
+Special keys are encoded by a pure key-encoding layer rather than ad-hoc UI string construction. Cursor keys follow normal/application mode, xterm modifier parameters are used for modified special keys, Shift-Tab uses `CSI Z`, and printable text reaches the PTY through validated UTF-8 text-input events. IME preedit text is never sent to the child process before commit; it is an overlay at the terminal cursor. The input area is reported to SDL so the platform IME can position candidate UI near the cursor.

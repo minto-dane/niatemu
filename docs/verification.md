@@ -41,3 +41,5 @@ meson test -C build-sanitize --print-errorlogs
 - Tests must not assert private helper call order or implementation details.
 - A regression test must fail on the broken revision when practical.
 - Coverage is evidence about what was exercised, not proof of correctness. Mutation testing and formal checks are planned because line coverage alone is weak evidence.
+
+Renderer smoke coverage is intentionally behavioral rather than pixel-hash based: it verifies that the real pixman/fcft pipeline changes output pixels for grapheme and preedit rendering without depending on a specific system font version. Exact glyph shape/font fallback remains environment-dependent and is not treated as a formally verified property.

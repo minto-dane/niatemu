@@ -1,3 +1,4 @@
+#include "core/input.h"
 #include "core/term.h"
 
 #include <stdio.h>
@@ -499,6 +500,29 @@ static void test_ambiguous_width_is_configurable(void)
     term_free(terminal);
 }
 
+static void check_key(TermKey key, uint8_t modifiers, bool application_cursor, const char *expected)
+{
+    uint8_t encoded[32] = {0};
+    size_t length = term_encode_key(key, modifiers, application_cursor, encoded, sizeof(encoded));
+    CHECK(length == strlen(expected));
+    CHECK(memcmp(encoded, expected, length) == 0);
+}
+
+static void test_key_encoding_is_xterm_compatible(void)
+{
+    check_key(TERM_KEY_UP, 0, false, "\x1b[A");
+    check_key(TERM_KEY_UP, 0, true, "\x1bOA");
+    check_key(TERM_KEY_LEFT, TERM_KEYMOD_SHIFT | TERM_KEYMOD_CTRL, false, "\x1b[1;6D");
+    check_key(TERM_KEY_HOME, TERM_KEYMOD_ALT, false, "\x1b[1;3H");
+    check_key(TERM_KEY_DELETE, TERM_KEYMOD_CTRL, false, "\x1b[3;5~");
+    check_key(TERM_KEY_TAB, TERM_KEYMOD_SHIFT, false, "\x1b[Z");
+    check_key(TERM_KEY_F1, 0, false, "\x1bOP");
+    check_key(TERM_KEY_F5, 0, false, "\x1b[15~");
+    check_key(TERM_KEY_F12, TERM_KEYMOD_ALT, false, "\x1b[24;3~");
+    check_key(TERM_KEY_ENTER, 0, false, "\r");
+    check_key(TERM_KEY_BACKSPACE, 0, false, "\x7f");
+}
+
 int main(void)
 {
     test_plain_text();
@@ -538,6 +562,7 @@ int main(void)
     test_grapheme_references_survive_grid_operations();
     test_control_sequence_breaks_grapheme_cluster();
     test_ambiguous_width_is_configurable();
+    test_key_encoding_is_xterm_compatible();
     puts("termcore behavior tests passed");
     return 0;
 }

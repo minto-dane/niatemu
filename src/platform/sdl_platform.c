@@ -1,3 +1,4 @@
+#include "core/input.h"
 #include "core/term.h"
 #include "platform/platform.h"
 #include "platform/pty_posix.h"
@@ -17,6 +18,13 @@
 #define MAX_ROWS 80u
 
 #define MAX_SELECTION_COPY_BYTES (1024u * 1024u)
+
+typedef struct ImeState {
+    bool active;
+    char text[512];
+    int32_t start;
+    int32_t length;
+} ImeState;
 
 typedef struct SelectionState {
     bool active;
@@ -38,40 +46,82 @@ static void write_bytes(PosixPty *pty, const void *bytes, size_t length)
 
 static void write_key(TermTerminal *terminal, PosixPty *pty, const SDL_KeyboardEvent *key)
 {
-    if ((key->mod & SDL_KMOD_CTRL) != 0) {
-        if (key->key >= SDLK_A && key->key <= SDLK_Z) {
-            uint8_t value = (uint8_t)(key->key - SDLK_A + 1u);
+    bool ctrl = (key->mod & SDL_KMOD_CTRL) != 0;
+    bool alt = (key->mod & SDL_KMOD_ALT) != 0;
+    bool shift = (key->mod & SDL_KMOD_SHIFT) != 0;
+
+    if (ctrl && key->key >= SDLK_A && key->key <= SDLK_Z) {
+        uint8_t value = (uint8_t)(key->key - SDLK_A + 1u);
+        if (alt) write_bytes(pty, "\x1b", 1);
+        write_bytes(pty, &value, 1);
+        return;
+    }
+    if (ctrl) {
+        uint8_t value = 0;
+        bool control = true;
+        if (key->key == SDLK_LEFTBRACKET) value = 27;
+        else if (key->key == SDLK_BACKSLASH) value = 28;
+        else if (key->key == SDLK_RIGHTBRACKET) value = 29;
+        else if (key->key == SDLK_CARET) value = 30;
+        else if (key->key == SDLK_UNDERSCORE) value = 31;
+        else if (key->key == SDLK_SPACE) value = 0;
+        else control = false;
+        if (control) {
+            if (alt) write_bytes(pty, "\x1b", 1);
             write_bytes(pty, &value, 1);
-            return;
-        }
-        if (key->key == SDLK_LEFTBRACKET) {
-            write_bytes(pty, "\x1b", 1);
             return;
         }
     }
 
-    bool application_cursor = (term_modes(terminal) & TERM_MODE_APPLICATION_CURSOR) != 0;
-    const char *sequence = NULL;
+    if (alt && !ctrl && key->key >= 0x20 && key->key <= 0x7e) {
+        uint8_t value = (uint8_t)key->key;
+        if (shift && value >= 'a' && value <= 'z') value = (uint8_t)(value - 'a' + 'A');
+        write_bytes(pty, "\x1b", 1);
+        write_bytes(pty, &value, 1);
+        return;
+    }
+
+    TermKey mapped;
     switch (key->key) {
     case SDLK_RETURN:
-    case SDLK_RETURN2: sequence = "\r"; break;
-    case SDLK_BACKSPACE: sequence = "\x7f"; break;
-    case SDLK_TAB: sequence = "\t"; break;
-    case SDLK_ESCAPE: sequence = "\x1b"; break;
-    case SDLK_UP: sequence = application_cursor ? "\x1bOA" : "\x1b[A"; break;
-    case SDLK_DOWN: sequence = application_cursor ? "\x1bOB" : "\x1b[B"; break;
-    case SDLK_RIGHT: sequence = application_cursor ? "\x1bOC" : "\x1b[C"; break;
-    case SDLK_LEFT: sequence = application_cursor ? "\x1bOD" : "\x1b[D"; break;
-    case SDLK_HOME: sequence = "\x1b[H"; break;
-    case SDLK_END: sequence = "\x1b[F"; break;
-    case SDLK_PAGEUP: sequence = "\x1b[5~"; break;
-    case SDLK_PAGEDOWN: sequence = "\x1b[6~"; break;
-    case SDLK_DELETE: sequence = "\x1b[3~"; break;
-    default: break;
+    case SDLK_RETURN2: mapped = TERM_KEY_ENTER; break;
+    case SDLK_BACKSPACE: mapped = TERM_KEY_BACKSPACE; break;
+    case SDLK_TAB: mapped = TERM_KEY_TAB; break;
+    case SDLK_ESCAPE: mapped = TERM_KEY_ESCAPE; break;
+    case SDLK_UP: mapped = TERM_KEY_UP; break;
+    case SDLK_DOWN: mapped = TERM_KEY_DOWN; break;
+    case SDLK_RIGHT: mapped = TERM_KEY_RIGHT; break;
+    case SDLK_LEFT: mapped = TERM_KEY_LEFT; break;
+    case SDLK_HOME: mapped = TERM_KEY_HOME; break;
+    case SDLK_END: mapped = TERM_KEY_END; break;
+    case SDLK_PAGEUP: mapped = TERM_KEY_PAGEUP; break;
+    case SDLK_PAGEDOWN: mapped = TERM_KEY_PAGEDOWN; break;
+    case SDLK_DELETE: mapped = TERM_KEY_DELETE; break;
+    case SDLK_INSERT: mapped = TERM_KEY_INSERT; break;
+    case SDLK_F1: mapped = TERM_KEY_F1; break;
+    case SDLK_F2: mapped = TERM_KEY_F2; break;
+    case SDLK_F3: mapped = TERM_KEY_F3; break;
+    case SDLK_F4: mapped = TERM_KEY_F4; break;
+    case SDLK_F5: mapped = TERM_KEY_F5; break;
+    case SDLK_F6: mapped = TERM_KEY_F6; break;
+    case SDLK_F7: mapped = TERM_KEY_F7; break;
+    case SDLK_F8: mapped = TERM_KEY_F8; break;
+    case SDLK_F9: mapped = TERM_KEY_F9; break;
+    case SDLK_F10: mapped = TERM_KEY_F10; break;
+    case SDLK_F11: mapped = TERM_KEY_F11; break;
+    case SDLK_F12: mapped = TERM_KEY_F12; break;
+    default: return;
     }
-    if (sequence != NULL) {
-        write_bytes(pty, sequence, strlen(sequence));
-    }
+
+    uint8_t modifiers = 0;
+    if (shift) modifiers |= TERM_KEYMOD_SHIFT;
+    if (alt) modifiers |= TERM_KEYMOD_ALT;
+    if (ctrl) modifiers |= TERM_KEYMOD_CTRL;
+    uint8_t encoded[32];
+    size_t length = term_encode_key(mapped, modifiers,
+                                    (term_modes(terminal) & TERM_MODE_APPLICATION_CURSOR) != 0,
+                                    encoded, sizeof(encoded));
+    write_bytes(pty, encoded, length);
 }
 
 static unsigned mouse_reporting_modes(TermTerminal *terminal)
@@ -293,10 +343,17 @@ static SDL_Texture *create_texture(SDL_Renderer *renderer, TermRenderer *term_re
                              term_renderer_pixel_height(term_renderer));
 }
 
-static void present(SDL_Renderer *sdl_renderer, SDL_Texture *texture, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection)
+static void present(SDL_Renderer *sdl_renderer, SDL_Texture *texture, TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime)
 {
     if (!term_renderer_draw_scrolled(renderer, terminal, scroll_offset)) {
         return;
+    }
+    if (ime != NULL && ime->active && scroll_offset == 0) {
+        TermCellPoint cursor = term_cursor(terminal);
+        term_renderer_draw_preedit(renderer,
+                                   (int)cursor.column * term_renderer_cell_width(renderer),
+                                   (int)cursor.row * term_renderer_cell_height(renderer),
+                                   ime->text);
     }
     (void)SDL_UpdateTexture(texture,
                             NULL,
@@ -388,6 +445,7 @@ int aegis_platform_run(int argc, char **argv)
     uint16_t previous_scrollback_count = term_scrollback_count(terminal);
     uint32_t mouse_buttons = 0;
     SelectionState selection = {0};
+    ImeState ime = {0};
     while (running) {
         SDL_Event event;
         bool have_event = SDL_WaitEventTimeout(&event, 8);
@@ -398,7 +456,20 @@ int aegis_platform_run(int argc, char **argv)
             if (event.type == SDL_EVENT_QUIT) {
                 running = false;
             } else if (event.type == SDL_EVENT_TEXT_INPUT) {
+                ime.active = false;
+                ime.text[0] = '\0';
                 write_bytes(&pty, event.text.text, strlen(event.text.text));
+                dirty = true;
+            } else if (event.type == SDL_EVENT_TEXT_EDITING) {
+                const char *editing = event.edit.text != NULL ? event.edit.text : "";
+                size_t length = strlen(editing);
+                if (length >= sizeof(ime.text)) length = sizeof(ime.text) - 1u;
+                memcpy(ime.text, editing, length);
+                ime.text[length] = '\0';
+                ime.start = event.edit.start;
+                ime.length = event.edit.length;
+                ime.active = length != 0;
+                dirty = true;
             } else if (event.type == SDL_EVENT_KEY_DOWN) {
                 bool shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
                 uint16_t page = term_rows(terminal) > 1 ? (uint16_t)(term_rows(terminal) - 1) : 1;
@@ -536,7 +607,17 @@ int aegis_platform_run(int argc, char **argv)
             running = false;
         }
         if (dirty && texture != NULL) {
-            present(sdl_renderer, texture, renderer, terminal, scroll_offset, &selection);
+            TermCellPoint cursor = term_cursor(terminal);
+            int cursor_x = (int)cursor.column * term_renderer_cell_width(renderer);
+            int cursor_y = (int)cursor.row * term_renderer_cell_height(renderer);
+            SDL_Rect input_area = {
+                .x = 0,
+                .y = cursor_y,
+                .w = term_renderer_pixel_width(renderer),
+                .h = term_renderer_cell_height(renderer),
+            };
+            (void)SDL_SetTextInputArea(window, &input_area, cursor_x);
+            present(sdl_renderer, texture, renderer, terminal, scroll_offset, &selection, &ime);
             dirty = false;
         }
     }

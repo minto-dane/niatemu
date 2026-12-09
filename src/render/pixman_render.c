@@ -5,6 +5,7 @@
 #include <pixman.h>
 
 #include <stdlib.h>
+#include <string.h>
 
 struct TermRenderer {
     struct fcft_font *font;
@@ -298,6 +299,56 @@ static void draw_cell_text(TermRenderer *renderer, const TermTerminal *terminal,
         int combining_x = x + (glyph != NULL && glyph->x >= 0 ? renderer->cell_width : 0);
         composite_glyph(renderer, foreground, glyph, combining_x, y);
     }
+}
+
+void term_renderer_draw_preedit(TermRenderer *renderer, int x, int y, const char *text)
+{
+    if (renderer == NULL || text == NULL || text[0] == '\0') {
+        return;
+    }
+    uint32_t scalars[256];
+    size_t count = 0;
+    TermUtf8Decoder decoder;
+    term_utf8_reset(&decoder);
+    for (const uint8_t *byte = (const uint8_t *)text; *byte != 0 && count < 256; byte++) {
+        uint32_t scalar = 0;
+        TermUtf8Result result = term_utf8_feed(&decoder, *byte, &scalar);
+        if (result == TERM_UTF8_SCALAR || result == TERM_UTF8_INVALID) {
+            scalars[count++] = scalar;
+        }
+    }
+    if (count == 0) {
+        return;
+    }
+
+    struct fcft_text_run *run = fcft_rasterize_text_run_utf32(renderer->font, count, scalars, FCFT_SUBPIXEL_NONE);
+    pixman_color_t foreground = rgb_color(0xff, 0xff, 0xff);
+    pixman_color_t background = rgb_color(0x30, 0x40, 0x68);
+    int advance_total = 0;
+    if (run != NULL) {
+        for (size_t i = 0; i < run->count; i++) {
+            if (run->glyphs[i] != NULL) advance_total += run->glyphs[i]->advance.x;
+        }
+    }
+    if (advance_total <= 0) advance_total = (int)count * renderer->cell_width;
+    fill_cell(renderer, x, y, advance_total + 2, renderer->cell_height, background);
+
+    int pen_x = x + 1;
+    if (run != NULL) {
+        for (size_t i = 0; i < run->count; i++) {
+            const struct fcft_glyph *glyph = run->glyphs[i];
+            composite_glyph(renderer, foreground, glyph, pen_x, y);
+            if (glyph != NULL) pen_x += glyph->advance.x > 0 ? glyph->advance.x : renderer->cell_width;
+        }
+        fcft_text_run_destroy(run);
+    } else {
+        for (size_t i = 0; i < count; i++) {
+            const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(renderer->font, scalars[i], FCFT_SUBPIXEL_NONE);
+            composite_glyph(renderer, foreground, glyph, pen_x, y);
+            pen_x += glyph != NULL && glyph->advance.x > 0 ? glyph->advance.x : renderer->cell_width;
+        }
+    }
+    fill_cell(renderer, x, y + renderer->cell_height - 2, advance_total + 2, 1, foreground);
 }
 
 bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset)

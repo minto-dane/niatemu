@@ -34,6 +34,7 @@ utf8proc = dependency('libutf8proc', required: true)
 termcore = static_library('termcore',
   [
     'src/core/grid.c',
+    'src/core/input.c',
     'src/core/parser.c',
     'src/core/terminal.c',
     'src/core/unicode.c',
@@ -85,6 +86,12 @@ if sdl3.found() and fcft.found() and pixman.found()
     dependencies: [termcore_dep, sdl3, fcft, pixman, util_lib],
     install: true,
   )
+  render_smoke = executable('render-smoke',
+    'tools/render_smoke.c',
+    'src/render/pixman_render.c',
+    dependencies: [termcore_dep, fcft, pixman],
+  )
+  test('renderer observable output', render_smoke)
 else
   message('GUI executable disabled: requires sdl3, fcft, and pixman-1')
 endif
