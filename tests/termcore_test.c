@@ -699,6 +699,29 @@ static void test_save_restore_restores_rendition_and_origin_mode(void)
     term_free(terminal);
 }
 
+static void test_private_mode_save_restore_and_report(void)
+{
+    TermTerminal *terminal = make_terminal(10, 4);
+    CHECK((term_modes(terminal) & TERM_MODE_AUTOWRAP) != 0);
+    write_text(terminal, "\x1b[?7s\x1b[?7l");
+    CHECK((term_modes(terminal) & TERM_MODE_AUTOWRAP) == 0);
+    write_text(terminal, "\x1b[?7r");
+    CHECK((term_modes(terminal) & TERM_MODE_AUTOWRAP) != 0);
+
+    write_text(terminal, "\x1b[?25s\x1b[?25l");
+    CHECK((term_modes(terminal) & TERM_MODE_CURSOR_VISIBLE) == 0);
+    write_text(terminal, "\x1b[?25r");
+    CHECK((term_modes(terminal) & TERM_MODE_CURSOR_VISIBLE) != 0);
+
+    write_text(terminal, "\x1b[?7$p\x1b[?999$p");
+    uint8_t output[128];
+    size_t length = term_take_output(terminal, output, sizeof(output));
+    const uint8_t expected[] = "\x1b[?7;1$y\x1b[?999;0$y";
+    CHECK(length == sizeof(expected) - 1);
+    CHECK(memcmp(output, expected, length) == 0);
+    term_free(terminal);
+}
+
 static void test_key_category_modifier_encoding(void)
 {
     uint8_t encoded[64];
@@ -915,6 +938,7 @@ int main(void)
     test_modify_other_keys_encoding();
     test_charset_locking_and_single_shifts();
     test_save_restore_restores_rendition_and_origin_mode();
+    test_private_mode_save_restore_and_report();
     test_key_category_modifier_encoding();
     test_xtmodkeys_key_categories_are_stateful();
     test_xtmodkeys_is_not_sgr_and_reports_state();

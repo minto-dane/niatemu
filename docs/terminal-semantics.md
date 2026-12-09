@@ -72,6 +72,10 @@ The parser consumes CSI/OSC/DCS/APC/PM/SOS sequences as bounded strings or param
 
 Implemented mode-sensitive behavior includes autowrap, insert mode, origin mode, application cursor keys, cursor visibility/style, focus reporting, bracketed paste, mouse reporting, configurable tab stops, and DEC special graphics. OSC title changes are bounded and sanitized; clipboard-writing OSC sequences are not implicitly trusted.
 
+## Private-mode persistence and reporting
+
+`CSI ? Ps s` (XTSAVE) and `CSI ? Ps r` (XTRESTORE) provide one-level persistence for the implemented boolean DEC private modes. Mode 1048 is intentionally excluded because it is a cursor save/restore action rather than persistent boolean state. Modes 47, 1047, and 1049 report the observable alternate-screen state. Mouse encodings remain mutually exclusive when a restored mode is enabled. `CSI ? Ps $ p` implements DECRQM using xterm's exact response form `CSI ? Ps ; Pm $ y`, where state 1 is set, 2 is reset, and 0 means unrecognized; permanently-set/reset states are not used because the implementation has no immutable runtime modes.
+
 ## Character set and shift semantics
 
 The core implements the VT locking shifts `SI`/`SO` (LS0/LS1), `ESC n`/`ESC o` (LS2/LS3), single shifts `ESC N`/`ESC O` (SS2/SS3), and four G-set designations using `ESC (`, `ESC )`, `ESC *`, and `ESC +`. DEC special graphics (`0`) and ASCII (`B`) are implemented; other national replacement character sets are consumed as unsupported designations rather than misinterpreted as ASCII. Because terminal input is UTF-8, the charset state applies to GL text bytes. GR/8-bit NRC behavior is outside the UTF-8 input model. A single shift affects exactly one subsequent GL printable scalar. Charset and locking-shift state is included in cursor save/restore state.

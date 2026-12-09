@@ -1217,12 +1217,9 @@ static void change_mouse_encoding_mode(TermTerminal *terminal, TermMode mode, bo
     terminal->modes |= (uint32_t)mode;
 }
 
-static void set_private_mode(TermTerminal *terminal, bool enabled)
+static void apply_private_mode(TermTerminal *terminal, uint16_t mode, bool enabled)
 {
-    unsigned count = terminal->parser.param_count == 0 ? 1u : terminal->parser.param_count;
-    for (unsigned i = 0; i < count; i++) {
-        uint16_t mode = param_raw(terminal, i);
-        switch (mode) {
+    switch (mode) {
         case 1:
             change_mode(terminal, TERM_MODE_APPLICATION_CURSOR, enabled);
             break;
@@ -1296,9 +1293,97 @@ static void set_private_mode(TermTerminal *terminal, bool enabled)
         case 2004:
             change_mode(terminal, TERM_MODE_BRACKETED_PASTE, enabled);
             break;
-        default:
-            break;
+    default:
+        break;
+    }
+}
+
+static const uint16_t xtsave_mode_table[TERM_XTSAVE_SLOTS] = {
+    1, 6, 7, 9, 25, 47, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004
+};
+
+static int private_mode_slot(uint16_t mode)
+{
+    for (unsigned index = 0; index < TERM_XTSAVE_SLOTS; index++) {
+        if (xtsave_mode_table[index] == mode) return (int)index;
+    }
+    return -1;
+}
+
+static bool private_mode_state(const TermTerminal *terminal, uint16_t mode, bool *enabled)
+{
+    uint32_t mask;
+    switch (mode) {
+    case 1: mask = (uint32_t)TERM_MODE_APPLICATION_CURSOR; break;
+    case 6: mask = (uint32_t)TERM_MODE_ORIGIN; break;
+    case 7: mask = (uint32_t)TERM_MODE_AUTOWRAP; break;
+    case 9: mask = (uint32_t)TERM_MODE_MOUSE_X10; break;
+    case 25: mask = (uint32_t)TERM_MODE_CURSOR_VISIBLE; break;
+    case 47:
+    case 1047:
+    case 1049:
+        *enabled = terminal->active_screen == TERM_SCREEN_ALTERNATE;
+        return true;
+    case 1000: mask = (uint32_t)TERM_MODE_MOUSE_CLICK; break;
+    case 1002: mask = (uint32_t)TERM_MODE_MOUSE_DRAG; break;
+    case 1003: mask = (uint32_t)TERM_MODE_MOUSE_ANY; break;
+    case 1004: mask = (uint32_t)TERM_MODE_FOCUS_EVENTS; break;
+    case 1005: mask = (uint32_t)TERM_MODE_MOUSE_UTF8; break;
+    case 1006: mask = (uint32_t)TERM_MODE_MOUSE_SGR; break;
+    case 1015: mask = (uint32_t)TERM_MODE_MOUSE_URXVT; break;
+    case 1016: mask = (uint32_t)TERM_MODE_MOUSE_PIXELS; break;
+    case 2004: mask = (uint32_t)TERM_MODE_BRACKETED_PASTE; break;
+    default: return false;
+    }
+    *enabled = (terminal->modes & mask) != 0;
+    return true;
+}
+
+static void save_private_modes(TermTerminal *terminal)
+{
+    unsigned count = terminal->parser.param_count == 0 ? 1u : terminal->parser.param_count;
+    for (unsigned i = 0; i < count; i++) {
+        int slot = private_mode_slot(param_raw(terminal, i));
+        bool enabled = false;
+        if (slot >= 0 && private_mode_state(terminal, param_raw(terminal, i), &enabled)) {
+            terminal->xt_saved_modes[slot] = enabled ? 1u : 0u;
         }
+    }
+}
+
+static void restore_private_modes(TermTerminal *terminal)
+{
+    unsigned count = terminal->parser.param_count == 0 ? 1u : terminal->parser.param_count;
+    for (unsigned i = 0; i < count; i++) {
+        uint16_t mode = param_raw(terminal, i);
+        int slot = private_mode_slot(mode);
+        if (slot >= 0) {
+            apply_private_mode(terminal, mode, terminal->xt_saved_modes[slot] != 0);
+        }
+    }
+}
+
+static void report_private_mode_state(TermTerminal *terminal)
+{
+    unsigned count = terminal->parser.param_count == 0 ? 1u : terminal->parser.param_count;
+    for (unsigned i = 0; i < count; i++) {
+        uint16_t mode = param_raw(terminal, i);
+        bool enabled = false;
+        unsigned state = private_mode_state(terminal, mode, &enabled) ? (enabled ? 1u : 2u) : 0u;
+        char response[48];
+        int length = snprintf(response, sizeof(response), "\x1b[?%u;%u$y",
+                              (unsigned)mode, state);
+        if (length > 0 && (size_t)length < sizeof(response)) {
+            terminal_queue_output(terminal, response);
+        }
+    }
+}
+
+static void set_private_mode(TermTerminal *terminal, bool enabled)
+{
+    unsigned count = terminal->parser.param_count == 0 ? 1u : terminal->parser.param_count;
+    for (unsigned i = 0; i < count; i++) {
+        apply_private_mode(terminal, param_raw(terminal, i), enabled);
     }
 }
 
@@ -1476,18 +1561,24 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             apply_sgr(terminal);
         }
         break;
-    case 'r': {
-        uint16_t top = param_or(terminal, 0, 1);
-        uint16_t bottom = param_or(terminal, 1, terminal->rows);
-        if (top < bottom && bottom <= terminal->rows) {
-            terminal->scroll_top = (uint16_t)(top - 1);
-            terminal->scroll_bottom = (uint16_t)(bottom - 1);
-            terminal->cursor = home_position(terminal);
-            terminal->wrap_pending = false;
+    case 'r':
+        if (terminal->parser.private_marker == '?') {
+            restore_private_modes(terminal);
+        } else {
+            uint16_t top = param_or(terminal, 0, 1);
+            uint16_t bottom = param_or(terminal, 1, terminal->rows);
+            if (top < bottom && bottom <= terminal->rows) {
+                terminal->scroll_top = (uint16_t)(top - 1);
+                terminal->scroll_bottom = (uint16_t)(bottom - 1);
+                terminal->cursor = home_position(terminal);
+                terminal->wrap_pending = false;
+            }
         }
         break;
-    }
-    case 's': terminal_save_cursor(terminal); break;
+    case 's':
+        if (terminal->parser.private_marker == '?') save_private_modes(terminal);
+        else terminal_save_cursor(terminal);
+        break;
     case 'u': terminal_restore_cursor(terminal); break;
     case 'c':
         if (terminal->parser.private_marker == '>') {
@@ -1503,6 +1594,12 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             else if (style == 5 || style == 6) terminal->cursor_style = TERM_CURSOR_BAR;
             else terminal->cursor_style = TERM_CURSOR_BLOCK;
             terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+        }
+        break;
+    case 'p':
+        if (terminal->parser.private_marker == '?' &&
+            terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == '$') {
+            report_private_mode_state(terminal);
         }
         break;
     case 'n':

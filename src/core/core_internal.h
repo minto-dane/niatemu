@@ -87,6 +87,8 @@ typedef struct TermSavedCursor {
     TermColor background;
 } TermSavedCursor;
 
+#define TERM_XTSAVE_SLOTS 17u
+
 struct TermTerminal {
     uint16_t columns;
     uint16_t rows;
@@ -119,6 +121,7 @@ struct TermTerminal {
     int8_t modify_key_modes[8];
     uint8_t modify_key_ignore[8];
     uint8_t format_key_modes[8];
+    uint8_t xt_saved_modes[TERM_XTSAVE_SLOTS];
     TermCursorStyle cursor_style;
     uint8_t gsets[4];
     uint8_t gl_charset;
