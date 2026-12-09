@@ -58,7 +58,7 @@ Unsupported but well-formed sequences must be consumed without corrupting later 
 
 ## Security exclusions for the first milestone
 
-Hyperlinks that launch external programs require explicit confirmation. Clipboard-writing OSC 52 is disabled by default and can be explicitly enabled with `osc52=enabled`; clipboard-reading OSC 52 queries are not implemented because they disclose user data to the child process. Image protocols, shell integration execution, and network access remain disabled until their trust boundaries are separately specified.
+Hyperlinks that launch external programs require explicit confirmation. Clipboard-writing OSC 52 is disabled by default and can be explicitly enabled with `osc52=enabled`; clipboard-reading OSC 52 queries are not implemented because they disclose user data to the child process. Image protocols (kitty direct medium, Sixel, iTerm2 inline) are implemented with pixel-data-only transfer — file-medium transfer is deliberately unsupported because terminal output must never cause the emulator itself to read the filesystem. Shell integration injection is opt-out (`shell_integration=disabled`) and writes integration scripts into a private 0700 runtime directory. Network access is not a terminal feature: remote shells run as ordinary child shell commands.
 
 ## Screen buffers and modes
 
