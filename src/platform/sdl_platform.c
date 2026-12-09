@@ -1667,24 +1667,61 @@ static void update_search(TermTerminal *terminal, SearchState *search, uint16_t 
     update_search_direction(terminal, search, scroll_offset, false, true);
 }
 
+static unsigned utf8_columns_of(const char *text, size_t byte_length)
+{
+    unsigned column = 0;
+    TermUtf8Decoder decoder;
+    term_utf8_reset(&decoder);
+    for (size_t position = 0; position < byte_length; position++) {
+        uint32_t scalar = 0;
+        TermUtf8Result result = term_utf8_feed(&decoder, (uint8_t)text[position], &scalar);
+        if (result != TERM_UTF8_SCALAR) continue;
+        int char_width = term_unicode_width(scalar);
+        column += char_width == 2 ? 2u : 1u;
+    }
+    return column;
+}
+
 static void render_search_overlay(TermRenderer *renderer,
                                   TermTerminal *terminal, const SearchState *search,
                                   uint16_t scroll_offset, int origin_x, int origin_y)
 {
-    if (!search->active || !search->match_valid) {
+    if (!search->active || search->query_length == 0) {
         return;
     }
     uint32_t scrollback = term_scrollback_count(terminal);
     uint32_t top = scrollback - scroll_offset;
-    if (search->match_line < top || search->match_line >= top + term_rows(terminal)) {
-        return;
+    int cell_width = term_renderer_cell_width(renderer);
+    int cell_height = term_renderer_cell_height(renderer);
+    enum { LINE_CAPACITY = 160 * 16 * 4 + 1 };
+    char line[LINE_CAPACITY];
+    uint32_t rows = term_rows(terminal);
+    uint32_t columns = term_columns(terminal);
+    for (uint32_t visible = 0; visible < rows; visible++) {
+        uint32_t logical = top + visible;
+        (void)term_line_copy_text(terminal, logical, (uint8_t *)line, sizeof(line));
+        const char *position = line;
+        unsigned matches = 0;
+        for (;;) {
+            const char *match = search_smart_strstr(position, search->query);
+            if (match == NULL || matches >= 16u) break;
+            size_t before = (size_t)(match - line);
+            unsigned start_column = utf8_columns_of(line, before);
+            unsigned query_columns = utf8_columns_of(match, strlen(search->query));
+            if (query_columns == 0) query_columns = 1;
+            if (start_column < columns) {
+                bool is_current = search->match_valid && logical == search->match_line;
+                term_renderer_blend_rect(renderer,
+                                         origin_x + (int)start_column * cell_width,
+                                         origin_y + (int)visible * cell_height,
+                                         (int)query_columns * cell_width,
+                                         cell_height,
+                                         220, 180, 40, is_current ? 140 : 55);
+            }
+            position = match + 1;
+            matches++;
+        }
     }
-    uint32_t row = search->match_line - top;
-    term_renderer_blend_rect(renderer, origin_x,
-                             origin_y + (int)row * term_renderer_cell_height(renderer),
-                             (int)term_columns(terminal) * term_renderer_cell_width(renderer),
-                             term_renderer_cell_height(renderer),
-                             220, 180, 40, 70);
 }
 
 static void normalized_selection(const SelectionState *selection,
