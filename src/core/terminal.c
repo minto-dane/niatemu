@@ -2911,8 +2911,10 @@ static void terminal_execute_window_report(TermTerminal *terminal)
                               (unsigned)terminal->rows, (unsigned)terminal->columns);
         if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
     } else if (operation == 21) {
-        int length = snprintf(response, sizeof(response), "\x1b]l%s\x1b\\", terminal->title);
-        if (length > 0 && (size_t)length < sizeof(response)) terminal_queue_output(terminal, response);
+        /* window title/iconlabel reports are never answered: the title is
+           attacker-controlled output state, so echoing it to the input stream
+           is the classic title-report injection primitive (cf. xterm
+           allowWindowOps, off by default; kitty does not answer either) */
     } else if (operation == 22) {
         uint16_t target = param_or(terminal, 1, 0);
         uint16_t slot = param_or(terminal, 2, 0);
