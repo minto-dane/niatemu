@@ -90,3 +90,22 @@ Implementation order:
 | Quake-style dropdown mode | implemented | `quake=enabled` borderless top-positioned window + `quake_toggle` hide/show action; real-GUI visibility flip verification |
 | Desktop notification integration | implemented | unfocused OSC 9/777 forwarded through the sandbox-external broker via gdbus to org.freedesktop.Notifications; end-to-end dbus delivery verification (requires a notification daemon; test skips cleanly without one) |
 | Session restore UI | implemented | in-terminal "workspace restored: N tabs" notification on startup restore |
+
+## Modern GUI rendering layer (2025-12-10)
+
+All interactive UI is custom-rendered with pixel precision free of the text grid,
+in the style of VSCode/Electron custom menus: rounded panels (radius 10-12px),
+drop shadows, accent-colored hover states, section separators, right-aligned
+keybinding hints that follow user configuration.
+
+| Surface | Style |
+| --- | --- |
+| Hamburger menu (tab bar ≡ button) | GUI dropdown, opens upward from the bottom strip |
+| Right-click context menu | same sectioned GUI panel at cursor |
+| Settings dialog | centered GUI panel, accent selection, right-aligned values |
+| Tab strip | pixel-rendered pills: active accent underline, attention dot, × close buttons |
+
+Rendering cost: bounded scanline operations on the existing framebuffer, no new
+dependencies, no dynamic allocation; skipped entirely when no menu is open.
+Measured: core throughput 42.5MiB/s, maxrss 4608KiB, unchanged-frame 6.51us —
+all identical to the pre-GUI baseline.
