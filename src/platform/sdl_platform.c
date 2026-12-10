@@ -2034,7 +2034,7 @@ static void control_server_publish_tabs(ControlServer *server,
 static int format_tab_item(char *destination, size_t capacity, bool active, bool attention,
                            unsigned index, const char *label)
 {
-    return snprintf(destination, capacity, "%c%c%u:%.46s ", active ? '*' : ' ',
+    return snprintf(destination, capacity, "%c%c%u:%.46s x ", active ? '*' : ' ',
                     attention ? '!' : ' ', index + 1u, label);
 }
 
@@ -2069,6 +2069,34 @@ static void format_tab_bar(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
     }
 }
 
+/* Move the tab containing from_pane left or right by repeatedly swapping with
+   its active neighbour, mirroring the key-driven move semantics. target_step
+   positive moves right, negative moves left. */
+static void move_tab_steps(TerminalTab tabs[PTY_HUB_MAX_SESSIONS], TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                           unsigned pane_index, int target_step)
+{
+    int direction = target_step > 0 ? 1 : -1;
+    int steps = target_step > 0 ? target_step : -target_step;
+    for (int step = 0; step < steps; step++) {
+        unsigned current_tab = active_tab_index(sessions, pane_index);
+        bool moved = false;
+        for (unsigned offset = 1; offset <= PTY_HUB_MAX_SESSIONS; offset++) {
+            unsigned candidate = direction > 0
+                ? (current_tab + offset) % PTY_HUB_MAX_SESSIONS
+                : (current_tab + PTY_HUB_MAX_SESSIONS - offset) % PTY_HUB_MAX_SESSIONS;
+            if (tabs[candidate].active) {
+                TerminalTab temporary = tabs[current_tab];
+                tabs[current_tab] = tabs[candidate];
+                tabs[candidate] = temporary;
+                reindex_tab_sessions(tabs, sessions);
+                moved = true;
+                break;
+            }
+        }
+        if (!moved) break;
+    }
+}
+
 static int tab_bar_hit(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
                        const TerminalTab tabs[PTY_HUB_MAX_SESSIONS], unsigned cell_column)
 {
@@ -2089,7 +2117,10 @@ static int tab_bar_hit(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
                                      title[0] != '\0' ? title : "shell");
         if (length <= 0) continue;
         size_t item_length = (size_t)length < sizeof(item) ? (size_t)length : sizeof(item) - 1u;
-        if (cell_column >= x && cell_column < x + item_length) return pane;
+        if (cell_column >= x && cell_column < x + item_length) {
+            bool on_close = (size_t)(cell_column - x) + 2u >= item_length;
+            return on_close ? pane + (int)PTY_HUB_MAX_SESSIONS : pane;
+        }
         x += (unsigned)item_length;
     }
     return -1;
@@ -2920,6 +2951,7 @@ int aegis_platform_run(int argc, char **argv)
     }
     int pending_switch = -1;
     bool pending_close = false;
+    bool close_after_switch = false;
     uint16_t content_columns = cfg_initial_columns;
     uint16_t content_rows = cfg_initial_rows;
     sync_all_tab_layouts(tabs, sessions, content_columns, content_rows);
@@ -2931,6 +2963,9 @@ int aegis_platform_run(int argc, char **argv)
     SessionUiState ui = sessions[0].ui;
     ContextMenu context_menu = {0};
     int divider_drag_node = -1;
+    int tab_drag_pane = -1;
+    int tab_drag_last_step = 0;
+    int tab_drag_start_cell = -1;
     bool scrollbar_dragging = false;
 #define scroll_offset ui.scroll_offset
 #define previous_scrollback_count ui.previous_scrollback_count
@@ -3570,15 +3605,44 @@ int aegis_platform_run(int argc, char **argv)
                 float mouse_x = event.button.x;
                 float mouse_y = event.button.y;
                 bool focus_click = false;
-                if (event.button.button == SDL_BUTTON_LEFT &&
+                if ((event.button.button == SDL_BUTTON_LEFT || event.button.button == SDL_BUTTON_MIDDLE) &&
                     mouse_y >= (float)(content_rows * (uint16_t)mouse_cell_h)) {
                     unsigned bar_column = (unsigned)(mouse_x / (float)mouse_cell_w);
-                    int hit_pane = tab_bar_hit(sessions, tabs, bar_column);
-                    if (hit_pane >= 0 && (unsigned)hit_pane != active_index) {
+                    int raw_hit = tab_bar_hit(sessions, tabs, bar_column);
+                    bool close_button_hit = raw_hit >= (int)PTY_HUB_MAX_SESSIONS;
+                    int hit_pane = close_button_hit ? raw_hit - (int)PTY_HUB_MAX_SESSIONS : raw_hit;
+                    if (hit_pane >= 0 && close_button_hit && event.button.button == SDL_BUTTON_LEFT) {
+                        if ((unsigned)hit_pane == active_index) {
+                            pending_close = true;
+                        } else {
+                            pending_switch = hit_pane;
+                            close_after_switch = true;
+                        }
+                        dirty = true;
+                        focus_click = true;
+                        goto skip_tab_switch;
+                    }
+                    if (hit_pane >= 0 && event.button.button == SDL_BUTTON_MIDDLE) {
+                        /* middle-click closes the tab: if it is not active, switch
+                           first and close once the switch lands */
+                        if ((unsigned)hit_pane == active_index) {
+                            pending_close = true;
+                        } else {
+                            pending_switch = hit_pane;
+                            close_after_switch = true;
+                        }
+                        dirty = true;
+                    } else if (hit_pane >= 0 && (unsigned)hit_pane != active_index) {
                         pending_switch = hit_pane;
                         dirty = true;
                     }
+                    if (hit_pane >= 0 && event.button.button == SDL_BUTTON_LEFT) {
+                        tab_drag_pane = hit_pane;
+                        tab_drag_last_step = 0;
+                        tab_drag_start_cell = (int)(mouse_x / (float)mouse_cell_w);
+                    }
                     focus_click = true;
+                skip_tab_switch:;
                 }
                 if (event.button.button == SDL_BUTTON_LEFT && mouse_y < (float)(content_rows * (uint16_t)mouse_cell_h)) {
                     unsigned clicked_tab = active_tab_index(sessions, active_index);
@@ -3673,6 +3737,9 @@ int aegis_platform_run(int argc, char **argv)
                 }
                 mouse_buttons |= 1u << event.button.button;
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                tab_drag_pane = -1;
+                tab_drag_last_step = 0;
+                tab_drag_start_cell = -1;
                 if (divider_drag_node >= 0) {
                     divider_drag_node = -1;
                     dirty = true;
@@ -3723,6 +3790,17 @@ int aegis_platform_run(int argc, char **argv)
                                 dirty = true;
                             }
                         }
+                    }
+                }
+                if (tab_drag_pane >= 0 && tab_drag_start_cell >= 0) {
+                    int mcw = term_renderer_cell_width(renderer);
+                    int cell_now = (int)(event.motion.x / (float)mcw);
+                    int step = (cell_now - tab_drag_start_cell) / 8;
+                    if (step != tab_drag_last_step) {
+                        int move = step - tab_drag_last_step;
+                        move_tab_steps(tabs, sessions, (unsigned)tab_drag_pane, move);
+                        tab_drag_last_step = step;
+                        dirty = true;
                     }
                 }
                 if (divider_drag_node >= 0) {
@@ -4064,6 +4142,10 @@ int aegis_platform_run(int argc, char **argv)
             active_index = (unsigned)pending_switch;
             sync_session_presentation(&presenter, window, renderer, sessions[active_index].terminal, content_columns, content_rows);
             dirty = true;
+            if (close_after_switch) {
+                close_after_switch = false;
+                pending_close = true;
+            }
         }
         pending_switch = -1;
     }
