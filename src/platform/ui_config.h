@@ -58,6 +58,7 @@ typedef enum UiAction {
     UI_ACTION_ZOOM_TOGGLE,
     UI_ACTION_THEME_TOGGLE,
     UI_ACTION_CONTRAST_CYCLE,
+    UI_ACTION_PROFILE_NEXT,
 } UiAction;
 
 typedef struct UiKeyBinding {
@@ -70,6 +71,22 @@ typedef struct UiKeyBinding {
 #define UI_KEY_MODIFIER_SHIFT 2u
 #define UI_KEY_MODIFIER_ALT 4u
 #define UI_MAX_KEYBINDINGS 40u
+
+#define UI_MAX_PROFILES 8u
+#define UI_PROFILE_NAME_LEN 32u
+
+typedef struct UiProfile {
+    char name[UI_PROFILE_NAME_LEN];
+    bool active;
+    bool has_theme;
+    char theme[32];
+    unsigned font_size;
+    char shell[256];
+    uint8_t foreground[3];
+    uint8_t background[3];
+    uint8_t palette[16][3];
+    bool has_colors;
+} UiProfile;
 
 typedef struct UiConfig {
     unsigned font_size;
@@ -97,6 +114,8 @@ typedef struct UiConfig {
     bool shell_integration;
     bool remote_control;
     float opacity;
+    UiProfile profiles[UI_MAX_PROFILES];
+    unsigned profile_count;
     UiKeyBinding keybindings[UI_MAX_KEYBINDINGS];
     unsigned keybinding_count;
 } UiConfig;

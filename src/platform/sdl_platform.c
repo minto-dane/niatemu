@@ -34,6 +34,7 @@
 #define INITIAL_COLUMNS 80u
 
 static unsigned g_dim_alpha = 60;
+static unsigned g_profile_index = 0;
 static unsigned g_pad_x = 0;
 static unsigned g_pad_y = 0;
 static uint16_t cfg_initial_columns = INITIAL_COLUMNS;
@@ -1156,6 +1157,7 @@ static const ContextMenuItem CONTEXT_MENU_ITEMS[] = {
     { "Export Scrollback", UI_ACTION_EXPORT_SCROLLBACK },
     { "Toggle Dark/Light Theme", UI_ACTION_THEME_TOGGLE },
     { "Cycle Minimum Contrast", UI_ACTION_CONTRAST_CYCLE },
+    { "Next Profile", UI_ACTION_PROFILE_NEXT },
 };
 
 #define CONTEXT_MENU_COUNT (sizeof(CONTEXT_MENU_ITEMS) / sizeof(CONTEXT_MENU_ITEMS[0]))
@@ -3410,6 +3412,22 @@ int aegis_platform_run(int argc, char **argv)
                     int delta = (key_action == UI_ACTION_RESIZE_PANE_WIDER || key_action == UI_ACTION_RESIZE_PANE_TALLER) ? 5 : -5;
                     if (leaf >= 0 && split_layout_adjust_ratio(&tabs[tab_index].layout, leaf, width, delta)) {
                         sync_tab_layout(tabs, tab_index, sessions, content_columns, content_rows);
+                        dirty = true;
+                    }
+                } else if (key_action == UI_ACTION_PROFILE_NEXT) {
+                    if (ui_config.profile_count > 0) {
+                        g_profile_index = (g_profile_index + 1u) % ui_config.profile_count;
+                        const UiProfile *profile = &ui_config.profiles[g_profile_index];
+                        if (profile->font_size >= 6u) ui_config.font_size = profile->font_size;
+                        if (profile->has_colors) {
+                            memcpy(ui_config.foreground, profile->foreground, sizeof(ui_config.foreground));
+                            memcpy(ui_config.background, profile->background, sizeof(ui_config.background));
+                            memcpy(ui_config.palette, profile->palette, sizeof(ui_config.palette));
+                        }
+                        apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                        &content_columns, &content_rows, ui_config.font_size);
+                        snprintf(notification, sizeof(notification), "profile: %s", profile->name);
+                        notification_frames = 24;
                         dirty = true;
                     }
                 } else if (key_action == UI_ACTION_THEME_TOGGLE) {

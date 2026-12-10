@@ -206,6 +206,7 @@ static bool parse_action(const char *text, UiAction *action)
         {"copy", UI_ACTION_COPY},
         {"theme_toggle", UI_ACTION_THEME_TOGGLE},
         {"contrast_cycle", UI_ACTION_CONTRAST_CYCLE},
+        {"profile_next", UI_ACTION_PROFILE_NEXT},
         {"paste", UI_ACTION_PASTE},
         {"prompt_previous", UI_ACTION_PROMPT_PREVIOUS},
         {"prompt_next", UI_ACTION_PROMPT_NEXT},
@@ -354,6 +355,66 @@ bool ui_config_load_file(UiConfig *config, const char *path)
             }
             valid = found;
             if (valid) ui_config_apply_theme(&parsed, value);
+        } else if (strncmp(key, "profile.", 8) == 0) {
+            /* profile.NAME.KEY syntax */
+            char pname[UI_PROFILE_NAME_LEN] = {0};
+            const char *rest = key + 8;
+            const char *dot = strchr(rest, '.');
+            valid = dot != NULL && (size_t)(dot - rest) < sizeof(pname);
+            UiProfile *profile = NULL;
+            if (valid) {
+                memcpy(pname, rest, (size_t)(dot - rest));
+                for (unsigned pi = 0; pi < parsed.profile_count; pi++) {
+                    if (parsed.profiles[pi].active && strcmp(parsed.profiles[pi].name, pname) == 0) {
+                        profile = &parsed.profiles[pi];
+                        break;
+                    }
+                }
+                if (profile == NULL && parsed.profile_count < UI_MAX_PROFILES) {
+                    profile = &parsed.profiles[parsed.profile_count++];
+                    memset(profile, 0, sizeof(*profile));
+                    profile->active = true;
+                    snprintf(profile->name, sizeof(profile->name), "%s", pname);
+                }
+                valid = profile != NULL;
+            }
+            if (valid) {
+                const char *sub = dot + 1;
+                if (strcmp(sub, "theme") == 0) {
+                    bool found = false;
+                    for (size_t ti = 0; ti < sizeof(UI_THEMES) / sizeof(UI_THEMES[0]); ti++) {
+                        if (strcmp(UI_THEMES[ti].name, value) == 0) {
+                            found = true;
+                            memcpy(profile->foreground, UI_THEMES[ti].foreground, sizeof(profile->foreground));
+                            memcpy(profile->background, UI_THEMES[ti].background, sizeof(profile->background));
+                            memcpy(profile->palette, UI_THEMES[ti].palette, sizeof(profile->palette));
+                            profile->has_colors = true;
+                        }
+                    }
+                    valid = found;
+                    if (valid) {
+                        profile->has_theme = true;
+                        snprintf(profile->theme, sizeof(profile->theme), "%s", value);
+                    }
+                } else if (strcmp(sub, "font_size") == 0) {
+                    valid = parse_unsigned(value, 6, 48, &profile->font_size);
+                } else if (strcmp(sub, "shell") == 0) {
+                    valid = strlen(value) < sizeof(profile->shell) && value[0] == '/';
+                    if (valid) snprintf(profile->shell, sizeof(profile->shell), "%s", value);
+                } else if (strcmp(sub, "foreground") == 0) {
+                    valid = parse_color(value, profile->foreground);
+                    profile->has_colors = true;
+                } else if (strcmp(sub, "background") == 0) {
+                    valid = parse_color(value, profile->background);
+                    profile->has_colors = true;
+                } else if (strncmp(sub, "color", 5) == 0) {
+                    unsigned cindex = 0;
+                    valid = parse_unsigned(sub + 5, 0, 15, &cindex) && parse_color(value, profile->palette[cindex]);
+                    profile->has_colors = true;
+                } else {
+                    valid = false;
+                }
+            }
         } else if (strcmp(key, "foreground") == 0) {
             valid = parse_color(value, parsed.foreground);
         } else if (strcmp(key, "background") == 0) {
