@@ -71,6 +71,59 @@ def main():
     # unterminated OSC/DCES sequences must not wedge state or leak
     check("unterminated-osc", b"\x1b]8;;http://a" + b"x" * 3000)
 
+    # ---- exhaustive reflection-safety proof ----
+    # attacker poisons every piece of settable state with a canary string,
+    # then EVERY known report query is fired; no response may ever contain
+    # the canary bytes. positive controls confirm legitimate queries still
+    # answer (so the sweep genuinely exercises the report paths).
+    canary = b"INJECT9x"
+    poison = (
+        b"\x1b]0;" + canary + b"\x07"   # title+icon
+        b"\x1b]1;" + canary + b"\x07"   # icon label
+        b"\x1b]2;" + canary + b"\x07"   # window title
+        b"\x1b]4;1;" + canary + b"\x07" # palette (invalid, must be rejected harmlessly)
+        b"\x1b]52;c;" + canary + b"\x07"
+    )
+    queries = {
+        "DA1": b"\x1b[c", "DA2": b"\x1b[>c", "DA3": b"\x1b[=c",
+        "DSR5": b"\x1b[5n", "DSR6-CPR": b"\x1b[6n",
+        "XTVERSION": b"\x1b[>0q",
+        "DECRQSS-SGR": b"\x1bP$qm\x1b\\",
+        "DECRQSS-invalid": b"\x1bP$qZZZ\x1b\\",
+        "xtgettcap-TN": b"\x1bP+q544e\x1b\\",
+        "xtgettcap-Co": b"\x1bP+q436f\x1b\\",
+        "OSC4-query": b"\x1b]4;1;?\x07",
+        "OSC10-query": b"\x1b]10;?\x07",
+        "OSC11-query": b"\x1b]11;?\x07",
+        "window-size-18t": b"\x1b[18t",
+        "window-size-19t": b"\x1b[19t",
+        "iconlabel-20t": b"\x1b[20t",
+        "title-21t": b"\x1b[21t",
+        "tabstop-report": b"\x1b[2$w",
+        "DECRQM": b"\x1b[?25$p",
+        "rect-checksum": b"\x1b[1;1;2;2;1;1;1#y",
+        "memory-checksum": b"\x1bP0#u\x1b\\",
+        "keymodes-report": b"\x1b[?0e",
+        "kitty-kb-query": b"\x1b[?u",
+    }
+    legit_answers = 0
+    for name, query in queries.items():
+        response, invariants = run_probe(probe, poison + query)
+        if response is None:
+            failures.append(f"sweep {name}: probe crashed")
+            continue
+        if not invariants:
+            failures.append(f"sweep {name}: invariant violation")
+            continue
+        if canary in response:
+            failures.append(f"sweep {name}: CANARY REFLECTED {response[:60]!r}")
+        if len(response) > 0:
+            legit_answers += 1
+    # positive control: the sweep must produce answers for capability queries,
+    # otherwise the test would pass vacuously
+    if legit_answers < 8:
+        failures.append(f"sweep vacuous: only {legit_answers} queries answered")
+
     if failures:
         for failure in failures:
             print("FAIL", failure)

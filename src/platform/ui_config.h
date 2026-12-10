@@ -61,6 +61,7 @@ typedef enum UiAction {
     UI_ACTION_PROFILE_NEXT,
     UI_ACTION_SETTINGS_TOGGLE,
     UI_ACTION_QUAKE_TOGGLE,
+    UI_ACTION_TAB_DETACH,
 } UiAction;
 
 typedef struct UiKeyBinding {

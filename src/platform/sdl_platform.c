@@ -1318,6 +1318,7 @@ typedef struct HamburgerMenu {
 static const HamburgerItem HAMBURGER_ITEMS[] = {
     { "New Tab", UI_ACTION_NEW_TAB },
     { "New Window", UI_ACTION_NEW_WINDOW },
+    { "Move Tab to New Window", UI_ACTION_TAB_DETACH },
     { "Close Tab", UI_ACTION_CLOSE_TAB },
     { NULL, UI_ACTION_NONE },
     { "Split Right", UI_ACTION_SPLIT_RIGHT },
@@ -1781,6 +1782,29 @@ static bool split_active_pane(TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
     sync_tab_layout(tabs, tab_index, sessions, content_columns, content_rows);
     *out_slot = slot;
     return true;
+}
+
+/* drop a session whose PTY ownership moved to another window: unlike
+   terminal_session_close this must not SIGHUP the child — the shell keeps
+   running attached to the same master fd now owned by the target window */
+static void terminal_session_release_ownership(TerminalSession *session, PtyHub *hub)
+{
+    if (!session->active) return;
+    paste_prompt_clear(&session->ui.paste_prompt);
+    session->active = false;
+    if (session->hub_slot >= 0) {
+        pty_hub_deactivate(hub, (unsigned)session->hub_slot);
+        session->hub_slot = -1;
+    }
+    if (session->pty.master >= 0) {
+        close(session->pty.master);
+        session->pty.master = -1;
+    }
+    session->pty.child = -1;
+    free(session->ui.selection.text);
+    session->ui.selection.text = NULL;
+    term_free(session->terminal);
+    session->terminal = NULL;
 }
 
 static void terminal_session_close(TerminalSession *session, PtyHub *hub)
@@ -3228,7 +3252,18 @@ int niatemu_platform_run(int argc, char **argv)
     url_broker_init(&url_broker);
     (void)url_broker_start(&url_broker);
     (void)argc;
-    const char *shell = argc > 1 ? argv[1] : getenv("SHELL");
+    int adopt_fd = -1;
+    const char *adopt_state = NULL;
+    const char *shell = getenv("SHELL");
+    for (int argi = 1; argi < argc; argi++) {
+        if (strncmp(argv[argi], "--adopt-fd=", 11) == 0) {
+            adopt_fd = atoi(argv[argi] + 11);
+        } else if (strncmp(argv[argi], "--adopt-state=", 14) == 0) {
+            adopt_state = argv[argi] + 14;
+        } else if (argv[argi][0] != '-') {
+            shell = argv[argi];
+        }
+    }
     if (shell == NULL) {
         shell = "/bin/sh";
     }
@@ -3333,7 +3368,14 @@ int niatemu_platform_run(int argc, char **argv)
     }
     PosixPty pty = {.master = -1, .child = -1};
     bool initial_spawned;
-    if (ui_config.serial_device[0] != '\0') {
+    if (adopt_fd >= 0) {
+        /* adopt mode: this window hosts a tab migrated from another window;
+           the PTY master fd was inherited from the spawning process and the
+           shell keeps running undisturbed */
+        pty.master = adopt_fd;
+        pty.child = -1;
+        initial_spawned = true;
+    } else if (ui_config.serial_device[0] != '\0') {
         initial_spawned = session_broker_available &&
             session_broker_spawn_serial(&session_broker, &pty, cfg_initial_columns, cfg_initial_rows, ui_config.serial_device);
         if (!initial_spawned) {
@@ -3484,6 +3526,40 @@ int niatemu_platform_run(int argc, char **argv)
     sessions[0].ui.previous_scrollback_epoch = term_scrollback_epoch(terminal);
     snprintf(sessions[0].fallback_working_directory, sizeof(sessions[0].fallback_working_directory),
              "%s", initial_working_directory);
+    if (adopt_state != NULL) {
+        int adopt_file = open(adopt_state, O_RDONLY);
+        if (adopt_file >= 0) {
+            char *serialized = malloc(1u << 20);
+            if (serialized != NULL) {
+                ssize_t adopt_length = read(adopt_file, serialized, (1u << 20) - 1u);
+                if (adopt_length > 0) {
+                    WorkspaceSnapshot adopt_snapshot;
+                    workspace_snapshot_init(&adopt_snapshot);
+                    if (workspace_snapshot_parse(&adopt_snapshot, serialized, (size_t)adopt_length)) {
+                        for (unsigned scan = 0; scan < WORKSPACE_MAX_PANES; scan++) {
+                            if (!adopt_snapshot.panes[scan].present) continue;
+                            workspace_replay_scrollback(terminal, &adopt_snapshot.panes[scan]);
+                            if (adopt_snapshot.panes[scan].working_directory[0] != '\0') {
+                                snprintf(sessions[0].fallback_working_directory,
+                                         sizeof(sessions[0].fallback_working_directory), "%s",
+                                         adopt_snapshot.panes[scan].working_directory);
+                            }
+                            break;
+                        }
+                        for (unsigned scan = 0; scan < WORKSPACE_MAX_TABS; scan++) {
+                            if (adopt_snapshot.tabs[scan].present && adopt_snapshot.tabs[scan].title[0] != '\0') {
+                                session_restore_title(&sessions[0], adopt_snapshot.tabs[scan].title);
+                                break;
+                            }
+                        }
+                    }
+                }
+                free(serialized);
+            }
+            close(adopt_file);
+        }
+        (void)unlink(adopt_state);
+    }
     if (has_restore_snapshot) {
         for (unsigned tab_slot = 0; tab_slot < WORKSPACE_MAX_TABS; tab_slot++) {
             if (!restore_snapshot.tabs[tab_slot].present) continue;
@@ -4012,6 +4088,90 @@ int niatemu_platform_run(int argc, char **argv)
                             executable_path[path_length] = '\0';
                             if (!session_broker_spawn_window(&session_broker, executable_path)) {
                                 fprintf(stderr, "failed to spawn new window\n");
+                            }
+                        }
+                    }
+                } else if (key_action == UI_ACTION_TAB_DETACH) {
+                    /* browser-style move-tab-to-new-window: serialize the tab,
+                       pass the live PTY master fd to a freshly spawned window,
+                       and drop the local copy without disturbing the shell */
+                    unsigned source_tab = active_tab_index(sessions, active_index);
+                    int pane = tab_active_pane(tabs, sessions, active_index);
+                    unsigned tab_count = 0;
+                    for (unsigned scan = 0; scan < PTY_HUB_MAX_SESSIONS; scan++) {
+                        if (tabs[scan].active) tab_count++;
+                    }
+                    if (pane < 0 || !tabs[source_tab].active || tabs[source_tab].layout.pane_count > 1) {
+                        fprintf(stderr, "tab detach supports single-pane tabs\n");
+                    } else if (!sessions[pane].active || sessions[pane].pty.master < 0) {
+                        fprintf(stderr, "no live session to detach\n");
+                    } else {
+                        WorkspaceSnapshot migration;
+                        workspace_snapshot_init(&migration);
+                        migration.tabs[0].present = true;
+                        migration.tabs[0].slot = 0;
+                        migration.panes[0].present = true;
+                        migration.panes[0].tab_slot = 0;
+                        migration.panes[0].pane_index = 0;
+                        char osc7_directory[1024];
+                        if (term_working_directory_copy(sessions[pane].terminal, osc7_directory, sizeof(osc7_directory)) != 0) {
+                            snprintf(migration.panes[0].working_directory, sizeof(migration.panes[0].working_directory),
+                                     "%s", osc7_directory);
+                        } else {
+                            snprintf(migration.panes[0].working_directory, sizeof(migration.panes[0].working_directory),
+                                     "%s", sessions[pane].fallback_working_directory);
+                        }
+                        workspace_capture_scrollback(sessions[pane].terminal, &migration.panes[0]);
+                        snprintf(migration.tabs[0].title, sizeof(migration.tabs[0].title), "%s",
+                                 term_title(sessions[pane].terminal));
+
+                        char state_path[256];
+                        snprintf(state_path, sizeof(state_path), "/tmp/niatemu-%u/detach-%ld-%u.state",
+                                 (unsigned)getuid(), (long)getpid(), source_tab);
+                        int state_fd = open(state_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                        bool serialized = state_fd >= 0 && workspace_snapshot_write_fd(state_fd, &migration);
+                        if (state_fd >= 0) close(state_fd);
+                        if (!serialized) {
+                            fprintf(stderr, "failed to serialize tab state for detach\n");
+                        } else {
+                            char executable_path[1024];
+                            ssize_t path_length = readlink("/proc/self/exe", executable_path, sizeof(executable_path) - 1u);
+                            if (path_length <= 0) {
+                                fprintf(stderr, "cannot resolve executable path for detach\n");
+                            } else {
+                                executable_path[path_length] = '\0';
+                                pid_t forked = fork();
+                                if (forked == 0) {
+                                    /* child: place the PTY master at a fixed fd number
+                                       without close-on-exec, then become a new window */
+                                    if (sessions[pane].pty.master != 245) {
+                                        (void)dup2(sessions[pane].pty.master, 245);
+                                    } else {
+                                        (void)fcntl(245, F_SETFD, 0);
+                                    }
+                                    execl(executable_path, executable_path, "--adopt-fd=245",
+                                          "--adopt-state", state_path, (char *)NULL);
+                                    _exit(127);
+                                }
+                                if (forked > 0) {
+                                    /* the new window owns the master now; drop our copy
+                                       without SIGHUP — the shell never notices */
+                                    terminal_session_release_ownership(&sessions[pane], &pty_hub);
+                                    tabs[source_tab].active = false;
+                                    tabs[source_tab].layout.pane_count = 0;
+                                    if (tab_count <= 1) {
+                                        running = false;
+                                    } else {
+                                        for (unsigned scan = 0; scan < PTY_HUB_MAX_SESSIONS; scan++) {
+                                            if (tabs[scan].active) {
+                                                pending_switch = (int)scan;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    fprintf(stderr, "fork failed for detach\n");
+                                }
                             }
                         }
                     }
