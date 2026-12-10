@@ -44,8 +44,8 @@ static int g_tab_hover = -1;
 static uint16_t cfg_initial_columns = INITIAL_COLUMNS;
 static uint16_t cfg_initial_rows = 24u;
 #define INITIAL_ROWS 24u
-#define MAX_COLUMNS 160u
-#define MAX_ROWS 80u
+#define MAX_COLUMNS 512u
+#define MAX_ROWS 256u
 
 #define MAX_SELECTION_COPY_BYTES (1024u * 1024u)
 
@@ -1424,6 +1424,24 @@ static void hamburger_geometry(int cell_height, int window_width,
     *out_y = cell_height + 2;
 }
 
+/* content-aware panel width: measure the longest label plus its keybinding
+   hint so labels are not needlessly truncated in reasonably sized windows */
+static int action_menu_natural_width(const UiConfig *config, int cell_width)
+{
+    int widest = 0;
+    for (unsigned index = 0; index < HAMBURGER_COUNT; index++) {
+        if (HAMBURGER_ITEMS[index].label == NULL) continue;
+        char keyhint[32];
+        hamburger_format_key(config, HAMBURGER_ITEMS[index].action, keyhint, sizeof(keyhint));
+        int hint_width = keyhint[0] != '\0' ? (int)strlen(keyhint) * cell_width : 0;
+        int label_width = (int)strlen(HAMBURGER_ITEMS[index].label) * cell_width;
+        int total = label_width + hint_width + 2 * HAMBURGER_ITEM_HPADDING + 26;
+        if (total > widest) widest = total;
+    }
+    if (widest < HAMBURGER_PANEL_WIDTH) widest = HAMBURGER_PANEL_WIDTH;
+    return widest;
+}
+
 /* Visible-item iteration for scrollable menu panels: items before `scroll`
    are skipped, and only items that fully fit inside `panel_height` are shown.
    Returns the pixel offset of `index` within the panel, or -1 when not visible. */
@@ -2366,16 +2384,35 @@ static void control_server_publish_tabs(ControlServer *server,
     control_server_publish_state(server, state);
 }
 
+/* browser-style adaptive tab width: the per-tab title cap shrinks when many
+   tabs compete for the strip so every tab stays visible and clickable */
+static unsigned g_tab_title_cap = 20u;
+
+static unsigned compute_tab_title_cap(const TerminalTab tabs[PTY_HUB_MAX_SESSIONS], unsigned available_cells)
+{
+    unsigned count = 0;
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        if (tabs[index].active) count++;
+    }
+    if (count == 0) return 20u;
+    /* per-tab overhead: marker(2) + index digits + ':' + close button ' x ' (3) */
+    unsigned overhead = 8u;
+    unsigned budget = available_cells / count;
+    if (budget <= overhead + 2u) return 2u;
+    unsigned cap = budget - overhead;
+    return cap > 20u ? 20u : cap;
+}
+
 static int format_tab_item(char *destination, size_t capacity, bool active, bool attention,
                            unsigned index, const char *label)
 {
-    /* Cap the visible title so a long title cannot monopolize the strip;
-       hit-testing derives widths from this same string, keeping them consistent. */
     char truncated[24];
-    (void)snprintf(truncated, sizeof(truncated), "%.20s", label);
-    if (strlen(label) > 20u) {
+    unsigned cap = g_tab_title_cap;
+    if (cap > 20u) cap = 20u;
+    (void)snprintf(truncated, sizeof(truncated), "%.*s", (int)cap, label);
+    if (strlen(label) > cap && cap > 0) {
         size_t len = strlen(truncated);
-        if (len + 3u < sizeof(truncated)) memcpy(truncated + len - 1u, "\xe2\x80\xa6", 4);
+        if (len + 3u < sizeof(truncated)) memcpy(truncated + (len > 0 ? len - 1u : 0), "\xe2\x80\xa6", 4);
     }
     return snprintf(destination, capacity, "%c%c%u:%.23s x ", active ? '*' : ' ',
                     attention ? '!' : ' ', index + 1u, truncated);
@@ -2676,8 +2713,28 @@ static bool present_frame(Presenter *presenter, TermRenderer *renderer)
             return false;
         }
         bool copied = SDL_BlitSurface(source, NULL, window_surface, NULL);
+        /* fill the sub-cell remainder strip at the right/bottom window edge
+         * with the terminal background so no uninitialized black shows */
+        int rw = (int)term_renderer_pixel_width(renderer);
+        int rh = (int)term_renderer_pixel_height(renderer);
+        if (copied && (window_surface->w > rw || window_surface->h > rh)) {
+            const uint32_t *px = term_renderer_pixels(renderer);
+            uint32_t v = px[0];
+            SDL_Color bg = {(uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v, 255};
+            if (window_surface->w > rw) {
+                SDL_Rect strip = {rw, 0, window_surface->w - rw, window_surface->h};
+                (void)SDL_FillSurfaceRect(window_surface, &strip,
+                                          SDL_MapSurfaceRGB(window_surface, bg.r, bg.g, bg.b));
+            }
+            if (window_surface->h > rh) {
+                SDL_Rect strip = {0, rh, rw, window_surface->h - rh};
+                (void)SDL_FillSurfaceRect(window_surface, &strip,
+                                          SDL_MapSurfaceRGB(window_surface, bg.r, bg.g, bg.b));
+            }
+        }
         SDL_DestroySurface(source);
-        return copied && SDL_UpdateWindowSurface(presenter->window);
+        bool updated = copied && SDL_UpdateWindowSurface(presenter->window);
+        return updated;
     }
 
     if (presenter->renderer == NULL || presenter->texture == NULL) {
@@ -2877,6 +2934,9 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         int strip_y = 0;
         int strip_w = term_renderer_pixel_width(renderer);
         term_renderer_blend_rect(renderer, 0, strip_y, strip_w, strip_h, 24, 26, 35, 255);
+        unsigned strip_cells = (unsigned)(strip_w / cell_width);
+        unsigned avail_cells = strip_cells > HAMBURGER_BUTTON_CELLS ? strip_cells - HAMBURGER_BUTTON_CELLS : 1u;
+        g_tab_title_cap = compute_tab_title_cap(tabs, avail_cells);
         unsigned active_tab = active_tab_index(sessions, active_index);
         unsigned cell_x = 0;
         for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
@@ -2940,6 +3000,15 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         int menu_x = 0, menu_y = 0, menu_width = 0;
         hamburger_geometry(cell_height, term_renderer_pixel_width(renderer), content_rows,
                            &menu_x, &menu_y, &menu_width);
+        if (ui_config != NULL) {
+            int natural_width = action_menu_natural_width(ui_config, cell_width);
+            if (natural_width > menu_width) {
+                menu_width = natural_width;
+                if (menu_width > term_renderer_pixel_width(renderer)) menu_width = term_renderer_pixel_width(renderer);
+                menu_x = term_renderer_pixel_width(renderer) - menu_width - 6;
+                if (menu_x < 0) menu_x = 0;
+            }
+        }
         int natural = hamburger_panel_height();
         int avail = term_renderer_pixel_height(renderer) - menu_y - 6;
         int panel_height = natural < avail ? natural : avail;
@@ -3306,7 +3375,7 @@ int niatemu_platform_run(int argc, char **argv)
     }
 
     Presenter presenter = {.window = window};
-    presenter.use_window_surface = SDL_GetWindowSurface(window) != NULL;
+    presenter.use_window_surface = getenv("NIATEMU_WINDOW_SURFACE") != NULL && SDL_GetWindowSurface(window) != NULL;
     if (!presenter.use_window_surface) {
         presenter.renderer = SDL_CreateRenderer(window, NULL);
         presenter.texture = presenter_create_texture(&presenter, renderer);
@@ -4226,7 +4295,57 @@ int niatemu_platform_run(int argc, char **argv)
                     dirty = true;
                     if (event.button.button == SDL_BUTTON_LEFT && hit >= 0 &&
                         HAMBURGER_ITEMS[hit].label != NULL) {
-                        (void)context_menu_push_action(&ui_config, HAMBURGER_ITEMS[hit].action);
+                        UiAction menu_action = HAMBURGER_ITEMS[hit].action;
+                        if (!context_menu_push_action(&ui_config, menu_action)) {
+                            /* no keybinding exists for this action: execute it
+                             * directly instead of dropping the menu click */
+                            if (menu_action == UI_ACTION_SETTINGS_TOGGLE) {
+                                settings_overlay.active = !settings_overlay.active;
+                                dirty = true;
+                            } else if (menu_action == UI_ACTION_THEME_TOGGLE) {
+                                for (unsigned channel = 0; channel < 3; channel++) {
+                                    uint8_t swap = ui_config.foreground[channel];
+                                    ui_config.foreground[channel] = ui_config.background[channel];
+                                    ui_config.background[channel] = swap;
+                                }
+                                apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                                &content_columns, &content_rows, ui_config.font_size);
+                                dirty = true;
+                            } else if (menu_action == UI_ACTION_CONTRAST_CYCLE) {
+                                unsigned current = ui_config.minimum_contrast_x10;
+                                ui_config.minimum_contrast_x10 = current <= 10u ? 45u : current <= 45u ? 70u : 10u;
+                                apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                                &content_columns, &content_rows, ui_config.font_size);
+                                dirty = true;
+                            } else if (menu_action == UI_ACTION_PROFILE_NEXT) {
+                                if (ui_config.profile_count > 0) {
+                                    g_profile_index = (g_profile_index + 1u) % ui_config.profile_count;
+                                    const UiProfile *profile = &ui_config.profiles[g_profile_index];
+                                    if (profile->font_size >= 6u) ui_config.font_size = profile->font_size;
+                                    if (profile->has_colors) {
+                                        memcpy(ui_config.foreground, profile->foreground, sizeof(ui_config.foreground));
+                                        memcpy(ui_config.background, profile->background, sizeof(ui_config.background));
+                                        memcpy(ui_config.palette, profile->palette, sizeof(ui_config.palette));
+                                    }
+                                    apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                                    &content_columns, &content_rows, ui_config.font_size);
+                                    snprintf(notification, sizeof(notification), "profile: %s", profile->name);
+                                    notification_frames = 24;
+                                    dirty = true;
+                                }
+                            } else if (menu_action == UI_ACTION_QUAKE_TOGGLE) {
+                                static bool quake_hidden_menu = false;
+                                if (quake_hidden_menu) {
+                                    (void)SDL_ShowWindow(window);
+                                    (void)SDL_RaiseWindow(window);
+                                    quake_hidden_menu = false;
+                                } else {
+                                    (void)SDL_HideWindow(window);
+                                    quake_hidden_menu = true;
+                                }
+                                dirty = true;
+                            }
+                        }
                     }
                     have_event = SDL_PollEvent(&event);
                     continue;
@@ -4241,7 +4360,57 @@ int niatemu_platform_run(int argc, char **argv)
                     dirty = true;
                     if (event.button.button == SDL_BUTTON_LEFT && hit >= 0 &&
                         HAMBURGER_ITEMS[hit].label != NULL) {
-                        (void)context_menu_push_action(&ui_config, HAMBURGER_ITEMS[hit].action);
+                        UiAction menu_action = HAMBURGER_ITEMS[hit].action;
+                        if (!context_menu_push_action(&ui_config, menu_action)) {
+                            /* no keybinding exists for this action: execute it
+                             * directly instead of dropping the menu click */
+                            if (menu_action == UI_ACTION_SETTINGS_TOGGLE) {
+                                settings_overlay.active = !settings_overlay.active;
+                                dirty = true;
+                            } else if (menu_action == UI_ACTION_THEME_TOGGLE) {
+                                for (unsigned channel = 0; channel < 3; channel++) {
+                                    uint8_t swap = ui_config.foreground[channel];
+                                    ui_config.foreground[channel] = ui_config.background[channel];
+                                    ui_config.background[channel] = swap;
+                                }
+                                apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                                &content_columns, &content_rows, ui_config.font_size);
+                                dirty = true;
+                            } else if (menu_action == UI_ACTION_CONTRAST_CYCLE) {
+                                unsigned current = ui_config.minimum_contrast_x10;
+                                ui_config.minimum_contrast_x10 = current <= 10u ? 45u : current <= 45u ? 70u : 10u;
+                                apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                                &content_columns, &content_rows, ui_config.font_size);
+                                dirty = true;
+                            } else if (menu_action == UI_ACTION_PROFILE_NEXT) {
+                                if (ui_config.profile_count > 0) {
+                                    g_profile_index = (g_profile_index + 1u) % ui_config.profile_count;
+                                    const UiProfile *profile = &ui_config.profiles[g_profile_index];
+                                    if (profile->font_size >= 6u) ui_config.font_size = profile->font_size;
+                                    if (profile->has_colors) {
+                                        memcpy(ui_config.foreground, profile->foreground, sizeof(ui_config.foreground));
+                                        memcpy(ui_config.background, profile->background, sizeof(ui_config.background));
+                                        memcpy(ui_config.palette, profile->palette, sizeof(ui_config.palette));
+                                    }
+                                    apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                                    &content_columns, &content_rows, ui_config.font_size);
+                                    snprintf(notification, sizeof(notification), "profile: %s", profile->name);
+                                    notification_frames = 24;
+                                    dirty = true;
+                                }
+                            } else if (menu_action == UI_ACTION_QUAKE_TOGGLE) {
+                                static bool quake_hidden_menu = false;
+                                if (quake_hidden_menu) {
+                                    (void)SDL_ShowWindow(window);
+                                    (void)SDL_RaiseWindow(window);
+                                    quake_hidden_menu = false;
+                                } else {
+                                    (void)SDL_HideWindow(window);
+                                    quake_hidden_menu = true;
+                                }
+                                dirty = true;
+                            }
+                        }
                     }
                     have_event = SDL_PollEvent(&event);
                     continue;

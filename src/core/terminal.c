@@ -393,6 +393,14 @@ static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint1
             ? (uint16_t)(old_cursor.column + 1u) : input[cursor_input_row].width;
     }
 
+    /* trailing empty rows beyond the cursor carry no information; dropping
+     * them prevents content being pushed into scrollback by meaningless
+     * blank rows when the screen shrinks */
+    while (input_count > cursor_input_row + 1u && input_count > 1u) {
+        const TermReflowRow *tail = &input[input_count - 1u];
+        if (tail->length != 0 || tail->wrapped != 0) break;
+        input_count--;
+    }
     uint32_t total_output_rows = reflow_measure(input, input_count, columns);
     uint32_t capacity_rows = (uint32_t)terminal->scrollback_limit + rows;
     uint32_t dropped_rows = total_output_rows > capacity_rows ? total_output_rows - capacity_rows : 0;
@@ -401,7 +409,10 @@ static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint1
     if (scrollback_rows > terminal->scrollback_limit) scrollback_rows = terminal->scrollback_limit;
     uint32_t visible_rows = remaining_rows - scrollback_rows;
     if (visible_rows > rows) visible_rows = rows;
-    uint16_t screen_start_row = (uint16_t)(rows - visible_rows);
+    /* top-anchor visible content: when the stream does not fill the screen,
+     * rows keep their existing positions instead of shifting to the bottom
+     * (matches xterm/kitty/foot behavior when the window grows). */
+    uint16_t screen_start_row = 0;
 
     size_t capacity = (size_t)terminal->max_columns * terminal->max_rows;
     TermCell *screen_copy = calloc(capacity, sizeof(TermCell));

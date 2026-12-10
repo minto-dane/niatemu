@@ -822,6 +822,12 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
                 fill_cell(renderer, x, y, renderer->cell_width, renderer->cell_height, default_background);
                 continue;
             }
+            if (cell->continuation) {
+                /* the width-2 cell at the previous column already painted
+                 * background and glyph across both cells; drawing anything
+                 * here would overwrite the right half of the wide glyph */
+                continue;
+            }
             int cell_pixel_width = renderer->cell_width * (cell->width == 2 ? 2 : 1);
 
             if (renderer->ligatures && shaped_run_candidate(terminal, cell) &&
