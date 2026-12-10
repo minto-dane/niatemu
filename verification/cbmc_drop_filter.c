@@ -7,8 +7,8 @@
 
 size_t drop_filter_text(const char *dropped, bool is_file, char *destination, size_t capacity);
 
-#define INPUT_CAP 48
-#define DEST_CAP 80
+#define INPUT_CAP 20
+#define DEST_CAP 28
 
 int main(void)
 {

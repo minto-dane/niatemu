@@ -2,3 +2,9 @@ build/
 vendor-src/
 .deps/
 *.log
+verification/coq/.Utf8Decoder.aux
+verification/coq/.lia.cache
+verification/coq/*.vo
+verification/coq/*.glob
+verification/coq/*.vos
+verification/coq/*.vok

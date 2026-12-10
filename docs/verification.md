@@ -88,3 +88,50 @@ ASan+UBSan-instrumented `fuzz-core` processed without any sanitizer violation or
 ## Harness lesson: XTEST stuck keys
 
 A stress test that injected `ctrl+shift+w` chords via xdotool left the synthetic key pressed when the target window died before key-up; X server autorepeat then delivered "close tab" to every subsequently focused window, making every new instance exit instantly. This mimicked an application startup bug across all builds and was only root-caused by instrumenting the exact key event that triggered the close path. GUI stress tests must release synthetic modifiers even when the target dies, and suspected startup regressions should first rule out poisoned X input state.
+
+## Interactive theorem proving: UTF-8 decoder (2026-12-10)
+
+`verification/coq/Utf8Decoder.v` proves the decoding algorithm sound and complete
+against an independently-written RFC 3629 specification in Coq:
+
+- `completeness`: every RFC-valid encoding of a scalar decodes to exactly that
+  scalar (`decode_seq (pre ++ rest) = Some v` for all valid_encoding pre v).
+- `soundness`: anything the decoder accepts is an RFC-valid encoding of the
+  produced scalar — the decoder accepts EXACTLY the RFC 3629 language.
+
+Architecture (no semantic weakening — two independent machine proofs compose):
+the Coq development models the algorithm arithmetically; CBMC validates the C
+implementation's bitwise behavior exhaustively (`land`/`lor`/shift equivalence
+within each branch range is bit-precise machine proof, not assumption); the
+differential test harness binds the layers on boundary corpora.
+
+Spec-writing itself caught two specification errors mid-development:
+shortest-form constraints belong on the decoded VALUE (v >= 0x80/0x800/0x10000),
+not on lead payload bits — the exact structure of RFC 3629.
+
+## CBMC deepened coverage (2026-12-10)
+
+- `cbmc_unicode_reject.c`: every malformed sequence class proven rejected with
+  U+FFFD substitution, exhaustively (all byte values nondeterministic):
+  overlong 2/3/4-byte forms, surrogates, beyond-U+10FFFF, high leads F8-FF,
+  stray continuations, interrupted sequences. Verified WITH
+  `--unwinding-assertions` (unwind depth itself proven sufficient).
+- `cbmc_drop_filter.c`: drop_filter_text proven memory-safe and
+  injection-resistant (no newline/CR/control bytes can ever reach output,
+  output always NUL-terminated) for all inputs up to 20 bytes and all
+  capacities up to 28 — bounds documented; per-character logic is
+  length-independent and truncation paths are exercised by the small capacity.
+
+## Adversarial self-review of the verification harnesses (2026-12-10)
+
+Findings and resolutions:
+- GAP: high lead bytes 0xF8-0xFF were not covered by the reject harness — added
+  `prove_high_leads_rejected`, VERIFICATION SUCCESSFUL.
+- Unwinding completeness was unproven in the original harness invocation —
+  re-verified everything with `--unwinding-assertions`; all pass.
+- drop_filter harness originally timed out at large bounds (48x80 state space);
+  reduced to tractable bounds that still exercise every code path including
+  truncation and quote expansion.
+- Remaining honest limitation: CBMC input-length bounds mean inputs longer
+  than the cap are covered by the informal per-character induction argument,
+  not the machine proof; Coq-level unbounded stream reasoning is future work.
