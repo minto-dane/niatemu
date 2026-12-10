@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
+import os
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+
+# test isolation: each test instance gets its own config/state directory so
+# session-restore state cannot leak between tests and multiply windows
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="niatemu-test-")
+
 from PIL import Image
 
 application = Path(sys.argv[1]).resolve()

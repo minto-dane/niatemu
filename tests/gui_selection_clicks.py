@@ -6,6 +6,11 @@ import time
 import tempfile
 from pathlib import Path
 
+# test isolation: each test instance gets its own config/state directory so
+# session-restore state cannot leak between tests and multiply windows
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="niatemu-test-")
+
+
 application = Path(sys.argv[1]).resolve()
 
 def activate_window(owner_pid):
