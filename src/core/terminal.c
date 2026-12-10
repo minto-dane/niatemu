@@ -3069,6 +3069,11 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
         }
         break;
     case 'q':
+        if (terminal->parser.private_marker == '>') {
+            /* XTVERSION */
+            terminal_queue_output(terminal, "\x1bP>|niatemu 1.0\x1b\\");
+            break;
+        }
         if (terminal->parser.intermediate_count == 1 && terminal->parser.intermediate[0] == ' ') {
             uint16_t style = param_or(terminal, 0, 0);
             if (style == 3 || style == 4) terminal->cursor_style = TERM_CURSOR_UNDERLINE;
@@ -4056,6 +4061,17 @@ void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t l
         }
     }
     (void)quiet;
+    if (action == 'q') {
+        /* query: report support so applications can detect kitty graphics */
+        char response[96];
+        unsigned id = image_id != 0 ? image_id : 0u;
+        int length_out = snprintf(response, sizeof(response),
+                                  "\x1b_Gi=%u;OK\x1b\\", id);
+        if (length_out > 0 && (size_t)length_out < sizeof(response)) {
+            terminal_queue_output(terminal, response);
+        }
+        return;
+    }
     if (action == 'd') {
         if (delete_target == 'a') {
             for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {

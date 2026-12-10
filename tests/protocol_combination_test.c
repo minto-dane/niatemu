@@ -175,8 +175,31 @@ static void test_reset_clears_modes_and_clipboard(void)
     term_free(terminal);
 }
 
+static void test_interop_responses(void)
+{
+    TermTerminal *terminal = make_term(20, 5);
+    /* XTVERSION query */
+    write_text(terminal, "\x1b[>0q");
+    uint8_t output[512];
+    size_t length = term_take_output(terminal, output, sizeof(output) - 1);
+    output[length] = 0;
+    CHECK(strstr((char *)output, "niatemu") != NULL);
+    /* kitty graphics query */
+    write_text(terminal, "\x1b_Gi=31,a=q\x1b\\");
+    length = term_take_output(terminal, output, sizeof(output) - 1);
+    output[length] = 0;
+    CHECK(strstr((char *)output, "Gi=31;OK") != NULL);
+    /* DA1 response present */
+    write_text(terminal, "\x1b[c");
+    length = term_take_output(terminal, output, sizeof(output) - 1);
+    output[length] = 0;
+    CHECK(length > 0);
+    term_free(terminal);
+}
+
 int main(void)
 {
+    test_interop_responses();
     test_image_scrolls_off_and_is_evicted();
     test_image_delete_all_and_by_id();
     test_alt_screen_preserves_image_isolation();
