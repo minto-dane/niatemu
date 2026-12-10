@@ -327,6 +327,12 @@ m_dep = cc.find_library('m', required: false)
       timeout: 15,
       is_parallel: false,
     )
+    test('real GUI tab detach migration',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_tab_detach.py', niatemu_term_exe.full_path()],
+      timeout: 30,
+      is_parallel: false,
+    )
     test('real GUI desktop notification',
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_desktop_notification.py', niatemu_term_exe.full_path()],
