@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix="aegis-attention-") as directory:
         control(["focus-tab", "0"])
         time.sleep(0.25)
         before = capture_bar(window, Path(directory) / "before.png")
-        control(["send-hex-tab", "1", "07"])
+        control(["send-text-tab", "1", "printf '\\007'\n"])
         deadline = time.time() + 2.0
         changed = False
         while time.time() < deadline:

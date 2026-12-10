@@ -78,23 +78,23 @@ with tempfile.TemporaryDirectory(prefix="aegis-hamburger-") as directory:
         time.sleep(0.5)
         x, y, w, h = geometry(window)
         # 1. Click the ≡ button at the right end of the tab bar row.
-        click(x + w - 15, y + h - 8)
+        click(x + w - 15, y + 8)
         time.sleep(0.5)
         shot = root / "open.png"
         capture(window, shot)
         # The panel background is rgb(30,32,42): thousands of pixels must be present.
-        panel_pixels = count_color(shot, 30, 32, 42, 6)
+        panel_pixels = count_color(shot, 32, 35, 46, 6)
         if panel_pixels < 2000:
             raise AssertionError(f"hamburger panel did not open (panel pixels: {panel_pixels})")
 
         # 2. Hover the first item: the accent highlight rgb(74,116,210) must appear.
         cell_h = h / 41.0
-        menu_top = int(y + h - cell_h - PANEL_HEIGHT - 2)
+        menu_top = int(y + cell_h + 2)
         subprocess.run(["xdotool", "mousemove", str(x + w - 140), str(menu_top + PANEL_PADDING + 12)], check=True)
         time.sleep(0.4)
         shot = root / "hover.png"
         capture(window, shot)
-        accent = count_color(shot, 74, 116, 210, 10)
+        accent = count_color(shot, 92, 138, 200, 10)
         if accent < 500:
             raise AssertionError(f"hover accent highlight missing (accent pixels: {accent})")
 
@@ -105,13 +105,13 @@ with tempfile.TemporaryDirectory(prefix="aegis-hamburger-") as directory:
         capture(window, shot)
         from PIL import Image
         image = Image.open(shot).convert("RGB")
-        bar = image.crop((0, image.size[1] - 16, image.size[0], image.size[1]))
+        bar = image.crop((0, 0, image.size[0], 16))
         data = bar.tobytes()
         bright = sum(1 for i in range(0, len(data) - 2, 3) if data[i] + data[i+1] + data[i+2] > 200)
         if bright < 100:
             raise AssertionError(f"tab bar did not gain a second tab (bright pixels: {bright})")
         # The panel must have closed after activation.
-        if count_color(shot, 30, 32, 42, 6) > 1500:
+        if count_color(shot, 32, 35, 46, 6) > 1500:
             raise AssertionError("hamburger panel stayed open after clicking an item")
     finally:
         process.terminate()

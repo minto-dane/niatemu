@@ -100,10 +100,22 @@ keybinding hints that follow user configuration.
 
 | Surface | Style |
 | --- | --- |
-| Hamburger menu (tab bar ≡ button) | GUI dropdown, opens upward from the bottom strip |
-| Right-click context menu | same sectioned GUI panel at cursor |
+| Hamburger menu (tab strip ≡ button) | GUI dropdown opening downward from the top strip; item-based scrolling with ▲/▼ indicators when the window is too small |
+| Right-click context menu | same sectioned GUI panel at cursor, same scrolling |
 | Settings dialog | centered GUI panel, accent selection, right-aligned values |
-| Tab strip | pixel-rendered pills: active accent underline, attention dot, × close buttons |
+| Tab strip (top) | pixel-rendered pills: active accent underline, hover highlight, attention dot, × close buttons |
+| Search bar | floating rounded prompt bar with accent label, bottom of the pane |
+| Paste / hyperlink confirmations | same floating prompt bar design |
+| Notification toast | bottom-right floating rounded toast |
+| Unicode input | floating panel showing the U+hex accumulation |
+| Close confirmation | centered modal-style panel with warning colors |
+| URL hints | small rounded accent badges with dark letters |
+
+Design tokens are centralized in sdl_platform.c (UI_PANEL_COLOR, UI_ACCENT_COLOR,
+UI_TEXT_PRIMARY/SECONDARY, UI_SEPARATOR_COLOR): every interactive surface shares the
+same muted, low-saturation visual language. The default terminal palette was refined
+from legacy VGA primaries to a muted palette on a soft blue-grey background (#181a21),
+with 6x4px default content padding.
 
 Rendering cost: bounded scanline operations on the existing framebuffer, no new
 dependencies, no dynamic allocation; skipped entirely when no menu is open.

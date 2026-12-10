@@ -37,6 +37,7 @@ static unsigned g_dim_alpha = 60;
 static unsigned g_profile_index = 0;
 static unsigned g_pad_x = 0;
 static unsigned g_pad_y = 0;
+static int g_tab_hover = -1;
 static uint16_t cfg_initial_columns = INITIAL_COLUMNS;
 static uint16_t cfg_initial_rows = 24u;
 #define INITIAL_ROWS 24u
@@ -1307,6 +1308,7 @@ typedef struct {
     float x;
     float y;
     int hover;
+    unsigned scroll;
 } ContextMenu;
 
 typedef struct HamburgerItem {
@@ -1317,6 +1319,7 @@ typedef struct HamburgerItem {
 typedef struct HamburgerMenu {
     bool active;
     int hover;
+    unsigned scroll;
 } HamburgerMenu;
 
 /* Clean sectioned layout: NULL label renders as a thin separator line. */
@@ -1399,15 +1402,6 @@ static void hamburger_format_key(const UiConfig *config, UiAction action, char *
 #define HAMBURGER_PANEL_PADDING 5
 #define HAMBURGER_ITEM_HPADDING 14
 
-static int hamburger_item_offset(unsigned index)
-{
-    int offset = HAMBURGER_PANEL_PADDING;
-    for (unsigned scan = 0; scan < index; scan++) {
-        offset += HAMBURGER_ITEMS[scan].label == NULL ? HAMBURGER_SEPARATOR_HEIGHT : HAMBURGER_ITEM_HEIGHT;
-    }
-    return offset;
-}
-
 static int hamburger_panel_height(void)
 {
     int height = HAMBURGER_PANEL_PADDING;
@@ -1425,23 +1419,55 @@ static void hamburger_geometry(int cell_height, int window_width,
     *out_width = width;
     *out_x = window_width - width - 6;
     if (*out_x < 0) *out_x = 0;
-    /* The tab bar is the bottom row, so the menu opens upward from it. */
-    *out_y = (int)content_rows * cell_height - hamburger_panel_height() - 2;
-    if (*out_y < 0) *out_y = 0;
+    /* The tab strip is the top row, so the menu opens downward beneath it. */
+    (void)content_rows;
+    *out_y = cell_height + 2;
+}
+
+/* Visible-item iteration for scrollable menu panels: items before `scroll`
+   are skipped, and only items that fully fit inside `panel_height` are shown.
+   Returns the pixel offset of `index` within the panel, or -1 when not visible. */
+static int menu_visible_item_offset(unsigned index, unsigned scroll, int panel_height)
+{
+    int offset = HAMBURGER_PANEL_PADDING;
+    for (unsigned scan = scroll; scan < HAMBURGER_COUNT; scan++) {
+        int item_height = HAMBURGER_ITEMS[scan].label == NULL ? HAMBURGER_SEPARATOR_HEIGHT : HAMBURGER_ITEM_HEIGHT;
+        if (offset + item_height > panel_height - HAMBURGER_PANEL_PADDING) return -1;
+        if (scan == index) return offset;
+        offset += item_height;
+    }
+    return -1;
+}
+
+/* Largest scroll position that still shows the final items, used to clamp. */
+static bool menu_more_below(unsigned scroll, int panel_height)
+{
+    int offset = HAMBURGER_PANEL_PADDING;
+    for (unsigned scan = scroll; scan < HAMBURGER_COUNT; scan++) {
+        int item_height = HAMBURGER_ITEMS[scan].label == NULL ? HAMBURGER_SEPARATOR_HEIGHT : HAMBURGER_ITEM_HEIGHT;
+        if (offset + item_height > panel_height - HAMBURGER_PANEL_PADDING) return true;
+        offset += item_height;
+    }
+    return false;
 }
 
 static int hamburger_hit(const HamburgerMenu *menu, int cell_width, int cell_height, int window_width,
-                         unsigned content_rows, float px, float py)
+                         unsigned content_rows, float px, float py, int pixel_height)
 {
     if (!menu->active) return -1;
     (void)cell_width;
     int x = 0, y = 0, width = 0;
     hamburger_geometry(cell_height, window_width, content_rows, &x, &y, &width);
     if ((int)px < x || (int)px >= x + width) return -1;
+    int natural = hamburger_panel_height();
+    int avail = pixel_height - y - 6;
+    int panel_height = natural < avail ? natural : avail;
+    if (panel_height < HAMBURGER_PANEL_PADDING * 2 + HAMBURGER_ITEM_HEIGHT) return -1;
     int local_y = (int)py - y;
-    if (local_y < 0 || local_y >= hamburger_panel_height()) return -1;
-    for (unsigned index = 0; index < HAMBURGER_COUNT; index++) {
-        int item_y = hamburger_item_offset(index);
+    if (local_y < 0 || local_y >= panel_height) return -1;
+    for (unsigned index = menu->scroll; index < HAMBURGER_COUNT; index++) {
+        int item_y = menu_visible_item_offset(index, menu->scroll, panel_height);
+        if (item_y < 0) break;
         int item_height = HAMBURGER_ITEMS[index].label == NULL ? HAMBURGER_SEPARATOR_HEIGHT : HAMBURGER_ITEM_HEIGHT;
         if (local_y >= item_y && local_y < item_y + item_height) return (int)index;
     }
@@ -1482,10 +1508,14 @@ static int context_menu_hit(const ContextMenu *menu, int cell_width, int cell_he
     if (!context_menu_geometry(menu, cell_width, cell_height, pixel_width, pixel_height,
                                &x, &y, &width, &row_height)) return -1;
     if (px < (float)x || px >= (float)(x + width)) return -1;
+    int natural = hamburger_panel_height();
+    int avail = pixel_height - y - 4;
+    int panel_height = natural < avail ? natural : avail;
     int local_y = (int)py - y;
-    if (local_y < 0 || local_y >= hamburger_panel_height()) return -1;
-    for (unsigned index = 0; index < HAMBURGER_COUNT; index++) {
-        int item_y = hamburger_item_offset(index);
+    if (local_y < 0 || local_y >= panel_height) return -1;
+    for (unsigned index = menu->scroll; index < HAMBURGER_COUNT; index++) {
+        int item_y = menu_visible_item_offset(index, menu->scroll, panel_height);
+        if (item_y < 0) break;
         int item_height = HAMBURGER_ITEMS[index].label == NULL ? HAMBURGER_SEPARATOR_HEIGHT : HAMBURGER_ITEM_HEIGHT;
         if (local_y >= item_y && local_y < item_y + item_height) return (int)index;
     }
@@ -1522,7 +1552,7 @@ static bool scrollbar_hit(TerminalSession sessions[PTY_HUB_MAX_SESSIONS], Termin
     for (unsigned index = 0; index < count; index++) {
         if (rects[index].pane != (int)active_index) continue;
         int origin_x = (int)rects[index].column * cell_width + (int)g_pad_x;
-        int origin_y = (int)rects[index].row * cell_height + (int)g_pad_y;
+        int origin_y = (int)rects[index].row * cell_height + (int)g_pad_y + cell_height;
         int pane_width = (int)rects[index].columns * cell_width;
         int pane_height = (int)rects[index].rows * cell_height;
         int track_x = origin_x + pane_width - 5;
@@ -1736,7 +1766,8 @@ static void active_pane_mouse_origin(TermRenderer *renderer,
     if (active_pane_rect(tabs, sessions, active_index,
                          content_columns, content_rows, &rect)) {
         *origin_x = (float)((int)rect.column * term_renderer_cell_width(renderer)) + (float)g_pad_x;
-        *origin_y = (float)((int)rect.row * term_renderer_cell_height(renderer)) + (float)g_pad_y;
+        *origin_y = (float)((int)rect.row * term_renderer_cell_height(renderer)) + (float)g_pad_y +
+                    (float)term_renderer_cell_height(renderer);
     } else {
         *origin_x = 0.0f;
         *origin_y = 0.0f;
@@ -2326,37 +2357,6 @@ static int format_tab_item(char *destination, size_t capacity, bool active, bool
                     attention ? '!' : ' ', index + 1u, label);
 }
 
-static void format_tab_bar(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
-                           const TerminalTab tabs[PTY_HUB_MAX_SESSIONS], unsigned active_index,
-                           char *destination, size_t capacity)
-{
-    if (capacity == 0) return;
-    size_t used = 0;
-    destination[0] = '\0';
-    unsigned active_tab = active_tab_index(sessions, active_index);
-    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
-        if (!tabs[index].active) continue;
-        int pane = tab_active_pane(tabs, sessions, index);
-        if (pane < 0) continue;
-        char item[72];
-        const char *title = term_title(sessions[pane].terminal);
-        bool attention = false;
-        for (unsigned node = 0; node < SPLIT_LAYOUT_MAX_NODES; node++) {
-            int leaf_pane = tabs[index].layout.nodes[node].pane;
-            if (tabs[index].layout.nodes[node].active && leaf_pane >= 0 &&
-                (unsigned)leaf_pane < PTY_HUB_MAX_SESSIONS && sessions[leaf_pane].ui.attention) attention = true;
-        }
-        int length = format_tab_item(item, sizeof(item), index == active_tab, attention, index,
-                                     title[0] != '\0' ? title : "shell");
-        if (length <= 0) continue;
-        size_t item_length = (size_t)length < sizeof(item) ? (size_t)length : sizeof(item) - 1u;
-        if (used + item_length >= capacity) break;
-        memcpy(destination + used, item, item_length);
-        used += item_length;
-        destination[used] = '\0';
-    }
-}
-
 /* Move the tab containing from_pane left or right by repeatedly swapping with
    its active neighbour, mirroring the key-driven move semantics. target_step
    positive moves right, negative moves left. */
@@ -2444,11 +2444,39 @@ static void url_hints_scan(TermTerminal *terminal, uint16_t scroll_offset, UrlHi
     if (state->count == 0) state->active = false;
 }
 
+/* Shared design tokens for the GUI layer: clean muted panel surfaces, a calm
+   blue accent, generous padding. Every interactive surface (menus, dialogs,
+   toasts, prompt bars) uses these so the visual language stays coherent. */
+#define UI_PANEL_COLOR 32, 35, 46
+#define UI_PANEL_RADIUS 10
+#define UI_ACCENT_COLOR 92, 138, 200
+#define UI_TEXT_PRIMARY 226, 229, 236
+#define UI_TEXT_SECONDARY 148, 154, 170
+#define UI_SEPARATOR_COLOR 64, 68, 84
+
+/* Floating prompt bar: rounded panel with a soft shadow, an accent-colored
+   label on the left and primary-colored message text. Used for the search bar,
+   paste/hyperlink confirmations and notification toasts. */
+static void draw_prompt_bar(TermRenderer *renderer, int x, int y, int width,
+                            const char *label, const char *text, int cell_height)
+{
+    int height = cell_height + 12;
+    term_renderer_draw_shadow_box(renderer, x, y, width, height, 8);
+    term_renderer_fill_rounded_rect(renderer, x, y, width, height, 8, UI_PANEL_COLOR, 245);
+    int text_y = y + 6;
+    int cursor_x = x + 14;
+    if (label != NULL && label[0] != '\0') {
+        term_renderer_draw_text(renderer, cursor_x, text_y, label, UI_ACCENT_COLOR);
+        cursor_x += ((int)strlen(label) + 1) * 7;
+    }
+    term_renderer_draw_text(renderer, cursor_x, text_y, text, UI_TEXT_PRIMARY);
+}
+
 static void draw_pane_frame(TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset,
                             const SelectionState *selection, const ImeState *ime, const SearchState *search,
                             const HyperlinkPrompt *hyperlink_prompt, const PastePrompt *paste_prompt,
                             const UrlHintState *url_hints, const ViState *vi, const char *notification,
-                            const char *tab_bar, int origin_x, int origin_y, uint16_t frame_rows,
+                            int origin_x, int origin_y,
                             bool active_overlays)
 {
     if (!term_renderer_draw_scrolled_viewport(renderer, terminal, scroll_offset, origin_x, origin_y)) {
@@ -2461,15 +2489,18 @@ static void draw_pane_frame(TermRenderer *renderer, TermTerminal *terminal, uint
     int cursor_pixel_x = origin_x + (int)cursor.column * cell_width;
     int cursor_pixel_y = origin_y + (int)cursor.row * cell_height;
     int pane_width = (int)term_columns(terminal) * cell_width;
+    int prompt_y = origin_y + (int)term_rows(terminal) * cell_height - cell_height - 16;
+    int prompt_width = pane_width - 16;
+    if (prompt_width > 520) prompt_width = 520;
+    if (prompt_width < 120) prompt_width = pane_width;
     if (ime != NULL && ime->active && scroll_offset == 0) {
         term_renderer_draw_preedit(renderer, cursor_pixel_x, cursor_pixel_y, ime->text);
     }
     if (search != NULL && search->active) {
         char line[320];
-        int length = snprintf(line, sizeof(line), "Search: %s", search->query);
+        int length = snprintf(line, sizeof(line), "%s", search->query);
         if (length > 0) {
-            term_renderer_draw_preedit(renderer, origin_x,
-                                       origin_y + (int)(term_rows(terminal) - 1u) * cell_height, line);
+            draw_prompt_bar(renderer, origin_x + 8, prompt_y, prompt_width, "search", line, cell_height);
         }
     }
     if (ime != NULL && scroll_offset == 0) {
@@ -2485,45 +2516,39 @@ static void draw_pane_frame(TermRenderer *renderer, TermTerminal *terminal, uint
         }
     }
     if (hyperlink_prompt != NULL && hyperlink_prompt->active) {
-        int row = origin_y + (int)(term_rows(terminal) - 1u) * cell_height;
-        term_renderer_blend_rect(renderer, origin_x, row, pane_width, cell_height, 20, 50, 90, 190);
         char line[320];
-        int length = snprintf(line, sizeof(line), "Open hyperlink? [y/N] %s", hyperlink_prompt->uri);
+        int length = snprintf(line, sizeof(line), "%s  [y/N]", hyperlink_prompt->uri);
         if (length > 0) {
-            term_renderer_draw_preedit(renderer, origin_x, row, line);
+            draw_prompt_bar(renderer, origin_x + 8, prompt_y, prompt_width, "open link", line, cell_height);
         }
-    }
-    if (tab_bar != NULL && tab_bar[0] != '\0') {
-        int row = (int)frame_rows * cell_height;
-        term_renderer_blend_rect(renderer, 0, row,
-                                 term_renderer_pixel_width(renderer), cell_height,
-                                 22, 22, 28, 255);
-        term_renderer_draw_preedit(renderer, 0, row, tab_bar);
     }
     if (paste_prompt != NULL && paste_prompt->active) {
         char line[128];
-        int length = snprintf(line, sizeof(line), "Paste %u lines? [y/N]", paste_prompt->lines);
+        int length = snprintf(line, sizeof(line), "%u lines  [y/N]", paste_prompt->lines);
         if (length > 0) {
-            int row = origin_y + (int)(term_rows(terminal) - 1u) * cell_height;
-            term_renderer_blend_rect(renderer, origin_x, row, pane_width, cell_height, 40, 48, 80, 220);
-            term_renderer_draw_preedit(renderer, origin_x, row, line);
+            draw_prompt_bar(renderer, origin_x + 8, prompt_y, prompt_width, "paste", line, cell_height);
         }
     }
     if (url_hints != NULL && url_hints->active) {
         for (unsigned index = 0; index < url_hints->count; index++) {
             char label[2] = {url_hints->entries[index].label, '\0'};
-            term_renderer_draw_preedit(renderer,
-                origin_x + (int)url_hints->entries[index].column * cell_width,
-                origin_y + (int)url_hints->entries[index].row * cell_height, label);
+            int badge_x = origin_x + (int)url_hints->entries[index].column * cell_width - 2;
+            int badge_y = origin_y + (int)url_hints->entries[index].row * cell_height - 1;
+            term_renderer_fill_rounded_rect(renderer, badge_x, badge_y,
+                                            cell_width + 5, cell_height + 2, 4,
+                                            UI_ACCENT_COLOR, 235);
+            term_renderer_draw_text(renderer, badge_x + 3, badge_y + 1, label, 18, 20, 28);
         }
     }
     if (notification != NULL && notification[0] != '\0') {
-        int row = origin_y + (int)(term_rows(terminal) - 1u) * cell_height;
-        term_renderer_blend_rect(renderer, origin_x, row, pane_width, cell_height, 40, 40, 40, 210);
         char line[280];
-        int length = snprintf(line, sizeof(line), "Notification: %s", notification);
+        int length = snprintf(line, sizeof(line), "%s", notification);
         if (length > 0) {
-            term_renderer_draw_preedit(renderer, origin_x, row, line);
+            int toast_width = length * 7 + 28;
+            if (toast_width > prompt_width) toast_width = prompt_width;
+            int toast_x = origin_x + pane_width - toast_width - 12;
+            if (toast_x < origin_x + 8) toast_x = origin_x + 8;
+            draw_prompt_bar(renderer, toast_x, prompt_y, toast_width, NULL, line, cell_height);
         }
     }
     if (vi != NULL && vi->active) {
@@ -2545,6 +2570,69 @@ static void draw_pane_selection_overlays(TermRenderer *renderer, TermTerminal *t
 {
     render_selection_overlay(renderer, terminal, selection, scroll_offset, origin_x, origin_y);
     render_search_overlay(renderer, terminal, search, scroll_offset, origin_x, origin_y);
+}
+
+/* Shared action-menu renderer used by both the hamburger dropdown and the
+   right-click context menu: rounded panel, shadow, section separators, accent
+   hover, right-aligned keybinding hints, item-based scrolling when the panel
+   is clamped by the window height. */
+static void draw_action_menu(TermRenderer *renderer, const UiConfig *ui_config,
+                             int menu_x, int menu_y, int menu_width, int panel_height,
+                             unsigned scroll, int hover, int cell_width, int cell_height)
+{
+    term_renderer_draw_shadow_box(renderer, menu_x, menu_y, menu_width, panel_height, 10);
+    term_renderer_fill_rounded_rect(renderer, menu_x, menu_y, menu_width, panel_height, 10,
+                                    UI_PANEL_COLOR, 255);
+    for (unsigned index = scroll; index < HAMBURGER_COUNT; index++) {
+        int visible_y = menu_visible_item_offset(index, scroll, panel_height);
+        if (visible_y < 0) break;
+        int item_y = menu_y + visible_y;
+        if (HAMBURGER_ITEMS[index].label == NULL) {
+            int line_y = item_y + HAMBURGER_SEPARATOR_HEIGHT / 2;
+            term_renderer_blend_rect(renderer, menu_x + 12, line_y, menu_width - 24, 1, UI_SEPARATOR_COLOR, 255);
+            continue;
+        }
+        bool hovered = (int)index == hover;
+        if (hovered) {
+            term_renderer_fill_rounded_rect(renderer, menu_x + 5, item_y + 1,
+                                            menu_width - 10, HAMBURGER_ITEM_HEIGHT - 2, 6,
+                                            UI_ACCENT_COLOR, 255);
+        }
+        int text_x = menu_x + 5 + HAMBURGER_ITEM_HPADDING;
+        int text_y = item_y + (HAMBURGER_ITEM_HEIGHT - cell_height) / 2;
+        char keyhint[32];
+        hamburger_format_key(ui_config, HAMBURGER_ITEMS[index].action, keyhint, sizeof(keyhint));
+        int hint_width = keyhint[0] != '\0' ? (int)strlen(keyhint) * (cell_width - 1) : 0;
+        int glyph_advance = cell_width - 1;
+        int available = menu_width - 2 * HAMBURGER_ITEM_HPADDING - hint_width - 18;
+        char label[48];
+        (void)snprintf(label, sizeof(label), "%s", HAMBURGER_ITEMS[index].label);
+        if ((int)strlen(label) * glyph_advance > available) {
+            int max_chars = available / glyph_advance - 1;
+            if (max_chars < 4) max_chars = 4;
+            if ((int)strlen(label) > max_chars) {
+                label[max_chars] = '\0';
+                size_t len = strlen(label);
+                memcpy(label + len - 1, "\xe2\x80\xa6", 4);
+            }
+        }
+        term_renderer_draw_text(renderer, text_x, text_y, label,
+                                hovered ? 255 : 226, hovered ? 255 : 229, hovered ? 255 : 236);
+        if (keyhint[0] != '\0') {
+            term_renderer_draw_text(renderer, menu_x + menu_width - HAMBURGER_ITEM_HPADDING - hint_width - 5,
+                                    text_y, keyhint,
+                                    hovered ? 215 : 148, hovered ? 218 : 154, hovered ? 228 : 170);
+        }
+    }
+    if (scroll > 0) {
+        term_renderer_draw_text(renderer, menu_x + menu_width - 18, menu_y + 1, "\xe2\x96\xb2",
+                                UI_TEXT_SECONDARY);
+    }
+    if (menu_more_below(scroll, panel_height)) {
+        term_renderer_draw_text(renderer, menu_x + menu_width - 18,
+                                menu_y + panel_height - cell_height - 2, "\xe2\x96\xbc",
+                                UI_TEXT_SECONDARY);
+    }
 }
 
 static bool present_frame(Presenter *presenter, TermRenderer *renderer)
@@ -2589,7 +2677,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                     uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime,
                     const SearchState *search, const HyperlinkPrompt *hyperlink_prompt,
                     const PastePrompt *paste_prompt, const UrlHintState *url_hints, const ViState *vi,
-                    const char *notification, const char *tab_bar, bool bell_flash,
+                    const char *notification, bool bell_flash,
                     const UnicodeInputState *unicode_input, const ContextMenu *context_menu,
                     const SettingsOverlay *settings, const UiConfig *ui_config,
                     const HamburgerMenu *hamburger)
@@ -2600,6 +2688,9 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     unsigned count = split_layout_rects(&tab->layout, content_columns, content_rows, rects, SPLIT_LAYOUT_MAX_PANES);
     int cell_width = term_renderer_cell_width(renderer);
     int cell_height = term_renderer_cell_height(renderer);
+    /* The tab strip occupies the top pixel row band of one cell height;
+       all terminal content is shifted down by it. */
+    int strip_h = cell_height;
     TermTerminal *active_terminal = sessions[active_index].terminal;
     uint8_t background[3];
     term_default_color_rgb(active_terminal, false, background);
@@ -2610,14 +2701,14 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         if (rects[index].column + rects[index].columns < content_columns) {
             term_renderer_blend_rect(renderer,
                                      (int)(rects[index].column + rects[index].columns) * cell_width + (int)g_pad_x,
-                                     (int)rects[index].row * cell_height + (int)g_pad_y,
+                                     (int)rects[index].row * cell_height + (int)g_pad_y + strip_h,
                                      cell_width, (int)rects[index].rows * cell_height,
                                      48, 52, 66, 255);
         }
         if (rects[index].row + rects[index].rows < content_rows) {
             term_renderer_blend_rect(renderer,
                                      (int)rects[index].column * cell_width + (int)g_pad_x,
-                                     (int)(rects[index].row + rects[index].rows) * cell_height + (int)g_pad_y,
+                                     (int)(rects[index].row + rects[index].rows) * cell_height + (int)g_pad_y + strip_h,
                                      (int)rects[index].columns * cell_width, cell_height,
                                      48, 52, 66, 255);
         }
@@ -2626,14 +2717,13 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         int pane = rects[index].pane;
         if (pane < 0 || (unsigned)pane >= PTY_HUB_MAX_SESSIONS || !sessions[pane].active) continue;
         int origin_x = (int)rects[index].column * cell_width + (int)g_pad_x;
-        int origin_y = (int)rects[index].row * cell_height + (int)g_pad_y;
+        int origin_y = (int)rects[index].row * cell_height + (int)g_pad_y + strip_h;
         bool is_active = (unsigned)pane == active_index;
         draw_pane_frame(renderer, sessions[pane].terminal,
                         sessions[pane].ui.scroll_offset,
                         selection, ime, search, hyperlink_prompt, paste_prompt, url_hints, vi,
                         is_active ? notification : NULL,
-                        is_active ? tab_bar : NULL,
-                        origin_x, origin_y, content_rows, is_active);
+                        origin_x, origin_y, is_active);
         if (!is_active) {
             unsigned dim = g_dim_alpha;
             if (dim > 0) {
@@ -2656,8 +2746,8 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                 int32_t screen_row = (int32_t)info.logical_row - base;
                 int32_t end_row = screen_row + (int32_t)info.rows_span;
                 if (end_row <= 0 || screen_row >= (int32_t)term_rows(pane_terminal)) continue;
-                int dest_x = (int)info.column * cell_width;
-                int dest_y = (int)screen_row * cell_height;
+                int dest_x = origin_x + (int)info.column * cell_width;
+                int dest_y = origin_y + (int)screen_row * cell_height;
                 term_renderer_draw_image(renderer, image->rgba, image->width, image->height,
                                          dest_x, dest_y,
                                          (int)info.cols_span * cell_width,
@@ -2690,12 +2780,11 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         }
     }
     if (unicode_input != NULL && unicode_input->active) {
-        int row = (int)content_rows * cell_height - cell_height;
-        char line[16];
-        (void)snprintf(line, sizeof(line), "u%0*x", unicode_input->digits, unicode_input->value);
-        int width = (int)strlen(line) * cell_width + cell_width;
-        term_renderer_blend_rect(renderer, 0, row, width, cell_height, 30, 36, 64, 220);
-        term_renderer_draw_preedit(renderer, 0, row, line);
+        char line[24];
+        (void)snprintf(line, sizeof(line), "U+%0*X", unicode_input->digits, unicode_input->value);
+        int width = (int)strlen(line) * 7 + 28;
+        int row = (int)(content_rows + 1u) * cell_height - cell_height - 20;
+        draw_prompt_bar(renderer, 12, row, width, NULL, line, cell_height);
     }
     unsigned progress_state = term_progress_state(active_terminal);
     if (progress_state != 0) {
@@ -2704,7 +2793,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         if (bar_height < 3) bar_height = 3;
         int bar_y = term_renderer_pixel_height(renderer) - bar_height;
         unsigned progress_value = term_progress_value(active_terminal);
-        uint8_t red = 80, green = 130, blue = 220;
+        uint8_t red = 92, green = 138, blue = 200;
         if (progress_state == 2) {
             red = 210; green = 60; blue = 60;
         } else if (progress_state == 4) {
@@ -2724,9 +2813,17 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                  255, 255, 255, 60);
     }
     if (sessions[active_index].ui.close_confirm.active) {
-        const char *line = "Close terminal? A process is still running. [y/N]";
-        term_renderer_blend_rect(renderer, 0, 0, term_renderer_pixel_width(renderer), cell_height, 90, 40, 30, 230);
-        term_renderer_draw_preedit(renderer, 0, 0, line);
+        const char *line = "a process is still running  [y/N]";
+        int panel_width = 380;
+        int panel_height = cell_height + 12;
+        if (panel_width > term_renderer_pixel_width(renderer)) panel_width = term_renderer_pixel_width(renderer);
+        int panel_x = (term_renderer_pixel_width(renderer) - panel_width) / 2;
+        int panel_y = term_renderer_pixel_height(renderer) / 3;
+        term_renderer_draw_shadow_box(renderer, panel_x, panel_y, panel_width, panel_height, 8);
+        term_renderer_fill_rounded_rect(renderer, panel_x, panel_y, panel_width, panel_height, 8,
+                                        64, 38, 34, 245);
+        term_renderer_draw_text(renderer, panel_x + 14, panel_y + 6, "close terminal?", 240, 170, 150);
+        term_renderer_draw_text(renderer, panel_x + 14 + 16 * 7, panel_y + 6, line, UI_TEXT_PRIMARY);
     }
     if (context_menu != NULL && context_menu->active) {
         int menu_x = 0;
@@ -2737,58 +2834,21 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                               term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
                               &menu_x, &menu_y, &menu_width, &row_height);
         (void)row_height;
-        int panel_height = hamburger_panel_height();
-        term_renderer_draw_shadow_box(renderer, menu_x, menu_y, menu_width, panel_height, 10);
-        term_renderer_fill_rounded_rect(renderer, menu_x, menu_y, menu_width, panel_height, 10,
-                                        30, 32, 42, 255);
-        for (unsigned index = 0; index < HAMBURGER_COUNT; index++) {
-            int item_y = menu_y + hamburger_item_offset(index);
-            if (HAMBURGER_ITEMS[index].label == NULL) {
-                int line_y = item_y + HAMBURGER_SEPARATOR_HEIGHT / 2;
-                term_renderer_blend_rect(renderer, menu_x + 12, line_y, menu_width - 24, 1, 62, 66, 80, 255);
-                continue;
-            }
-            bool hovered = (int)index == context_menu->hover;
-            if (hovered) {
-                term_renderer_fill_rounded_rect(renderer, menu_x + 5, item_y + 1,
-                                                menu_width - 10, HAMBURGER_ITEM_HEIGHT - 2, 6,
-                                                74, 116, 210, 255);
-            }
-            int text_x = menu_x + 5 + HAMBURGER_ITEM_HPADDING;
-            int text_y = item_y + (HAMBURGER_ITEM_HEIGHT - cell_height) / 2;
-            char keyhint[32];
-            hamburger_format_key(ui_config, HAMBURGER_ITEMS[index].action, keyhint, sizeof(keyhint));
-            int hint_width = keyhint[0] != '\0' ? (int)strlen(keyhint) * (cell_width - 1) : 0;
-            int glyph_advance = cell_width - 1;
-            int available = menu_width - 2 * HAMBURGER_ITEM_HPADDING - hint_width - 18;
-            char label[48];
-            (void)snprintf(label, sizeof(label), "%s", HAMBURGER_ITEMS[index].label);
-            if ((int)strlen(label) * glyph_advance > available) {
-                int max_chars = available / glyph_advance - 1;
-                if (max_chars < 4) max_chars = 4;
-                if ((int)strlen(label) > max_chars) {
-                    label[max_chars] = '\0';
-                    size_t len = strlen(label);
-                    memcpy(label + len - 1, "\xe2\x80\xa6", 4);
-                }
-            }
-            term_renderer_draw_text(renderer, text_x, text_y, label,
-                                    hovered ? 255 : 226, hovered ? 255 : 229, hovered ? 255 : 236);
-            if (keyhint[0] != '\0') {
-                term_renderer_draw_text(renderer, menu_x + menu_width - HAMBURGER_ITEM_HPADDING - hint_width - 5,
-                                        text_y, keyhint,
-                                        hovered ? 210 : 132, hovered ? 214 : 136, hovered ? 224 : 146);
-            }
+        int natural = hamburger_panel_height();
+        int avail = term_renderer_pixel_height(renderer) - menu_y - 4;
+        int panel_height = natural < avail ? natural : avail;
+        if (panel_height > HAMBURGER_PANEL_PADDING * 2) {
+            draw_action_menu(renderer, ui_config, menu_x, menu_y, menu_width, panel_height,
+                             context_menu->scroll, context_menu->hover, cell_width, cell_height);
         }
     }
     /* Modern GUI tab strip: pixel-rendered pills replace the plain text tab bar.
        Cell-based x positions deliberately match format_tab_item so existing click,
        close-button and drag-reorder hit-testing stays valid. */
     {
-        int strip_y = (int)content_rows * cell_height;
-        int strip_h = cell_height;
+        int strip_y = 0;
         int strip_w = term_renderer_pixel_width(renderer);
-        term_renderer_blend_rect(renderer, 0, strip_y, strip_w, strip_h, 22, 24, 32, 255);
+        term_renderer_blend_rect(renderer, 0, strip_y, strip_w, strip_h, 24, 26, 35, 255);
         unsigned active_tab = active_tab_index(sessions, active_index);
         unsigned cell_x = 0;
         for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
@@ -2811,10 +2871,13 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             int pw = (int)item_cells * cell_width;
             bool is_active = index == active_tab;
             if (is_active) {
-                term_renderer_fill_rounded_rect(renderer, px + 1, strip_y + 2, pw - 2, strip_h - 2, 5,
-                                                48, 52, 68, 255);
+                term_renderer_fill_rounded_rect(renderer, px + 1, strip_y + 2, pw - 2, strip_h - 1, 5,
+                                                50, 55, 72, 255);
                 term_renderer_blend_rect(renderer, px + 4, strip_y + strip_h - 2, pw - 8, 2,
-                                         74, 116, 210, 255);
+                                         UI_ACCENT_COLOR, 255);
+            } else if ((int)index == g_tab_hover) {
+                term_renderer_fill_rounded_rect(renderer, px + 1, strip_y + 2, pw - 2, strip_h - 1, 5,
+                                                40, 44, 58, 255);
             }
             int text_y = strip_y + (strip_h - cell_height) / 2 + (strip_h > cell_height ? (strip_h - cell_height) / 2 : 0);
             text_y = strip_y + 1;
@@ -2837,61 +2900,25 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             cell_x += item_cells;
         }
     }
-    /* Hamburger button: highlighted cell block at the right end of the tab bar row. */
-    int tab_row_y = (int)content_rows * cell_height;
+    /* Hamburger button at the right end of the top tab strip. */
+    int tab_row_y = 0;
     int button_x = term_renderer_pixel_width(renderer) - (int)HAMBURGER_BUTTON_CELLS * cell_width;
     bool button_hot = hamburger != NULL && hamburger->active;
-    term_renderer_blend_rect(renderer, button_x, tab_row_y,
-                             (int)HAMBURGER_BUTTON_CELLS * cell_width, cell_height,
-                             button_hot ? 62 : 38, button_hot ? 68 : 42, button_hot ? 90 : 54, 255);
-    term_renderer_draw_preedit(renderer, button_x, tab_row_y, " \xe2\x89\xa1 ");
+    term_renderer_fill_rounded_rect(renderer, button_x + 3, tab_row_y + 2,
+                                    (int)HAMBURGER_BUTTON_CELLS * cell_width - 6, cell_height - 2, 5,
+                                    button_hot ? 58 : 34, button_hot ? 64 : 38, button_hot ? 84 : 48, 255);
+    term_renderer_draw_text(renderer, button_x + cell_width / 2 + 2, tab_row_y + 1, "\xe2\x89\xa1",
+                            button_hot ? 240 : 200, button_hot ? 244 : 205, button_hot ? 252 : 216);
     if (hamburger != NULL && hamburger->active) {
         int menu_x = 0, menu_y = 0, menu_width = 0;
         hamburger_geometry(cell_height, term_renderer_pixel_width(renderer), content_rows,
                            &menu_x, &menu_y, &menu_width);
-        int panel_height = hamburger_panel_height();
-        int radius = 10;
-        term_renderer_draw_shadow_box(renderer, menu_x, menu_y, menu_width, panel_height, radius);
-        term_renderer_fill_rounded_rect(renderer, menu_x, menu_y, menu_width, panel_height, radius,
-                                        30, 32, 42, 255);
-        for (unsigned index = 0; index < HAMBURGER_COUNT; index++) {
-            int item_y = menu_y + hamburger_item_offset(index);
-            if (HAMBURGER_ITEMS[index].label == NULL) {
-                int line_y = item_y + HAMBURGER_SEPARATOR_HEIGHT / 2;
-                term_renderer_blend_rect(renderer, menu_x + 12, line_y, menu_width - 24, 1, 62, 66, 80, 255);
-                continue;
-            }
-            bool hovered = (int)index == hamburger->hover;
-            if (hovered) {
-                term_renderer_fill_rounded_rect(renderer, menu_x + 5, item_y + 1,
-                                                menu_width - 10, HAMBURGER_ITEM_HEIGHT - 2, 6,
-                                                74, 116, 210, 255);
-            }
-            int text_x = menu_x + 5 + HAMBURGER_ITEM_HPADDING;
-            int text_y = item_y + (HAMBURGER_ITEM_HEIGHT - cell_height) / 2;
-            char keyhint[32];
-            hamburger_format_key(ui_config, HAMBURGER_ITEMS[index].action, keyhint, sizeof(keyhint));
-            int hint_width = keyhint[0] != '\0' ? (int)strlen(keyhint) * (cell_width - 1) : 0;
-            int glyph_advance = cell_width - 1;
-            int available = menu_width - 2 * HAMBURGER_ITEM_HPADDING - hint_width - 18;
-            char label[48];
-            (void)snprintf(label, sizeof(label), "%s", HAMBURGER_ITEMS[index].label);
-            if ((int)strlen(label) * glyph_advance > available) {
-                int max_chars = available / glyph_advance - 1;
-                if (max_chars < 4) max_chars = 4;
-                if ((int)strlen(label) > max_chars) {
-                    label[max_chars] = '\0';
-                    size_t len = strlen(label);
-                    if (len + 3 < sizeof(label)) memcpy(label + len - 1 > label ? label + len - 1 : label, "\xe2\x80\xa6", 4);
-                }
-            }
-            term_renderer_draw_text(renderer, text_x, text_y, label,
-                                    hovered ? 255 : 226, hovered ? 255 : 229, hovered ? 255 : 236);
-            if (keyhint[0] != '\0') {
-                term_renderer_draw_text(renderer, menu_x + menu_width - HAMBURGER_ITEM_HPADDING - hint_width - 5,
-                                        text_y, keyhint,
-                                        hovered ? 210 : 132, hovered ? 214 : 136, hovered ? 224 : 146);
-            }
+        int natural = hamburger_panel_height();
+        int avail = term_renderer_pixel_height(renderer) - menu_y - 6;
+        int panel_height = natural < avail ? natural : avail;
+        if (panel_height > HAMBURGER_PANEL_PADDING * 2) {
+            draw_action_menu(renderer, ui_config, menu_x, menu_y, menu_width, panel_height,
+                             hamburger->scroll, hamburger->hover, cell_width, cell_height);
         }
     }
     if (settings != NULL && settings->active && ui_config != NULL) {
@@ -2906,19 +2933,19 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         if (menu_y < 0) menu_y = 0;
         term_renderer_draw_shadow_box(renderer, menu_x, menu_y, menu_width, total_height, 12);
         term_renderer_fill_rounded_rect(renderer, menu_x, menu_y, menu_width, total_height, 12,
-                                        30, 32, 42, 255);
+                                        UI_PANEL_COLOR, 255);
         term_renderer_draw_text(renderer, menu_x + 18, menu_y + 10, "Settings", 240, 242, 248);
         term_renderer_draw_text(renderer, menu_x + menu_width - 200, menu_y + 10,
-                                "arrows + enter, esc closes", 120, 124, 136);
+                                "arrows + enter, esc closes", UI_TEXT_SECONDARY);
         term_renderer_blend_rect(renderer, menu_x + 14, menu_y + header_height - 6, menu_width - 28, 1,
-                                 62, 66, 80, 255);
+                                 UI_SEPARATOR_COLOR, 255);
         for (unsigned index = 0; index < SETTINGS_COUNT; index++) {
             int row_y = menu_y + header_height + (int)index * row_height;
             bool selected = index == settings->selected;
             if (selected) {
                 term_renderer_fill_rounded_rect(renderer, menu_x + 6, row_y + 1,
                                                 menu_width - 12, row_height - 2, 6,
-                                                74, 116, 210, 255);
+                                                UI_ACCENT_COLOR, 255);
             }
             int text_y = row_y + (row_height - cell_height) / 2;
             term_renderer_draw_text(renderer, menu_x + 20, text_y, SETTINGS_LABELS[index],
@@ -4174,7 +4201,8 @@ int aegis_platform_run(int argc, char **argv)
                     int hit = hamburger_hit(&hamburger_menu, term_renderer_cell_width(renderer),
                                             term_renderer_cell_height(renderer),
                                             term_renderer_pixel_width(renderer), content_rows,
-                                            event.button.x, event.button.y);
+                                            event.button.x, event.button.y,
+                                            term_renderer_pixel_height(renderer));
                     hamburger_menu.active = false;
                     dirty = true;
                     if (event.button.button == SDL_BUTTON_LEFT && hit >= 0 &&
@@ -4189,6 +4217,7 @@ int aegis_platform_run(int argc, char **argv)
                     context_menu.x = event.button.x;
                     context_menu.y = event.button.y;
                     context_menu.hover = -1;
+                    context_menu.scroll = 0;
                     dirty = true;
                     have_event = SDL_PollEvent(&event);
                     continue;
@@ -4200,13 +4229,14 @@ int aegis_platform_run(int argc, char **argv)
                 float mouse_y = event.button.y;
                 bool focus_click = false;
                 if ((event.button.button == SDL_BUTTON_LEFT || event.button.button == SDL_BUTTON_MIDDLE) &&
-                    mouse_y >= (float)(content_rows * (uint16_t)mouse_cell_h)) {
+                    mouse_y < (float)mouse_cell_h) {
                     unsigned bar_column = (unsigned)(mouse_x / (float)mouse_cell_w);
                     unsigned total_cells = (unsigned)(term_renderer_pixel_width(renderer) / mouse_cell_w);
                     if (event.button.button == SDL_BUTTON_LEFT &&
                         bar_column + HAMBURGER_BUTTON_CELLS >= total_cells) {
                         hamburger_menu.active = true;
                         hamburger_menu.hover = -1;
+                        hamburger_menu.scroll = 0;
                         dirty = true;
                         have_event = SDL_PollEvent(&event);
                         continue;
@@ -4247,10 +4277,10 @@ int aegis_platform_run(int argc, char **argv)
                     focus_click = true;
                 skip_tab_switch:;
                 }
-                if (event.button.button == SDL_BUTTON_LEFT && mouse_y < (float)(content_rows * (uint16_t)mouse_cell_h)) {
+                if (event.button.button == SDL_BUTTON_LEFT && mouse_y >= (float)mouse_cell_h) {
                     unsigned clicked_tab = active_tab_index(sessions, active_index);
                     uint16_t cell_column = (uint16_t)(mouse_x / (float)mouse_cell_w);
-                    uint16_t cell_row = (uint16_t)(mouse_y / (float)mouse_cell_h);
+                    uint16_t cell_row = (uint16_t)((mouse_y - (float)mouse_cell_h) / (float)mouse_cell_h);
                     if (cell_column >= content_columns) cell_column = (uint16_t)(content_columns - 1u);
                     if (cell_row >= content_rows) cell_row = (uint16_t)(content_rows - 1u);
                     SplitLayoutRect hit_rect = {0};
@@ -4262,7 +4292,7 @@ int aegis_platform_run(int argc, char **argv)
                         dirty = true;
                     } else if (hit_pane >= 0) {
                         mouse_x -= (float)((int)hit_rect.column * mouse_cell_w);
-                        mouse_y -= (float)((int)hit_rect.row * mouse_cell_h);
+                        mouse_y -= (float)((int)hit_rect.row * mouse_cell_h) + (float)mouse_cell_h;
                     }
                 }
                 if (!focus_click && event.button.button == SDL_BUTTON_LEFT) {
@@ -4276,10 +4306,10 @@ int aegis_platform_run(int argc, char **argv)
                     }
                 }
                 if (!focus_click && event.button.button == SDL_BUTTON_LEFT &&
-                    mouse_y < (float)(content_rows * (uint16_t)mouse_cell_h)) {
+                    mouse_y >= (float)mouse_cell_h) {
                     unsigned drag_tab = active_tab_index(sessions, active_index);
                     float padded_x = mouse_x - (float)g_pad_x;
-                    float padded_y = mouse_y - (float)g_pad_y;
+                    float padded_y = mouse_y - (float)g_pad_y - (float)mouse_cell_h;
                     if (padded_x < 0.0f || padded_y < 0.0f) { focus_click = true; }
                     uint16_t hit_column = (uint16_t)(padded_x / (float)mouse_cell_w);
                     uint16_t hit_row = (uint16_t)(padded_y / (float)mouse_cell_h);
@@ -4292,9 +4322,15 @@ int aegis_platform_run(int argc, char **argv)
                         }
                     }
                 }
+                float down_pane_ox = 0.0f;
+                float down_pane_oy = 0.0f;
+                active_pane_mouse_origin(renderer, sessions, tabs, active_index, content_columns, content_rows,
+                                         &down_pane_ox, &down_pane_oy);
+                float content_mouse_x = mouse_x - down_pane_ox;
+                float content_mouse_y = mouse_y - down_pane_oy;
                 if (!focus_click && event.button.button == SDL_BUTTON_LEFT && ctrl_click) {
-                    uint16_t column = mouse_cell_coordinate(mouse_x, term_renderer_cell_width(renderer), term_columns(terminal));
-                    uint16_t row = mouse_cell_coordinate(mouse_y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    uint16_t column = mouse_cell_coordinate(content_mouse_x, term_renderer_cell_width(renderer), term_columns(terminal));
+                    uint16_t row = mouse_cell_coordinate(content_mouse_y, term_renderer_cell_height(renderer), term_rows(terminal));
                     const TermCell *cell = term_view_cell_at(terminal, row, column, scroll_offset);
                     const char *uri = term_cell_hyperlink(terminal, cell);
                     if (uri != NULL) {
@@ -4309,8 +4345,8 @@ int aegis_platform_run(int argc, char **argv)
                     selection.active = true;
                     selection.dragging = true;
                     selection.rectangular = (SDL_GetModState() & SDL_KMOD_ALT) != 0;
-                    selection.anchor_column = mouse_cell_coordinate(mouse_x, term_renderer_cell_width(renderer), term_columns(terminal));
-                    uint16_t view_row = mouse_cell_coordinate(mouse_y, term_renderer_cell_height(renderer), term_rows(terminal));
+                    selection.anchor_column = mouse_cell_coordinate(content_mouse_x, term_renderer_cell_width(renderer), term_columns(terminal));
+                    uint16_t view_row = mouse_cell_coordinate(content_mouse_y, term_renderer_cell_height(renderer), term_rows(terminal));
                     selection.anchor_row = logical_row_for_view(terminal, scroll_offset, view_row);
                     selection.current_column = selection.anchor_column;
                     selection.current_row = selection.anchor_row;
@@ -4335,7 +4371,7 @@ int aegis_platform_run(int argc, char **argv)
                     paste_primary_selection(terminal, &pty);
                 } else if (!focus_click && mode != 0) {
                     unsigned code = mouse_button_code(event.button.button) + mouse_modifier_bits();
-                    report_mouse(terminal, &pty, code, mouse_x, mouse_y,
+                    report_mouse(terminal, &pty, code, content_mouse_x, content_mouse_y,
                                  term_renderer_cell_width(renderer), term_renderer_cell_height(renderer), false);
                 }
                 mouse_buttons |= 1u << event.button.button;
@@ -4369,11 +4405,30 @@ int aegis_platform_run(int argc, char **argv)
                 }
                 mouse_buttons &= ~(1u << event.button.button);
             } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                {
+                    int hover_cell_h = term_renderer_cell_height(renderer);
+                    int hover_cell_w = term_renderer_cell_width(renderer);
+                    int new_hover = -1;
+                    if (event.motion.y < (float)hover_cell_h) {
+                        unsigned bar_column = (unsigned)(event.motion.x / (float)hover_cell_w);
+                        int raw = tab_bar_hit(sessions, tabs, bar_column);
+                        new_hover = raw >= 0 ? raw % (int)PTY_HUB_MAX_SESSIONS : -1;
+                        if (new_hover >= 0) {
+                            int tab_of = sessions[new_hover].tab_index;
+                            new_hover = tab_of >= 0 ? tab_of : -1;
+                        }
+                    }
+                    if (new_hover != g_tab_hover) {
+                        g_tab_hover = new_hover;
+                        dirty = true;
+                    }
+                }
                 if (hamburger_menu.active) {
                     hamburger_menu.hover = hamburger_hit(&hamburger_menu, term_renderer_cell_width(renderer),
                                                          term_renderer_cell_height(renderer),
                                                          term_renderer_pixel_width(renderer), content_rows,
-                                                         event.motion.x, event.motion.y);
+                                                         event.motion.x, event.motion.y,
+                                                         term_renderer_pixel_height(renderer));
                     dirty = true;
                 }
                 if (context_menu.active) {
@@ -4466,6 +4521,32 @@ int aegis_platform_run(int argc, char **argv)
                 }
             } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
                 int ticks = event.wheel.integer_y != 0 ? event.wheel.integer_y : (int)event.wheel.y;
+                if (hamburger_menu.active || context_menu.active) {
+                    unsigned *scroll = hamburger_menu.active ? &hamburger_menu.scroll : &context_menu.scroll;
+                    if (ticks < 0) {
+                        unsigned next = *scroll;
+                        while (next + 1u < HAMBURGER_COUNT) {
+                            next++;
+                            if (HAMBURGER_ITEMS[next].label != NULL) break;
+                        }
+                        if (next != *scroll && HAMBURGER_ITEMS[next].label != NULL) {
+                            *scroll = next;
+                            dirty = true;
+                        }
+                    } else if (ticks > 0 && *scroll > 0) {
+                        unsigned next = *scroll;
+                        while (next > 0) {
+                            next--;
+                            if (HAMBURGER_ITEMS[next].label != NULL) break;
+                        }
+                        if (HAMBURGER_ITEMS[next].label != NULL) {
+                            *scroll = next;
+                            dirty = true;
+                        }
+                    }
+                    have_event = SDL_PollEvent(&event);
+                    continue;
+                }
                 if (mouse_reporting_modes(terminal) != 0) {
                     if (ticks != 0) {
                         unsigned code = ticks > 0 ? 64u : 65u;
@@ -4683,7 +4764,7 @@ int aegis_platform_run(int argc, char **argv)
         if (dirty) {
             TermCellPoint cursor = term_cursor(terminal);
             int cursor_x = (int)cursor.column * term_renderer_cell_width(renderer);
-            int cursor_y = (int)cursor.row * term_renderer_cell_height(renderer);
+            int cursor_y = ((int)cursor.row + 1) * term_renderer_cell_height(renderer);
             SDL_Rect input_area = {
                 .x = 0,
                 .y = cursor_y,
@@ -4691,11 +4772,9 @@ int aegis_platform_run(int argc, char **argv)
                 .h = term_renderer_cell_height(renderer),
             };
             (void)SDL_SetTextInputArea(window, &input_area, cursor_x);
-            char tab_bar[256];
-            format_tab_bar(sessions, tabs, active_index, tab_bar, sizeof(tab_bar));
             if (!present(&presenter, renderer, sessions, tabs, active_index, content_columns, content_rows,
                          scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &paste_prompt, &url_hints, &vi,
-                         notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0,
+                         notification_frames != 0 ? notification : NULL, bell_flash_frames != 0,
                          &unicode_input, &context_menu, &settings_overlay, &ui_config, &hamburger_menu)) {
                 fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());
                 running = false;

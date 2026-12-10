@@ -99,9 +99,9 @@ with tempfile.TemporaryDirectory(prefix="aegis-sessiontest-") as directory:
         wait_title(window, "second-tab")
         key(window, "ctrl+shift+Left")
         wait_title(window, "first-tab")
-        subprocess.run(["xdotool", "mousemove", "--window", window, "4", "4"], check=True)
+        subprocess.run(["xdotool", "mousemove", "--window", window, "8", "41"], check=True)
         subprocess.run(["xdotool", "mousedown", "1"], check=True)
-        subprocess.run(["xdotool", "mousemove", "--window", window, "260", "32"], check=True)
+        subprocess.run(["xdotool", "mousemove", "--window", window, "260", "56"], check=True)
         subprocess.run(["xdotool", "mouseup", "1"], check=True)
         time.sleep(0.2)
         copied = subprocess.run(["xsel", "--primary", "--output"], stdout=subprocess.PIPE,

@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix="aegis-settings-") as directory:
         shot = root / "open.png"
         capture(window, shot)
         # The settings box is filled with rgb(24,26,36); the default terminal background is black.
-        box_pixels = count_color(shot, 30, 32, 42, 6, overlay_region(shot))
+        box_pixels = count_color(shot, 32, 35, 46, 6, overlay_region(shot))
         if box_pixels < 2000:
             raise AssertionError(f"settings overlay did not appear (box pixels: {box_pixels})")
 
@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory(prefix="aegis-settings-") as directory:
         time.sleep(0.6)
         shot = root / "closed.png"
         capture(window, shot)
-        box_after = count_color(shot, 30, 32, 42, 6, overlay_region(shot))
+        box_after = count_color(shot, 32, 35, 46, 6, overlay_region(shot))
         if box_after > 500:
             raise AssertionError(f"settings overlay did not close (box pixels: {box_after})")
         if count_color(shot, 0, 43, 54, 6) < 500:

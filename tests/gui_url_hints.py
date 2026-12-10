@@ -43,8 +43,9 @@ def shot(window, path):
 
 def hint_pixels(path):
     image = Image.open(path).convert("RGB")
-    target = (0x30, 0x40, 0x68)
-    return sum(1 for pixel in image.getdata() if pixel == target)
+    # accent-badge blue: the rounded hint badges blend the accent color over the background
+    return sum(1 for r, g, b in image.getdata()
+               if 70 <= r <= 115 and 110 <= g <= 155 and 165 <= b <= 215)
 
 with tempfile.TemporaryDirectory(prefix="aegis-hints-") as directory:
     before_path = Path(directory) / "before.png"

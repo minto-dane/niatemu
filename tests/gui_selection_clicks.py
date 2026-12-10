@@ -48,7 +48,7 @@ try:
     window = activate_window(process.pid)
     type_command(window, "echo aa double-click-token zz")
     time.sleep(0.35)
-    subprocess.run(["xdotool", "mousemove", "--window", window, "80", "20"], check=True)
+    subprocess.run(["xdotool", "mousemove", "--window", window, "100", "56"], check=True)
     subprocess.run(["xdotool", "click", "--repeat", "2", "--delay", "60", "1"], check=True)
     time.sleep(0.25)
     copied = subprocess.run(["xsel", "--primary", "--output"], stdout=subprocess.PIPE,
