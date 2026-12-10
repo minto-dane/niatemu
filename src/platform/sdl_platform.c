@@ -33,6 +33,7 @@
 
 #define INITIAL_COLUMNS 80u
 
+static unsigned g_dim_alpha = 60;
 static unsigned g_pad_x = 0;
 static unsigned g_pad_y = 0;
 static uint16_t cfg_initial_columns = INITIAL_COLUMNS;
@@ -2312,6 +2313,15 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                         is_active ? notification : NULL,
                         is_active ? tab_bar : NULL,
                         origin_x, origin_y, content_rows, is_active);
+        if (!is_active) {
+            unsigned dim = g_dim_alpha;
+            if (dim > 0) {
+                term_renderer_blend_rect(renderer, origin_x, origin_y,
+                                         (int)rects[index].columns * cell_width,
+                                         (int)rects[index].rows * cell_height,
+                                         0, 0, 0, (uint8_t)dim);
+            }
+        }
         TermTerminal *pane_terminal = sessions[pane].terminal;
         if (term_screen(pane_terminal) == TERM_SCREEN_NORMAL) {
             uint16_t pane_scroll = sessions[pane].ui.scroll_offset;
@@ -2589,6 +2599,7 @@ int aegis_platform_run(int argc, char **argv)
     cfg_initial_rows = (uint16_t)ui_config.window_rows;
     g_pad_x = ui_config.window_padding_x;
     g_pad_y = ui_config.window_padding_y;
+    g_dim_alpha = ui_config.inactive_dim_alpha;
 
     FILE *history_file = NULL;
     if (ui_config.history_file[0] != '\0') {
