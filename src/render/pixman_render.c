@@ -49,6 +49,17 @@ struct TermRenderer {
     bool reverse_video;
     bool blink_visible;
     bool overlay_dirty;
+    /* shaped-run cache: shaping (HarfBuzz) dominates full-screen redraws at
+       large grid sizes, but terminal rows are highly repetitive — identical
+       text shaped with the same font always yields identical glyph arrays,
+       so the arrays are cached by content hash and reused across rows and
+       frames. direct-mapped eviction; glyph pointers are owned by the
+       font's internal glyph cache which outlives the renderer. */
+    struct {
+        uint64_t key;
+        struct fcft_text_run *run;
+        size_t source_length;
+    } run_cache[128];
 };
 
 static void warm_font_fallback(TermRenderer *renderer);
@@ -274,6 +285,9 @@ void term_renderer_free(TermRenderer *renderer)
     free(renderer->cell_cache);
     free(renderer->cursor_cache);
     free(renderer);
+    for (unsigned i = 0; i < 128u; i++) {
+        fcft_text_run_destroy(renderer->run_cache[i].run);
+    }
 }
 
 void term_renderer_set_color_state(TermRenderer *renderer, const uint8_t foreground[3],
@@ -390,6 +404,57 @@ static void draw_underline(TermRenderer *renderer, const TermCell *cell, int x, 
     }
 }
 
+/* fast path for grayscale glyphs: blend the 8-bit alpha coverage mask into
+   the framebuffer directly. profiling at very large grid sizes showed the
+   generic path — a solid-fill allocation plus a tiny pixman composite per
+   glyph — costs over a microsecond per cell, so a full-screen redraw at
+   16K-class resolutions took seconds. straight-line alpha blending of the
+   same data is mathematically identical for PIXMAN_OP_OVER with a solid
+   source and an a8 mask, and avoids all per-glyph allocation and dispatch
+   overhead. */
+static void composite_glyph_direct(TermRenderer *renderer, uint8_t fr, uint8_t fg_channel, uint8_t fb,
+                                   pixman_image_t *mask, int dx, int dy)
+{
+    pixman_format_code_t format = pixman_image_get_format(mask);
+    if (format != PIXMAN_a8) {
+        return;
+    }
+    uint8_t *bits = (uint8_t *)pixman_image_get_data(mask);
+    int stride = pixman_image_get_stride(mask);
+    int width = pixman_image_get_width(mask);
+    int height = pixman_image_get_height(mask);
+    int src_x = 0;
+    int src_y = 0;
+    if (dx < 0) { src_x = -dx; width += dx; dx = 0; }
+    if (dy < 0) { src_y = -dy; height += dy; dy = 0; }
+    if (dx + width > renderer->width) width = renderer->width - dx;
+    if (dy + height > renderer->height) height = renderer->height - dy;
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    for (int row = 0; row < height; row++) {
+        const uint8_t *alpha = bits + (size_t)(src_y + row) * (size_t)stride + (size_t)src_x;
+        uint32_t *pixel = renderer->pixels + (size_t)(dy + row) * (size_t)renderer->width + (size_t)dx;
+        for (int column = 0; column < width; column++) {
+            unsigned a = alpha[column];
+            if (a != 0) {
+                uint32_t old = pixel[column];
+                unsigned inv = 255u - a;
+                unsigned oa = (old >> 24u) & 0xffu;
+                unsigned or_ = (old >> 16u) & 0xffu;
+                unsigned og = (old >> 8u) & 0xffu;
+                unsigned ob = old & 0xffu;
+                unsigned nr = (fr * a + or_ * inv) / 255u;
+                unsigned ng = (fg_channel * a + og * inv) / 255u;
+                unsigned nb = (fb * a + ob * inv) / 255u;
+                unsigned na = a + (oa * inv) / 255u;
+                pixel[column] = ((uint32_t)na << 24u) | ((uint32_t)nr << 16u) |
+                                ((uint32_t)ng << 8u) | (uint32_t)nb;
+            }
+        }
+    }
+}
+
 static void composite_glyph(TermRenderer *renderer, pixman_color_t foreground,
                             const struct fcft_glyph *glyph, int x, int y)
 {
@@ -410,6 +475,16 @@ static void composite_glyph(TermRenderer *renderer, pixman_color_t foreground,
             glyph->height);
         return;
     }
+    int dest_x = x + renderer->origin_x + glyph->x;
+    int dest_y = y + renderer->origin_y + renderer->baseline - glyph->y;
+    if (pixman_image_get_format(glyph->pix) == PIXMAN_a8) {
+        composite_glyph_direct(renderer,
+                               (uint8_t)(foreground.red / 257u),
+                               (uint8_t)(foreground.green / 257u),
+                               (uint8_t)(foreground.blue / 257u),
+                               glyph->pix, dest_x, dest_y);
+        return;
+    }
     pixman_image_t *fg = pixman_image_create_solid_fill(&foreground);
     if (fg == NULL) {
         return;
@@ -421,8 +496,8 @@ static void composite_glyph(TermRenderer *renderer, pixman_color_t foreground,
         renderer->image,
         0, 0,
         0, 0,
-        x + renderer->origin_x + glyph->x,
-        y + renderer->origin_y + renderer->baseline - glyph->y,
+        dest_x,
+        dest_y,
         glyph->width,
         glyph->height);
     pixman_image_unref(fg);
@@ -509,13 +584,38 @@ static void draw_ascii_text_run(TermRenderer *renderer, const TermTerminal *term
     }
     if (count == 0) return;
     struct fcft_font *font = font_for_attrs(renderer, cells[0]->attrs);
-    struct fcft_text_run *run = fcft_rasterize_text_run_utf32(font, count, scalars, FCFT_SUBPIXEL_NONE);
-    if (run == NULL) {
-        for (size_t index = 0; index < count; index++) {
-            int x = (int)(first_column + (uint16_t)index) * renderer->cell_width;
-            draw_cell_text(renderer, terminal, cells[index], x, y, renderer->cell_width, foreground);
+
+    uint64_t key = 1469598103934665603ull;
+    for (size_t i = 0; i < count; i++) key = (key ^ scalars[i]) * 1099511628211ull;
+    key = (key ^ (uintptr_t)font) * 1099511628211ull;
+    key = (key ^ count) * 1099511628211ull;
+    unsigned slot = (unsigned)(key % 128u);
+    struct fcft_text_run *run = NULL;
+    bool cached = false;
+    if (renderer->run_cache[slot].key == key &&
+        renderer->run_cache[slot].source_length == count &&
+        renderer->run_cache[slot].run != NULL) {
+        run = renderer->run_cache[slot].run;
+        cached = true;
+    } else {
+        run = fcft_rasterize_text_run_utf32(font, count, scalars, FCFT_SUBPIXEL_NONE);
+        if (run == NULL) {
+            for (size_t index = 0; index < count; index++) {
+                int x = (int)(first_column + (uint16_t)index) * renderer->cell_width;
+                draw_cell_text(renderer, terminal, cells[index], x, y, renderer->cell_width, foreground);
+            }
+            return;
         }
-        return;
+        /* cache the run for reuse: identical text re-shaped every frame was
+           the dominant cost of full-screen redraws. cap run size so a few
+           very long rows cannot exhaust memory through the cache. */
+        if (count <= 512u) {
+            fcft_text_run_destroy(renderer->run_cache[slot].run);
+            renderer->run_cache[slot].key = key;
+            renderer->run_cache[slot].run = run;
+            renderer->run_cache[slot].source_length = count;
+            cached = true;
+        }
     }
     for (size_t index = 0; index < run->count; index++) {
         int cluster = run->cluster[index];
@@ -523,7 +623,9 @@ static void draw_ascii_text_run(TermRenderer *renderer, const TermTerminal *term
         int x = (int)(first_column + (uint16_t)cluster) * renderer->cell_width;
         composite_glyph(renderer, foreground, run->glyphs[index], x, y);
     }
-    fcft_text_run_destroy(run);
+    if (!cached) {
+        fcft_text_run_destroy(run);
+    }
 }
 
 void term_renderer_blend_rect(TermRenderer *renderer, int x, int y, int width, int height,

@@ -208,6 +208,10 @@ bool term_unicode_ambiguous_width(uint32_t scalar)
 
 #endif
 
+/*@ requires \valid(decoder);
+    assigns decoder->scalar, decoder->minimum, decoder->needed;
+    ensures decoder->scalar == 0 && decoder->minimum == 0 && decoder->needed == 0;
+ */
 void term_utf8_reset(TermUtf8Decoder *decoder)
 {
     decoder->scalar = 0;
@@ -215,11 +219,23 @@ void term_utf8_reset(TermUtf8Decoder *decoder)
     decoder->needed = 0;
 }
 
+/*@ assigns \nothing;
+    ensures \result == ((byte & 0xc0u) == 0x80u);
+ */
 static bool is_continuation(uint8_t byte)
 {
     return (byte & 0xc0u) == 0x80u;
 }
 
+/*@ requires \valid(decoder) && \valid(scalar_out);
+    requires decoder->needed <= 3;
+    requires decoder->scalar <= 0x1fffffu;
+    assigns decoder->scalar, decoder->minimum, decoder->needed, *scalar_out;
+    ensures \result == TERM_UTF8_INCOMPLETE || \result == TERM_UTF8_SCALAR ||
+            \result == TERM_UTF8_INVALID;
+    ensures decoder->needed <= 3;
+    ensures decoder->scalar <= 0x1fffffu;
+ */
 TermUtf8Result term_utf8_feed(TermUtf8Decoder *decoder, uint8_t byte, uint32_t *scalar_out)
 {
     if (byte < 0x80u) {
@@ -290,6 +306,10 @@ int term_unicode_width(uint32_t scalar)
 
 #endif
 
+/*@ requires \valid(destination + (0 .. 3));
+    assigns destination[0 .. 3];
+    ensures 1 <= \result <= 4;
+ */
 size_t term_utf8_encode(uint32_t scalar, uint8_t destination[4])
 {
     if (scalar > 0x10ffffu || (scalar >= 0xd800u && scalar <= 0xdfffu)) {
