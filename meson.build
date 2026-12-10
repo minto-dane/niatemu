@@ -158,6 +158,11 @@ test('security reflection resistance',
   args: [meson.project_source_root() / 'tests/security_reflection_test.py', security_probe_exe.full_path()],
   timeout: 120,
 )
+test('response alphabet audit',
+  find_program('python3'),
+  args: [meson.project_source_root() / 'tests/response_alphabet_audit.py', meson.project_source_root()],
+  timeout: 10,
+)
 
 edge_case_test = executable('edge-case-test',
   'tests/edge_case_test.c',
