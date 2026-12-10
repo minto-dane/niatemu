@@ -3253,11 +3253,14 @@ int niatemu_platform_run(int argc, char **argv)
     (void)url_broker_start(&url_broker);
     (void)argc;
     int adopt_fd = -1;
+    int adopt_state_fd = -1;
     const char *adopt_state = NULL;
     const char *shell = getenv("SHELL");
     for (int argi = 1; argi < argc; argi++) {
         if (strncmp(argv[argi], "--adopt-fd=", 11) == 0) {
             adopt_fd = atoi(argv[argi] + 11);
+        } else if (strncmp(argv[argi], "--adopt-state-fd=", 17) == 0) {
+            adopt_state_fd = atoi(argv[argi] + 17);
         } else if (strncmp(argv[argi], "--adopt-state=", 14) == 0) {
             adopt_state = argv[argi] + 14;
         } else if (argv[argi][0] != '-') {
@@ -3375,6 +3378,11 @@ int niatemu_platform_run(int argc, char **argv)
         pty.master = adopt_fd;
         pty.child = -1;
         initial_spawned = true;
+        if (fcntl(adopt_fd, F_GETFD) < 0) {
+            fprintf(stderr, "adopt: fd %d invalid: %s\n", adopt_fd, strerror(errno));
+        } else {
+            fprintf(stderr, "adopt: fd %d ok\n", adopt_fd);
+        }
     } else if (ui_config.serial_device[0] != '\0') {
         initial_spawned = session_broker_available &&
             session_broker_spawn_serial(&session_broker, &pty, cfg_initial_columns, cfg_initial_rows, ui_config.serial_device);
@@ -3526,7 +3534,38 @@ int niatemu_platform_run(int argc, char **argv)
     sessions[0].ui.previous_scrollback_epoch = term_scrollback_epoch(terminal);
     snprintf(sessions[0].fallback_working_directory, sizeof(sessions[0].fallback_working_directory),
              "%s", initial_working_directory);
-    if (adopt_state != NULL) {
+    if (adopt_state_fd >= 0) {
+        /* state arrives in an inherited anonymous fd (memfd) so the sandboxed
+           process never needs open() to receive it */
+        char *serialized = malloc(1u << 20);
+        if (serialized != NULL) {
+            ssize_t adopt_length = read(adopt_state_fd, serialized, (1u << 20) - 1u);
+            if (adopt_length > 0) {
+                WorkspaceSnapshot adopt_snapshot;
+                workspace_snapshot_init(&adopt_snapshot);
+                if (workspace_snapshot_parse(&adopt_snapshot, serialized, (size_t)adopt_length)) {
+                    for (unsigned scan = 0; scan < WORKSPACE_MAX_PANES; scan++) {
+                        if (!adopt_snapshot.panes[scan].present) continue;
+                        workspace_replay_scrollback(terminal, &adopt_snapshot.panes[scan]);
+                        if (adopt_snapshot.panes[scan].working_directory[0] != '\0') {
+                            snprintf(sessions[0].fallback_working_directory,
+                                     sizeof(sessions[0].fallback_working_directory), "%s",
+                                     adopt_snapshot.panes[scan].working_directory);
+                        }
+                        break;
+                    }
+                    for (unsigned scan = 0; scan < WORKSPACE_MAX_TABS; scan++) {
+                        if (adopt_snapshot.tabs[scan].present && adopt_snapshot.tabs[scan].title[0] != '\0') {
+                            session_restore_title(&sessions[0], adopt_snapshot.tabs[scan].title);
+                            break;
+                        }
+                    }
+                }
+            }
+            free(serialized);
+        }
+        close(adopt_state_fd);
+    } else if (adopt_state != NULL) {
         int adopt_file = open(adopt_state, O_RDONLY);
         if (adopt_file >= 0) {
             char *serialized = malloc(1u << 20);
@@ -3558,7 +3597,7 @@ int niatemu_platform_run(int argc, char **argv)
             }
             close(adopt_file);
         }
-        (void)unlink(adopt_state);
+        (void)unlink(adopt_state); /* DEBUGKEEP */
     }
     if (has_restore_snapshot) {
         for (unsigned tab_slot = 0; tab_slot < WORKSPACE_MAX_TABS; tab_slot++) {
@@ -4125,13 +4164,15 @@ int niatemu_platform_run(int argc, char **argv)
                         snprintf(migration.tabs[0].title, sizeof(migration.tabs[0].title), "%s",
                                  term_title(sessions[pane].terminal));
 
-                        char state_path[256];
-                        snprintf(state_path, sizeof(state_path), "/tmp/niatemu-%u/detach-%ld-%u.state",
-                                 (unsigned)getuid(), (long)getpid(), source_tab);
-                        int state_fd = open(state_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-                        bool serialized = state_fd >= 0 && workspace_snapshot_write_fd(state_fd, &migration);
-                        if (state_fd >= 0) close(state_fd);
-                        if (!serialized) {
+                        /* the sandboxed process cannot create files, so the
+                           snapshot is serialized in memory and handed to the
+                           broker, which writes the handoff file itself */
+                        size_t blob_capacity = 65536u + WORKSPACE_SCROLLBACK_CAPACITY * 2u;
+                        char *state_blob = malloc(blob_capacity);
+                        size_t state_length = state_blob != NULL
+                            ? workspace_snapshot_serialize(&migration, state_blob, blob_capacity) : 0;
+                        if (state_length == 0) {
+                            free(state_blob);
                             fprintf(stderr, "failed to serialize tab state for detach\n");
                         } else {
                             char executable_path[1024];
@@ -4140,20 +4181,15 @@ int niatemu_platform_run(int argc, char **argv)
                                 fprintf(stderr, "cannot resolve executable path for detach\n");
                             } else {
                                 executable_path[path_length] = '\0';
-                                pid_t forked = fork();
-                                if (forked == 0) {
-                                    /* child: place the PTY master at a fixed fd number
-                                       without close-on-exec, then become a new window */
-                                    if (sessions[pane].pty.master != 245) {
-                                        (void)dup2(sessions[pane].pty.master, 245);
-                                    } else {
-                                        (void)fcntl(245, F_SETFD, 0);
-                                    }
-                                    execl(executable_path, executable_path, "--adopt-fd=245",
-                                          "--adopt-state", state_path, (char *)NULL);
-                                    _exit(127);
-                                }
-                                if (forked > 0) {
+                                /* the sandboxed terminal process cannot fork+exec
+                                   itself; the broker (outside the sandbox) performs
+                                   the spawn and fd transfer */
+                                bool spawned_detach = session_broker_available &&
+                                    session_broker_spawn_detached_window(&session_broker, executable_path,
+                                                                         state_blob, state_length,
+                                                                         sessions[pane].pty.master);
+                                free(state_blob);
+                                if (spawned_detach) {
                                     /* the new window owns the master now; drop our copy
                                        without SIGHUP — the shell never notices */
                                     terminal_session_release_ownership(&sessions[pane], &pty_hub);
@@ -4170,7 +4206,7 @@ int niatemu_platform_run(int argc, char **argv)
                                         }
                                     }
                                 } else {
-                                    fprintf(stderr, "fork failed for detach\n");
+                                    fprintf(stderr, "broker failed to spawn detached window\n");
                                 }
                             }
                         }

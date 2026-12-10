@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE 1
 
@@ -8,7 +9,9 @@
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -22,6 +25,7 @@
 #define SESSION_BROKER_TYPE_WINDOW 1u
 #define SESSION_BROKER_TYPE_SERIAL 2u
 #define SESSION_BROKER_TYPE_NOTIFY 3u
+#define SESSION_BROKER_TYPE_DETACH 4u
 
 typedef struct SessionBrokerRequest {
     uint32_t magic;
@@ -177,14 +181,107 @@ static int serial_open_device(const char *spec)
     return fd;
 }
 
+static bool read_request_maybe_fd(int socket, SessionBrokerRequest *request, int *fd_out)
+{
+    char control[CMSG_SPACE(sizeof(int))];
+    struct iovec iov = {.iov_base = request, .iov_len = sizeof(*request)};
+    struct msghdr message;
+    memset(&message, 0, sizeof(message));
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    ssize_t received;
+    do {
+        received = recvmsg(socket, &message, 0);
+    } while (received < 0 && errno == EINTR);
+    if (received != (ssize_t)sizeof(*request)) return false;
+    *fd_out = -1;
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    if (header != NULL && header->cmsg_level == SOL_SOCKET && header->cmsg_type == SCM_RIGHTS &&
+        header->cmsg_len >= CMSG_LEN(sizeof(int))) {
+        memcpy(fd_out, CMSG_DATA(header), sizeof(int));
+    }
+    return true;
+}
+
 static void broker_loop(int socket, const char *shell)
 {
     for (;;) {
         SessionBrokerRequest request;
-        if (!read_all(socket, &request, sizeof(request))) break;
-        if (request.magic != SESSION_BROKER_MAGIC) continue;
+        int passed_fd = -1;
+        if (!read_request_maybe_fd(socket, &request, &passed_fd)) break;
+        if (request.magic != SESSION_BROKER_MAGIC) {
+            if (passed_fd >= 0) close(passed_fd);
+            continue;
+        }
         request.working_directory[sizeof(request.working_directory) - 1u] = '\0';
         request.command[sizeof(request.command) - 1u] = '\0';
+        if (request.type == SESSION_BROKER_TYPE_DETACH) {
+            /* spawn a new window adopting an existing PTY master fd. The
+               sandboxed terminal process cannot create files, so the tab
+               state blob travels inline after the request and the broker
+               writes the handoff file itself. */
+            SessionBrokerResponse response = {
+                .magic = SESSION_BROKER_RESPONSE_MAGIC,
+                .status = -1,
+                .child = -1,
+            };
+            uint32_t blob_length = 0;
+            bool blob_ok = read_all(socket, &blob_length, sizeof(blob_length)) &&
+                           blob_length > 0 && blob_length <= (4u << 20);
+            char *blob = blob_ok ? malloc(blob_length) : NULL;
+            if (blob != NULL && !read_all(socket, blob, blob_length)) {
+                free(blob);
+                blob = NULL;
+            }
+            /* the adopted window process is itself sandboxed (no open()), so
+               the state blob cannot be a file it must open; it travels in an
+               anonymous memfd inherited alongside the master fd */
+            int state_fd = -1;
+            if (blob != NULL) {
+                state_fd = memfd_create("niatemu-detach", 0);
+                if (state_fd >= 0) {
+                    if (!write_all(state_fd, blob, blob_length)) {
+                        close(state_fd);
+                        state_fd = -1;
+                    } else {
+                        (void)lseek(state_fd, 0, SEEK_SET);
+                    }
+                }
+                free(blob);
+            }
+            if (passed_fd >= 0 && state_fd >= 0 && request.command[0] != '\0') {
+                pid_t detach_child = fork();
+                if (detach_child == 0) {
+                    if (passed_fd != 245) {
+                        (void)dup2(passed_fd, 245);
+                    } else {
+                        (void)fcntl(245, F_SETFD, 0);
+                    }
+                    if (state_fd != 246) {
+                        (void)dup2(state_fd, 246);
+                    } else {
+                        (void)fcntl(246, F_SETFD, 0);
+                    }
+                    execl(request.command, request.command, "--adopt-fd=245",
+                          "--adopt-state-fd=246", (char *)NULL);
+                    _exit(127);
+                }
+                if (detach_child > 0) {
+                    response.status = 0;
+                    response.child = (int32_t)detach_child;
+                }
+            }
+            if (state_fd >= 0) close(state_fd);
+            if (passed_fd >= 0) close(passed_fd);
+            (void)write_all(socket, &response, sizeof(response));
+            continue;
+        }
+        if (passed_fd >= 0) {
+            close(passed_fd);
+            passed_fd = -1;
+        }
         if (request.type == SESSION_BROKER_TYPE_WINDOW) {
             SessionBrokerResponse response = {
                 .magic = SESSION_BROKER_RESPONSE_MAGIC,
@@ -388,6 +485,42 @@ bool session_broker_notify(SessionBroker *broker, const char *text)
     SessionBrokerResponse response;
     if (!read_all(broker->socket, &response, sizeof(response))) return false;
     return response.magic == SESSION_BROKER_RESPONSE_MAGIC && response.status == 0;
+}
+
+bool session_broker_spawn_detached_window(SessionBroker *broker, const char *executable_path,
+                                          const char *state_blob, size_t state_length, int master_fd)
+{
+    if (broker->socket < 0 || executable_path == NULL || state_blob == NULL ||
+        state_length == 0 || state_length > (4u << 20) || master_fd < 0) return false;
+    SessionBrokerRequest request = {
+        .magic = SESSION_BROKER_MAGIC,
+        .columns = 0,
+        .rows = 0,
+        .type = SESSION_BROKER_TYPE_DETACH,
+    };
+    size_t exe_length = strlen(executable_path);
+    if (exe_length == 0 || exe_length >= sizeof(request.command)) return false;
+    memcpy(request.command, executable_path, exe_length + 1u);
+    /* the fd travels with the request via SCM_RIGHTS; the broker duplicates
+       it into the new window process, so the master never closes in between */
+    int dup_fd = dup(master_fd);
+    if (dup_fd < 0) return false;
+    if (!send_fd(broker->socket, dup_fd, &request, sizeof(request))) {
+        close(dup_fd);
+        return false;
+    }
+    close(dup_fd);
+    uint32_t blob_length = (uint32_t)state_length;
+    if (!write_all(broker->socket, &blob_length, sizeof(blob_length)) ||
+        !write_all(broker->socket, state_blob, state_length)) {
+        return false;
+    }
+    SessionBrokerResponse response;
+    if (!read_all(broker->socket, &response, sizeof(response)) ||
+        response.magic != SESSION_BROKER_RESPONSE_MAGIC) {
+        return false;
+    }
+    return response.status == 0;
 }
 
 bool session_broker_spawn_window(SessionBroker *broker, const char *executable_path)

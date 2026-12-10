@@ -78,7 +78,8 @@ void ui_config_defaults(UiConfig *config)
     config->keybindings[31] = (UiKeyBinding){.key = (uint32_t)'m', .modifiers = UI_KEY_MODIFIER_CTRL | UI_KEY_MODIFIER_SHIFT, .action = UI_ACTION_NEW_WINDOW};
     default_keybinding(config, 32, 'u', UI_ACTION_UNICODE_INPUT);
     default_keybinding(config, 33, 'y', UI_ACTION_ZOOM_TOGGLE);
-    config->keybinding_count = 34;
+    default_keybinding(config, 34, 'b', UI_ACTION_TAB_DETACH);
+    config->keybinding_count = 35;
 }
 
 static char *trim(char *text)
