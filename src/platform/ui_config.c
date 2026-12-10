@@ -41,6 +41,7 @@ void ui_config_defaults(UiConfig *config)
         .shell_integration = true,
         .remote_control = false,
         .opacity = 1.0f,
+        .quake_mode = false,
         .pager = "less -R",
     };
     default_keybinding(config, 0, ' ', UI_ACTION_VI_TOGGLE);
@@ -127,15 +128,8 @@ static bool parse_unsigned(const char *text, unsigned minimum, unsigned maximum,
     return true;
 }
 
-typedef struct UiTheme {
-    const char *name;
-    uint8_t foreground[3];
-    uint8_t background[3];
-    uint8_t palette[16][3];
-} UiTheme;
-
 /* Well-known color schemes; values from their canonical publications. */
-static const UiTheme UI_THEMES[] = {
+const UiTheme UI_THEMES[] = {
     { "solarized-dark",
       {0x83, 0x94, 0x96}, {0x00, 0x2b, 0x36},
       {{0x07,0x36,0x42},{0xdc,0x32,0x2f},{0x85,0x99,0x00},{0xb5,0x89,0x00},
@@ -180,9 +174,9 @@ static const UiTheme UI_THEMES[] = {
        {0x66,0xd9,0xef},{0xae,0x81,0xff},{0xa1,0xef,0xe4},{0xf9,0xf8,0xf5}} },
 };
 
-static void ui_config_apply_theme(UiConfig *config, const char *name)
+void ui_config_apply_theme(UiConfig *config, const char *name)
 {
-    for (size_t index = 0; index < sizeof(UI_THEMES) / sizeof(UI_THEMES[0]); index++) {
+    for (size_t index = 0; index < UI_THEMES_COUNT; index++) {
         if (strcmp(UI_THEMES[index].name, name) == 0) {
             memcpy(config->foreground, UI_THEMES[index].foreground, sizeof(config->foreground));
             memcpy(config->background, UI_THEMES[index].background, sizeof(config->background));
@@ -207,6 +201,8 @@ static bool parse_action(const char *text, UiAction *action)
         {"theme_toggle", UI_ACTION_THEME_TOGGLE},
         {"contrast_cycle", UI_ACTION_CONTRAST_CYCLE},
         {"profile_next", UI_ACTION_PROFILE_NEXT},
+        {"settings", UI_ACTION_SETTINGS_TOGGLE},
+        {"quake_toggle", UI_ACTION_QUAKE_TOGGLE},
         {"paste", UI_ACTION_PASTE},
         {"prompt_previous", UI_ACTION_PROMPT_PREVIOUS},
         {"prompt_next", UI_ACTION_PROMPT_NEXT},
@@ -350,7 +346,7 @@ bool ui_config_load_file(UiConfig *config, const char *path)
             else valid = false;
         } else if (strcmp(key, "theme") == 0) {
             bool found = false;
-            for (size_t ti = 0; ti < sizeof(UI_THEMES) / sizeof(UI_THEMES[0]); ti++) {
+            for (size_t ti = 0; ti < UI_THEMES_COUNT; ti++) {
                 if (strcmp(UI_THEMES[ti].name, value) == 0) found = true;
             }
             valid = found;
@@ -382,7 +378,7 @@ bool ui_config_load_file(UiConfig *config, const char *path)
                 const char *sub = dot + 1;
                 if (strcmp(sub, "theme") == 0) {
                     bool found = false;
-                    for (size_t ti = 0; ti < sizeof(UI_THEMES) / sizeof(UI_THEMES[0]); ti++) {
+                    for (size_t ti = 0; ti < UI_THEMES_COUNT; ti++) {
                         if (strcmp(UI_THEMES[ti].name, value) == 0) {
                             found = true;
                             memcpy(profile->foreground, UI_THEMES[ti].foreground, sizeof(profile->foreground));
@@ -485,6 +481,8 @@ bool ui_config_load_file(UiConfig *config, const char *path)
             if (strcmp(value, "enabled") == 0) parsed.remote_control = true;
             else if (strcmp(value, "disabled") == 0) parsed.remote_control = false;
             else valid = false;
+        } else if (strcmp(key, "quake") == 0) {
+            config->quake_mode = strcmp(value, "enabled") == 0 || strcmp(value, "true") == 0 || strcmp(value, "1") == 0;
         } else if (strcmp(key, "opacity") == 0) {
             char *end = NULL;
             float opacity = strtof(value, &end);

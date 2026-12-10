@@ -74,3 +74,19 @@ Implementation order:
 6. Integrate fcft/HarfBuzz text-run shaping for ligatures and complex scripts.
 7. Add shell integration/prompt navigation, vi mode, keyboard hints, configurable bindings.
 8. Evaluate image protocols only with explicit security isolation and user-controlled policy.
+
+## Rich GUI layer (2025-12 round)
+
+| Feature | Status | Verification |
+| --- | --- | --- |
+| Settings overlay dialog (in-terminal, wezterm launch-menu style) | implemented | real-GUI test: opens on keybinding, navigates, live theme application reaches framebuffer, closes cleanly |
+| Named profiles with live switching | implemented | real-GUI pixel verification of theme/font switching |
+| Bundled theme presets (solarized dark/light, gruvbox, dracula, nord, tokyo-night, monokai) | implemented | settings overlay cycling; pixel-exact theme verification |
+| Menu access to all actions (context menu, 20 entries) | implemented | menu items synthesize configured keybindings so custom bindings are honored |
+| Rich tab bar: close buttons, middle-click close, drag reorder | implemented | real-GUI verification of reorder/close |
+| Grid padding | implemented | `window_padding_x/y` config; visual verification |
+| Inactive pane dimming | implemented | `inactive_dim_alpha`; pixel-ratio verification |
+| Transparency/opacity | implemented | `_NET_WM_WINDOW_OPACITY` verified by real-GUI test |
+| Quake-style dropdown mode | implemented | `quake=enabled` borderless top-positioned window + `quake_toggle` hide/show action; real-GUI visibility flip verification |
+| Desktop notification integration | implemented | unfocused OSC 9/777 forwarded through the sandbox-external broker via gdbus to org.freedesktop.Notifications; end-to-end dbus delivery verification (requires a notification daemon; test skips cleanly without one) |
+| Session restore UI | implemented | in-terminal "workspace restored: N tabs" notification on startup restore |

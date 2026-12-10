@@ -230,6 +230,24 @@ m_dep = cc.find_library('m', required: false)
       timeout: 10,
       is_parallel: false,
     )
+    test('real GUI settings overlay',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_settings_overlay.py', aegis_term_exe.full_path()],
+      timeout: 15,
+      is_parallel: false,
+    )
+    test('real GUI desktop notification',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_desktop_notification.py', aegis_term_exe.full_path()],
+      timeout: 15,
+      is_parallel: false,
+    )
+    test('real GUI quake toggle',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_quake_toggle.py', aegis_term_exe.full_path()],
+      timeout: 15,
+      is_parallel: false,
+    )
     test('real GUI URL hints',
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_url_hints.py', aegis_term_exe.full_path()],

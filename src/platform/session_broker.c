@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -20,6 +21,7 @@
 #define SESSION_BROKER_TYPE_SHELL 0u
 #define SESSION_BROKER_TYPE_WINDOW 1u
 #define SESSION_BROKER_TYPE_SERIAL 2u
+#define SESSION_BROKER_TYPE_NOTIFY 3u
 
 typedef struct SessionBrokerRequest {
     uint32_t magic;
@@ -203,6 +205,31 @@ static void broker_loop(int socket, const char *shell)
             (void)write_all(socket, &response, sizeof(response));
             continue;
         }
+        if (request.type == SESSION_BROKER_TYPE_NOTIFY) {
+            SessionBrokerResponse response = {
+                .magic = SESSION_BROKER_RESPONSE_MAGIC,
+                .status = -1,
+                .child = -1,
+            };
+            if (request.command[0] != '\0') {
+                pid_t notify_child = fork();
+                if (notify_child == 0) {
+                    execlp("gdbus", "gdbus", "call", "--session",
+                           "--dest", "org.freedesktop.Notifications",
+                           "--object-path", "/org/freedesktop/Notifications",
+                           "--method", "org.freedesktop.Notifications.Notify",
+                           "aegis-term", "0", "", "aegis-term", request.command,
+                           "[]", "{}", "5000", (char *)NULL);
+                    _exit(127);
+                }
+                if (notify_child > 0) {
+                    response.status = 0;
+                    response.child = (int32_t)notify_child;
+                }
+            }
+            (void)write_all(socket, &response, sizeof(response));
+            continue;
+        }
         if (request.type == SESSION_BROKER_TYPE_SERIAL) {
             int serial_fd = serial_open_device(request.command);
             SessionBrokerResponse response = {
@@ -342,6 +369,25 @@ bool session_broker_spawn_serial(SessionBroker *broker, PosixPty *pty, uint16_t 
     int flags = fcntl(pty->master, F_GETFL, 0);
     if (flags >= 0) (void)fcntl(pty->master, F_SETFL, flags | O_NONBLOCK);
     return true;
+}
+
+bool session_broker_notify(SessionBroker *broker, const char *text)
+{
+    if (broker == NULL || broker->socket < 0 || text == NULL) return false;
+    SessionBrokerRequest request = {
+        .magic = SESSION_BROKER_MAGIC,
+        .columns = 0,
+        .rows = 0,
+        .type = SESSION_BROKER_TYPE_NOTIFY,
+        .reserved = 0,
+        .working_directory = {0},
+        .command = {0},
+    };
+    snprintf(request.command, sizeof(request.command), "%s", text);
+    if (!write_all(broker->socket, &request, sizeof(request))) return false;
+    SessionBrokerResponse response;
+    if (!read_all(broker->socket, &response, sizeof(response))) return false;
+    return response.magic == SESSION_BROKER_RESPONSE_MAGIC && response.status == 0;
 }
 
 bool session_broker_spawn_window(SessionBroker *broker, const char *executable_path)

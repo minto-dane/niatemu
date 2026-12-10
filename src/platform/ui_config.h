@@ -59,6 +59,8 @@ typedef enum UiAction {
     UI_ACTION_THEME_TOGGLE,
     UI_ACTION_CONTRAST_CYCLE,
     UI_ACTION_PROFILE_NEXT,
+    UI_ACTION_SETTINGS_TOGGLE,
+    UI_ACTION_QUAKE_TOGGLE,
 } UiAction;
 
 typedef struct UiKeyBinding {
@@ -71,6 +73,16 @@ typedef struct UiKeyBinding {
 #define UI_KEY_MODIFIER_SHIFT 2u
 #define UI_KEY_MODIFIER_ALT 4u
 #define UI_MAX_KEYBINDINGS 40u
+
+typedef struct UiTheme {
+    const char *name;
+    uint8_t foreground[3];
+    uint8_t background[3];
+    uint8_t palette[16][3];
+} UiTheme;
+
+extern const UiTheme UI_THEMES[];
+#define UI_THEMES_COUNT 7u
 
 #define UI_MAX_PROFILES 8u
 #define UI_PROFILE_NAME_LEN 32u
@@ -114,6 +126,7 @@ typedef struct UiConfig {
     bool shell_integration;
     bool remote_control;
     float opacity;
+    bool quake_mode;
     UiProfile profiles[UI_MAX_PROFILES];
     unsigned profile_count;
     UiKeyBinding keybindings[UI_MAX_KEYBINDINGS];
@@ -125,5 +138,7 @@ bool ui_config_load_file(UiConfig *config, const char *path);
 bool ui_config_load_default(UiConfig *config);
 UiAction ui_config_action_for_key(const UiConfig *config, uint32_t key,
                                   bool ctrl, bool shift, bool alt);
+
+void ui_config_apply_theme(UiConfig *config, const char *name);
 
 #endif

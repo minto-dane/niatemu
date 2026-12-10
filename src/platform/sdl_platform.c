@@ -1125,6 +1125,178 @@ static const char AEGIS_BASH_INTEGRATION[] =
     "PS0='\\033]133;C\\033\\\\'\n"
     "PS1=\"${PS1}\"'\\[\\033]133;B\\033\\\\\\]'\n";
 
+typedef enum SettingsEntryKind {
+    SETTINGS_BOOL,
+    SETTINGS_CYCLE,
+} SettingsEntryKind;
+
+typedef enum SettingsEntryId {
+    SETTINGS_LIGATURES = 0,
+    SETTINGS_SHELL_INTEGRATION,
+    SETTINGS_COPY_ON_SELECT,
+    SETTINGS_THEME,
+    SETTINGS_BELL,
+    SETTINGS_OSC52,
+    SETTINGS_CONTRAST,
+    SETTINGS_FONT_SIZE,
+    SETTINGS_PADDING,
+    SETTINGS_DIM,
+    SETTINGS_COUNT
+} SettingsEntryId;
+
+typedef struct SettingsOverlay {
+    bool active;
+    unsigned selected;
+} SettingsOverlay;
+
+static const char *const SETTINGS_LABELS[SETTINGS_COUNT] = {
+    "ligatures",
+    "shell integration",
+    "copy on select",
+    "theme",
+    "bell mode",
+    "osc52 clipboard",
+    "minimum contrast",
+    "font size",
+    "window padding",
+    "inactive pane dim",
+};
+
+static void settings_format_value(const UiConfig *config, unsigned entry, char *output, size_t capacity)
+{
+    switch ((SettingsEntryId)entry) {
+    case SETTINGS_LIGATURES:
+        snprintf(output, capacity, "%s", config->ligatures ? "enabled" : "disabled");
+        break;
+    case SETTINGS_SHELL_INTEGRATION:
+        snprintf(output, capacity, "%s", config->shell_integration ? "enabled" : "disabled");
+        break;
+    case SETTINGS_COPY_ON_SELECT:
+        snprintf(output, capacity, "%s", config->copy_on_select ? "enabled" : "disabled");
+        break;
+    case SETTINGS_THEME: {
+        /* report the first preset matching current colors, else custom */
+        const char *match = "custom";
+        for (size_t ti = 0; ti < UI_THEMES_COUNT; ti++) {
+            if (memcmp(config->background, UI_THEMES[ti].background, 3) == 0 &&
+                memcmp(config->foreground, UI_THEMES[ti].foreground, 3) == 0) {
+                match = UI_THEMES[ti].name;
+                break;
+            }
+        }
+        snprintf(output, capacity, "%s", match);
+        break;
+    }
+    case SETTINGS_BELL:
+        snprintf(output, capacity, "%s", config->bell_mode == UI_BELL_VISUAL ? "visual" : "none");
+        break;
+    case SETTINGS_OSC52:
+        snprintf(output, capacity, "%s", config->osc52_mode == UI_OSC52_ENABLED ? "enabled" : "disabled");
+        break;
+    case SETTINGS_CONTRAST:
+        snprintf(output, capacity, "%.1f", (double)config->minimum_contrast_x10 / 10.0);
+        break;
+    case SETTINGS_FONT_SIZE:
+        snprintf(output, capacity, "%u", config->font_size);
+        break;
+    case SETTINGS_PADDING:
+        snprintf(output, capacity, "%ux%u", config->window_padding_x, config->window_padding_y);
+        break;
+    case SETTINGS_DIM:
+        snprintf(output, capacity, "%u", config->inactive_dim_alpha);
+        break;
+    default:
+        output[0] = '\0';
+        break;
+    }
+}
+
+/* Cycle or toggle the setting forward/backward. Returns true when the renderer
+   must be recreated for the change to take effect. */
+static bool settings_cycle_entry(UiConfig *config, unsigned entry, bool forward)
+{
+    bool needs_renderer = false;
+    switch ((SettingsEntryId)entry) {
+    case SETTINGS_LIGATURES:
+        config->ligatures = !config->ligatures;
+        needs_renderer = true;
+        break;
+    case SETTINGS_SHELL_INTEGRATION:
+        config->shell_integration = !config->shell_integration;
+        break;
+    case SETTINGS_COPY_ON_SELECT:
+        config->copy_on_select = !config->copy_on_select;
+        break;
+    case SETTINGS_THEME: {
+        size_t count = UI_THEMES_COUNT;
+        size_t current = 0;
+        bool found = false;
+        for (size_t ti = 0; ti < count; ti++) {
+            if (memcmp(config->background, UI_THEMES[ti].background, 3) == 0 &&
+                memcmp(config->foreground, UI_THEMES[ti].foreground, 3) == 0) {
+                current = ti;
+                found = true;
+                break;
+            }
+        }
+        size_t next = !found ? 0 : (forward ? (current + 1) % count : (current + count - 1) % count);
+        ui_config_apply_theme(config, UI_THEMES[next].name);
+        needs_renderer = true;
+        break;
+    }
+    case SETTINGS_BELL:
+        config->bell_mode = config->bell_mode == UI_BELL_VISUAL ? UI_BELL_NONE : UI_BELL_VISUAL;
+        break;
+    case SETTINGS_OSC52:
+        config->osc52_mode = config->osc52_mode == UI_OSC52_ENABLED ? UI_OSC52_DISABLED : UI_OSC52_ENABLED;
+        break;
+    case SETTINGS_CONTRAST: {
+        static const unsigned steps[] = {10u, 21u, 45u, 70u};
+        unsigned current = config->minimum_contrast_x10;
+        int index = 0;
+        for (int si = 0; si < 4; si++) {
+            if (steps[si] == current) index = si;
+        }
+        index = forward ? (index + 1) % 4 : (index + 3) % 4;
+        config->minimum_contrast_x10 = steps[index];
+        needs_renderer = true;
+        break;
+    }
+    case SETTINGS_FONT_SIZE: {
+        int size = (int)config->font_size + (forward ? 1 : -1);
+        if (size < 6) size = 6;
+        if (size > 48) size = 48;
+        config->font_size = (unsigned)size;
+        needs_renderer = true;
+        break;
+    }
+    case SETTINGS_PADDING: {
+        static const unsigned steps[] = {0u, 4u, 8u, 16u, 24u};
+        unsigned current = config->window_padding_x;
+        int index = 0;
+        for (int si = 0; si < 5; si++) {
+            if (steps[si] == current) index = si;
+        }
+        index = forward ? (index + 1) % 5 : (index + 4) % 5;
+        config->window_padding_x = steps[index];
+        config->window_padding_y = steps[index];
+        needs_renderer = true;
+        break;
+    }
+    case SETTINGS_DIM: {
+        int dim = (int)config->inactive_dim_alpha + (forward ? 20 : -20);
+        if (dim < 0) dim = 200;
+        if (dim > 200) dim = 0;
+        config->inactive_dim_alpha = (unsigned)dim;
+        g_dim_alpha = (unsigned)dim;
+        break;
+    }
+    default:
+        break;
+    }
+    return needs_renderer;
+}
+
 typedef struct {
     const char *label;
     UiAction action;
@@ -1158,6 +1330,8 @@ static const ContextMenuItem CONTEXT_MENU_ITEMS[] = {
     { "Toggle Dark/Light Theme", UI_ACTION_THEME_TOGGLE },
     { "Cycle Minimum Contrast", UI_ACTION_CONTRAST_CYCLE },
     { "Next Profile", UI_ACTION_PROFILE_NEXT },
+    { "Settings", UI_ACTION_SETTINGS_TOGGLE },
+    { "Quake Hide/Show", UI_ACTION_QUAKE_TOGGLE },
 };
 
 #define CONTEXT_MENU_COUNT (sizeof(CONTEXT_MENU_ITEMS) / sizeof(CONTEXT_MENU_ITEMS[0]))
@@ -2304,7 +2478,8 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                     const SearchState *search, const HyperlinkPrompt *hyperlink_prompt,
                     const PastePrompt *paste_prompt, const UrlHintState *url_hints, const ViState *vi,
                     const char *notification, const char *tab_bar, bool bell_flash,
-                    const UnicodeInputState *unicode_input, const ContextMenu *context_menu)
+                    const UnicodeInputState *unicode_input, const ContextMenu *context_menu,
+                    const SettingsOverlay *settings, const UiConfig *ui_config)
 {
     unsigned tab_index = active_tab_index(sessions, active_index);
     TerminalTab *tab = &tabs[tab_index];
@@ -2457,7 +2632,33 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             }
             char label[64];
             (void)snprintf(label, sizeof(label), " %s", CONTEXT_MENU_ITEMS[index].label);
-            term_renderer_draw_preedit(renderer, menu_x / cell_width, row_y / row_height, label);
+            term_renderer_draw_preedit(renderer, menu_x, row_y, label);
+        }
+    }
+    if (settings != NULL && settings->active && ui_config != NULL) {
+        unsigned width_cells = 44;
+        int menu_width = (int)width_cells * cell_width;
+        int row_height = cell_height;
+        int total_height = (int)(SETTINGS_COUNT + 2u) * row_height;
+        int menu_x = (term_renderer_pixel_width(renderer) - menu_width) / 2;
+        int menu_y = (term_renderer_pixel_height(renderer) - total_height) / 2;
+        if (menu_x < 0) menu_x = 0;
+        if (menu_y < 0) menu_y = 0;
+        term_renderer_blend_rect(renderer, menu_x, menu_y, menu_width, total_height, 24, 26, 36, 255);
+        term_renderer_draw_preedit(renderer, menu_x, menu_y,
+                                   " Settings  (up/down select, left/right change, esc close)");
+        for (unsigned index = 0; index < SETTINGS_COUNT; index++) {
+            int row_y = menu_y + (int)(index + 1u) * row_height;
+            bool selected = index == settings->selected;
+            if (selected) {
+                term_renderer_blend_rect(renderer, menu_x, row_y, menu_width, row_height, 62, 68, 90, 255);
+            }
+            char value[64];
+            settings_format_value(ui_config, index, value, sizeof(value));
+            char line[96];
+            (void)snprintf(line, sizeof(line), " %c %-22s %s", selected ? '>' : ' ',
+                           SETTINGS_LABELS[index], value);
+            term_renderer_draw_preedit(renderer, menu_x, row_y, line);
         }
     }
     return present_frame(presenter, renderer);
@@ -2753,7 +2954,7 @@ int aegis_platform_run(int argc, char **argv)
         "aegis-term",
         term_renderer_pixel_width(renderer),
         term_renderer_pixel_height(renderer),
-        SDL_WINDOW_RESIZABLE);
+        SDL_WINDOW_RESIZABLE | (ui_config.quake_mode ? SDL_WINDOW_BORDERLESS : 0));
     if (window == NULL) {
         fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
@@ -2761,6 +2962,17 @@ int aegis_platform_run(int argc, char **argv)
         term_renderer_free(renderer);
         term_free(terminal);
         return 1;
+    }
+    if (ui_config.quake_mode) {
+        SDL_DisplayID display = SDL_GetDisplayForWindow(window);
+        if (display != 0) {
+            SDL_Rect bounds;
+            if (SDL_GetDisplayBounds(display, &bounds)) {
+                SDL_SetWindowPosition(window, bounds.x, bounds.y);
+                SDL_SetWindowSize(window, bounds.w, term_renderer_pixel_height(renderer));
+                SDL_SetWindowPosition(window, bounds.x, bounds.y);
+            }
+        }
     }
 
     Presenter presenter = {.window = window};
@@ -2945,6 +3157,12 @@ int aegis_platform_run(int argc, char **argv)
         }
         reindex_tab_sessions(tabs, sessions);
     }
+    unsigned restored_tab_count = 0;
+    if (has_restore_snapshot) {
+        for (unsigned tab_slot = 0; tab_slot < WORKSPACE_MAX_TABS; tab_slot++) {
+            if (tabs[tab_slot].active) restored_tab_count++;
+        }
+    }
     unsigned active_index = 0;
     if (has_restore_snapshot && restore_snapshot.active_slot < PTY_HUB_MAX_SESSIONS &&
         tabs[restore_snapshot.active_slot].active) {
@@ -2964,6 +3182,8 @@ int aegis_platform_run(int argc, char **argv)
     bool blink_visible = true;
     SessionUiState ui = sessions[0].ui;
     ContextMenu context_menu = {0};
+    SettingsOverlay settings_overlay = {0};
+    bool window_focused = true;
     int divider_drag_node = -1;
     int tab_drag_pane = -1;
     int tab_drag_last_step = 0;
@@ -2980,6 +3200,10 @@ int aegis_platform_run(int argc, char **argv)
 #define bell_flash_frames ui.bell_flash_frames
 #define notification_frames ui.notification_frames
 #define notification ui.notification
+    if (restored_tab_count > 1u) {
+        (void)snprintf(notification, sizeof(notification), "workspace restored: %u tabs", restored_tab_count);
+        notification_frames = 240;
+    }
 #define hyperlink_prompt ui.hyperlink_prompt
 #define close_confirm ui.close_confirm
 #define paste_prompt ui.paste_prompt
@@ -3166,6 +3390,32 @@ int aegis_platform_run(int argc, char **argv)
                 }
                 bool shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
                 uint16_t page = term_rows(terminal) > 1 ? (uint16_t)(term_rows(terminal) - 1) : 1;
+                if (settings_overlay.active) {
+                    bool settings_handled = true;
+                    if (event.key.key == SDLK_ESCAPE) {
+                        settings_overlay.active = false;
+                    } else if (event.key.key == SDLK_UP) {
+                        settings_overlay.selected = (settings_overlay.selected + SETTINGS_COUNT - 1u) % SETTINGS_COUNT;
+                    } else if (event.key.key == SDLK_DOWN) {
+                        settings_overlay.selected = (settings_overlay.selected + 1u) % SETTINGS_COUNT;
+                    } else if (event.key.key == SDLK_LEFT || event.key.key == SDLK_RIGHT ||
+                               event.key.key == SDLK_RETURN || event.key.key == SDLK_SPACE) {
+                        bool forward = event.key.key != SDLK_LEFT;
+                        if (settings_cycle_entry(&ui_config, settings_overlay.selected, forward)) {
+                            apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                            &content_columns, &content_rows, ui_config.font_size);
+                            g_pad_x = ui_config.window_padding_x;
+                            g_pad_y = ui_config.window_padding_y;
+                        }
+                    } else {
+                        settings_handled = false;
+                    }
+                    if (settings_handled) {
+                        dirty = true;
+                        have_event = SDL_PollEvent(&event);
+                        continue;
+                    }
+                }
                 bool ctrl = (event.key.mod & SDL_KMOD_CTRL) != 0;
                 bool alt = (event.key.mod & SDL_KMOD_ALT) != 0;
                 UiAction key_action = ui_config_action_for_key(&ui_config,
@@ -3414,6 +3664,19 @@ int aegis_platform_run(int argc, char **argv)
                         sync_tab_layout(tabs, tab_index, sessions, content_columns, content_rows);
                         dirty = true;
                     }
+                } else if (key_action == UI_ACTION_QUAKE_TOGGLE) {
+                    static bool quake_hidden = false;
+                    if (quake_hidden) {
+                        (void)SDL_ShowWindow(window);
+                        (void)SDL_RaiseWindow(window);
+                        quake_hidden = false;
+                    } else {
+                        (void)SDL_HideWindow(window);
+                        quake_hidden = true;
+                    }
+                } else if (key_action == UI_ACTION_SETTINGS_TOGGLE) {
+                    settings_overlay.active = !settings_overlay.active;
+                    dirty = true;
                 } else if (key_action == UI_ACTION_PROFILE_NEXT) {
                     if (ui_config.profile_count > 0) {
                         g_profile_index = (g_profile_index + 1u) % ui_config.profile_count;
@@ -3912,8 +4175,10 @@ int aegis_platform_run(int argc, char **argv)
                     forward_terminal_responses(sessions[session_index].terminal, &sessions[session_index].pty);
                 }
             } else if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+                window_focused = true;
                 if ((term_modes(terminal) & TERM_MODE_FOCUS_EVENTS) != 0) write_bytes(&pty, "\x1b[I", 3);
             } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+                window_focused = false;
                 if ((term_modes(terminal) & TERM_MODE_FOCUS_EVENTS) != 0) write_bytes(&pty, "\x1b[O", 3);
             } else if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
                 int pixel_width = 0;
@@ -4019,6 +4284,9 @@ int aegis_platform_run(int argc, char **argv)
             (void)term_notification_copy_text(terminal, notification, sizeof(notification));
             notification_frames = 12;
             (void)SDL_FlashWindow(window, SDL_FLASH_BRIEFLY);
+            if (!window_focused) {
+                (void)session_broker_notify(&session_broker, notification);
+            }
             dirty = true;
         }
         if ((events & TERM_EVENT_TITLE_CHANGED) != 0) {
@@ -4099,7 +4367,7 @@ int aegis_platform_run(int argc, char **argv)
             if (!present(&presenter, renderer, sessions, tabs, active_index, content_columns, content_rows,
                          scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &paste_prompt, &url_hints, &vi,
                          notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0,
-                         &unicode_input, &context_menu)) {
+                         &unicode_input, &context_menu, &settings_overlay, &ui_config)) {
                 fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());
                 running = false;
             }
