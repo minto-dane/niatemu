@@ -150,6 +150,8 @@ struct TermTerminal {
     uint16_t rows;
     uint16_t max_columns;
     uint16_t max_rows;
+    uint16_t cap_columns;
+    uint16_t cap_rows;
     uint16_t scrollback_limit;
     uint16_t scrollback_count;
     uint16_t scrollback_start;

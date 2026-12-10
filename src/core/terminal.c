@@ -10,7 +10,7 @@ static bool valid_config(const TermConfig *config)
 {
     return config != NULL && config->columns > 0 && config->rows > 0 &&
            config->max_columns >= config->columns && config->max_rows >= config->rows &&
-           config->max_columns <= 1024 && config->max_rows <= 1024;
+           config->max_columns <= 2048 && config->max_rows <= 1024;
 }
 
 static void set_error(TermError *error_out, TermError error)
@@ -65,8 +65,14 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     terminal_initialize_colors(terminal);
     terminal->columns = config->columns;
     terminal->rows = config->rows;
-    terminal->max_columns = config->max_columns;
-    terminal->max_rows = config->max_rows;
+    /* backing store starts at the initial size and grows on demand in
+       term_resize; max_columns/max_rows are the allocation stride, while
+       cap_columns/cap_rows are the hard validation limits. This keeps small
+       windows cheap even when much larger sizes are permitted. */
+    terminal->max_columns = config->columns;
+    terminal->max_rows = config->rows;
+    terminal->cap_columns = config->max_columns;
+    terminal->cap_rows = config->max_rows;
     terminal->scrollback_limit = config->scrollback_lines;
     terminal->ambiguous_width_wide = config->ambiguous_width_wide;
     terminal->scroll_bottom = (uint16_t)(config->rows - 1);
@@ -540,9 +546,82 @@ static void clamp_cursor(TermTerminal *terminal, TermCellPoint *cursor)
     }
 }
 
+
+/* Grow the backing store stride when a resize exceeds current allocation.
+   Cells are moved wholesale (ownership transfers with the memory, so no
+   reference counts change); rows/columns outside the old extent start as
+   fresh zeroed cells exactly as in term_new. */
+static bool grow_one_screen(TermCell **buffer, uint16_t **order, uint8_t **wrapped,
+                            uint16_t old_cols, uint16_t old_rows, uint16_t new_cols, uint16_t new_rows)
+{
+    size_t new_count = (size_t)new_cols * new_rows;
+    TermCell *cells = calloc(new_count, sizeof(TermCell));
+    uint16_t *new_order = calloc(new_rows, sizeof(uint16_t));
+    uint8_t *new_wrapped = calloc(new_rows, sizeof(uint8_t));
+    if (cells == NULL || new_order == NULL || new_wrapped == NULL) {
+        free(cells);
+        free(new_order);
+        free(new_wrapped);
+        return false;
+    }
+    for (uint16_t row = 0; row < old_rows; row++) {
+        uint16_t physical = (*order)[row];
+        for (uint16_t column = 0; column < old_cols; column++) {
+            cells[(size_t)row * new_cols + column] = (*buffer)[(size_t)physical * old_cols + column];
+        }
+        new_order[row] = row;
+        new_wrapped[row] = (*wrapped)[physical];
+    }
+    for (uint16_t row = old_rows; row < new_rows; row++) {
+        new_order[row] = row;
+    }
+    free(*buffer);
+    free(*order);
+    free(*wrapped);
+    *buffer = cells;
+    *order = new_order;
+    *wrapped = new_wrapped;
+    return true;
+}
+
+static bool grid_grow_backing_impl(TermTerminal *terminal, uint16_t columns, uint16_t rows)
+{
+    if (columns <= terminal->max_columns && rows <= terminal->max_rows) return true;
+    uint16_t new_cols = columns > terminal->max_columns ? columns : terminal->max_columns;
+    uint16_t new_rows = rows > terminal->max_rows ? rows : terminal->max_rows;
+    uint16_t old_cols = terminal->max_columns;
+    uint16_t old_rows = terminal->max_rows;
+
+    if (!grow_one_screen(&terminal->normal_screen, &terminal->normal_order, &terminal->normal_wrapped,
+                         old_cols, old_rows, new_cols, new_rows)) return false;
+    if (!grow_one_screen(&terminal->alternate_screen, &terminal->alternate_order, &terminal->alternate_wrapped,
+                         old_cols, old_rows, new_cols, new_rows)) return false;
+    if (terminal->scrollback_limit != 0) {
+        size_t new_count = (size_t)terminal->scrollback_limit * new_cols;
+        TermCell *cells = calloc(new_count, sizeof(TermCell));
+        if (cells == NULL) return false;
+        for (uint16_t line = 0; line < terminal->scrollback_limit; line++) {
+            for (uint16_t column = 0; column < old_cols; column++) {
+                cells[(size_t)line * new_cols + column] = terminal->scrollback[(size_t)line * old_cols + column];
+            }
+        }
+        free(terminal->scrollback);
+        terminal->scrollback = cells;
+    }
+    terminal->max_columns = new_cols;
+    terminal->max_rows = new_rows;
+    terminal->screen = terminal->active_screen == TERM_SCREEN_NORMAL ? terminal->normal_screen : terminal->alternate_screen;
+    terminal->screen_order = terminal->active_screen == TERM_SCREEN_NORMAL ? terminal->normal_order : terminal->alternate_order;
+    terminal->screen_wrapped = terminal->active_screen == TERM_SCREEN_NORMAL ? terminal->normal_wrapped : terminal->alternate_wrapped;
+    return true;
+}
+
 bool term_resize(TermTerminal *terminal, uint16_t columns, uint16_t rows)
 {
-    if (terminal == NULL || columns == 0 || rows == 0 || columns > terminal->max_columns || rows > terminal->max_rows) {
+    if (terminal == NULL || columns == 0 || rows == 0 || columns > terminal->cap_columns || rows > terminal->cap_rows) {
+        return false;
+    }
+    if (!grid_grow_backing_impl(terminal, columns, rows)) {
         return false;
     }
 
@@ -2033,7 +2112,7 @@ static void change_column_mode(TermTerminal *terminal, bool enabled)
 {
     if (enabled && (terminal->modes & TERM_MODE_ALLOW_80_132) == 0) return;
     uint16_t target_columns = enabled ? 132u : 80u;
-    if (target_columns > terminal->max_columns) target_columns = terminal->max_columns;
+    if (target_columns > terminal->cap_columns) target_columns = terminal->cap_columns;
     if ((terminal->modes & TERM_MODE_NO_CLEAR_ON_COLUMN_CHANGE) == 0) {
         erase_display(terminal, 2);
         terminal->cursor = (TermCellPoint){0, 0};
@@ -3168,7 +3247,7 @@ void terminal_execute_csi(TermTerminal *terminal, uint8_t final)
             uint16_t requested = param_or(terminal, 0, 0);
             if (requested == 0 || requested == 80 || requested == 132) {
                 uint16_t target = requested == 132 ? 132u : 80u;
-                if (target > terminal->max_columns) target = terminal->max_columns;
+                if (target > terminal->cap_columns) target = terminal->cap_columns;
                 if (terminal->cursor.column >= target) terminal->cursor.column = (uint16_t)(target - 1u);
                 if (target != terminal->columns && term_resize(terminal, target, terminal->rows)) {
                     terminal->events |= TERM_EVENT_SIZE_CHANGED;

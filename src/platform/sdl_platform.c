@@ -43,8 +43,8 @@ static int g_tab_hover = -1;
 static uint16_t cfg_initial_columns = INITIAL_COLUMNS;
 static uint16_t cfg_initial_rows = 24u;
 #define INITIAL_ROWS 24u
-#define MAX_COLUMNS 512u
-#define MAX_ROWS 256u
+#define MAX_COLUMNS 2048u
+#define MAX_ROWS 1024u
 
 #define MAX_SELECTION_COPY_BYTES (1024u * 1024u)
 
