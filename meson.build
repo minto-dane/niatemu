@@ -494,9 +494,12 @@ endif
 
 weston_prog = find_program('weston', required: false)
 if weston_prog.found()
+  wayland_env = environment()
+  wayland_env.set('NIATEMU_TERM_BIN', niatemu_term_exe.full_path())
   test('Wayland runtime smoke',
     find_program('tests/verify_wayland.sh'),
     timeout: 30,
+    env: wayland_env,
   )
 endif
 python3_prog = find_program('python3', required: false)
