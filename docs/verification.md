@@ -135,3 +135,37 @@ Findings and resolutions:
 - Remaining honest limitation: CBMC input-length bounds mean inputs longer
   than the cap are covered by the informal per-character induction argument,
   not the machine proof; Coq-level unbounded stream reasoning is future work.
+
+## Verification tool division of labor
+
+Each tool covers what the others structurally cannot:
+
+- **Coq** — bit-level proof of the UTF-8 decode state machine, zero axioms:
+  mathematical certainty for the decoder transition function itself.
+- **CBMC** — bounded model checking of parser+grid+resize harnesses:
+  bit-exact memory safety for bounded executions (15232 assertions).
+- **Frama-C/WP** — `verification/framac/utf8_contracts.c`: ACSL contracts +
+  RTE proving absence of runtime errors (invalid memory, arithmetic
+  overflow) for *unbounded* executions — no depth limit, unlike CBMC.
+  Provers: alt-ergo via `verification/framac/run_wp.sh`.
+- **libFuzzer + AFL++** — two independent coverage-guided engines over the
+  full terminal core with layered oracles: ASan/UBSan, object invariants
+  after every operation, chunk-determinism differential, resize
+  interleaving. Regression corpus in `verification/fuzz/seed_corpus/`
+  includes every minimized input that ever found a bug.
+- **Invariant validator** — `term_validate_invariants` walks every storage
+  position (screens, scrollback, composed-grapheme pool, hyperlink pool,
+  free lists, hash chains) after every mutation inside the fuzz harness;
+  it is what turns memory-accounting bugs that silent testing would miss
+  into immediate crashes.
+
+### Bugs the layered fuzzing found (all fixed, all in the regression corpus)
+
+- wide-pair overwrite destruction (continuation orphaning)
+- erased cells carrying hyperlink references into resize
+- reflow wide-pair straddling the wrap boundary
+- reflow overwriting stale scrollback positions outside the logical ring
+  without releasing their references
+- reflow trailing-row trim leaking snapshot references of dropped rows
+  (the root cause was invisible without the invariant oracle: the leak
+  was exactly one reference per affected cell)
