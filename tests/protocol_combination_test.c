@@ -197,8 +197,15 @@ static void test_interop_responses(void)
     term_free(terminal);
 }
 
+static void test_kitty_keyboard_deep_nesting_and_reset(void);
+static void test_ligature_cell_consistency(void);
+static void test_wide_at_margin_wrap(void);
+
 int main(void)
 {
+    test_kitty_keyboard_deep_nesting_and_reset();
+    test_ligature_cell_consistency();
+    test_wide_at_margin_wrap();
     test_interop_responses();
     test_image_scrolls_off_and_is_evicted();
     test_image_delete_all_and_by_id();
@@ -216,4 +223,54 @@ int main(void)
     }
     printf("all protocol combination tests passed\n");
     return 0;
+}
+
+/* kitty keyboard: deep push/pop nesting, reset restoration after abnormal exit */
+static void test_kitty_keyboard_deep_nesting_and_reset(void)
+{
+    TermTerminal *terminal = make_term(20, 5);
+    /* nested TUI apps each push their own enhancement level */
+    for (int i = 0; i < 8; i++) write_text(terminal, "\x1b[>1u");
+    write_text(terminal, "\x1b[>3u");
+    /* pop twice: outer app level restored */
+    write_text(terminal, "\x1b[<u\x1b[<u");
+    unsigned flags_after_pops = term_kitty_keyboard_flags(terminal);
+    CHECK(flags_after_pops == 1);
+    /* application dies without popping: full reset must restore normal mode */
+    write_text(terminal, "\x1b[>15u" "\x1b" "c");
+    CHECK(term_kitty_keyboard_flags(terminal) == 0);
+    term_free(terminal);
+}
+
+/* ligature cell-model consistency: cursor and cells stay aligned in ligature text */
+static void test_ligature_cell_consistency(void)
+{
+    TermTerminal *terminal = make_term(40, 4);
+    write_text(terminal, "x != y => z");
+    /* cells must contain the literal characters; ligature is render-time only */
+    CHECK(term_cell_at(terminal, 0, 0)->scalar == 'x');
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == '!');
+    CHECK(term_cell_at(terminal, 0, 3)->scalar == '=');
+    CHECK(term_cell_at(terminal, 0, 7)->scalar == 0x3d);
+    CHECK(term_cell_at(terminal, 0, 8)->scalar == 0x3e);
+    /* cursor after the sequence is column 11: ligature merging never moves cells */
+    TermCellPoint cursor = term_cursor(terminal);
+    CHECK(cursor.column == 11 && cursor.row == 0);
+    /* BS moves exactly one cell left regardless of ligature shaping */
+    write_text(terminal, "\x08");
+    cursor = term_cursor(terminal);
+    CHECK(cursor.column == 10);
+    term_free(terminal);
+}
+
+/* wide grapheme at right margin: continuation integrity across wrap */
+static void test_wide_at_margin_wrap(void)
+{
+    TermTerminal *terminal = make_term(4, 3);
+    write_text(terminal, "ab" "\xe3\x81" "\x82");  /* ab + U+3042 width 2 exactly fills row */
+    CHECK(term_cell_at(terminal, 0, 2)->scalar == 0x3042);
+    CHECK(term_cell_at(terminal, 0, 3)->continuation);
+    write_text(terminal, "c");
+    CHECK(term_validate_invariants(terminal));
+    term_free(terminal);
 }
