@@ -459,7 +459,7 @@ bool ui_config_load_file(UiConfig *config, const char *path)
                 memcpy(parsed.pager, value, strlen(value) + 1u);
             }
         } else if (strcmp(key, "keybind") == 0) {
-            static const unsigned first_custom_marker = 34u;
+            static const unsigned first_custom_marker = 35u;
             if (parsed.keybinding_count == first_custom_marker &&
                 parsed.keybindings[0].action == UI_ACTION_VI_TOGGLE) {
                 parsed.keybinding_count = 0;

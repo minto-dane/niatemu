@@ -331,6 +331,43 @@ static TermReflowRow *reflow_snapshot_normal(TermTerminal *terminal, uint16_t *c
     return rows;
 }
 
+
+/* iterate the linear cell stream of a wrapped unit: rows in a unit chain
+   are concatenated into one logical stream, skipping fully consumed rows */
+static bool reflow_next_cell(TermReflowRow *input, uint16_t row_end,
+                             uint16_t *input_row, uint16_t *input_column, TermCell *out)
+{
+    while (*input_row < row_end && *input_column >= input[*input_row].length) {
+        (*input_row)++;
+        *input_column = 0;
+    }
+    if (*input_row >= row_end) return false;
+    *out = input[*input_row].cells[*input_column];
+    (*input_column)++;
+    return true;
+}
+
+/* number of output positions a unit occupies at the given width, accounting
+   for padding: a width-2 head must never straddle the wrap boundary, so when
+   it would land on the last column a blank pad cell takes that column and the
+   pair starts on the next row (xterm/kitty behavior) */
+static uint32_t reflow_unit_positions(TermReflowRow *input, uint16_t first, uint16_t row_end,
+                                      uint16_t columns)
+{
+    uint16_t input_row = first;
+    uint16_t input_column = 0;
+    uint32_t position = 0;
+    TermCell cell;
+    while (reflow_next_cell(input, row_end, &input_row, &input_column, &cell)) {
+        if (columns > 1 && (position % columns) == columns - 1u &&
+            cell.width == 2 && !cell.continuation) {
+            position++;
+        }
+        position++;
+    }
+    return position;
+}
+
 static uint32_t reflow_measure(TermReflowRow *rows, uint16_t count, uint16_t columns)
 {
     uint32_t output_row = 0;
@@ -344,7 +381,8 @@ static uint32_t reflow_measure(TermReflowRow *rows, uint16_t count, uint16_t col
             continues = rows[row].wrapped != 0;
             row++;
         } while (continues && row < count);
-        uint32_t output_rows = length == 0 ? 1u : (length + columns - 1u) / columns;
+        uint32_t positions = length == 0 ? 0 : reflow_unit_positions(rows, first, row, columns);
+        uint32_t output_rows = positions == 0 ? 1u : (positions + columns - 1u) / columns;
         for (uint16_t i = first; i < row; i++) {
             rows[i].unit_output_row = output_row;
         }
@@ -446,20 +484,35 @@ static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint1
             continues = input[row].wrapped != 0;
             row++;
         } while (continues && row < input_count);
-        uint32_t output_rows = length == 0 ? 1u : (length + columns - 1u) / columns;
+        uint32_t positions = length == 0 ? 0 : reflow_unit_positions(input, first, row, columns);
+        uint32_t output_rows = positions == 0 ? 1u : (positions + columns - 1u) / columns;
         uint32_t unit_output_row = input[first].unit_output_row;
         uint16_t input_row = first;
         uint16_t input_column = 0;
-        uint32_t positions = output_rows * columns;
-        for (uint32_t position = 0; position < positions; position++) {
-            while (input_row < row && input_column >= input[input_row].length) {
-                input_row++;
-                input_column = 0;
+        uint32_t positions_total = output_rows * columns;
+        uint32_t position = 0;
+        TermCell streamed;
+        while (reflow_next_cell(input, row, &input_row, &input_column, &streamed)) {
+            if (position >= positions_total) break;
+            if (columns > 1 && (position % columns) == columns - 1u &&
+                streamed.width == 2 && !streamed.continuation) {
+                /* the wide pair may not straddle the wrap boundary: emit a
+                   blank pad in the last column and defer the pair to the
+                   next row */
+                uint32_t pad_row = unit_output_row + position / columns;
+                if (pad_row >= dropped_rows) {
+                    reflow_write_cell(terminal, screen_copy, pad_row - dropped_rows,
+                                      (uint16_t)(position % columns), blank,
+                                      rows, columns, scrollback_rows, screen_start_row,
+                                      screen_wrapped, position / columns + 1u < output_rows);
+                }
+                position++;
             }
-            TermCell cell = blank;
-            if (position < length && input_row < row) {
-                cell = input[input_row].cells[input_column];
-                input_column++;
+            TermCell cell = streamed;
+            if (columns == 1 && (cell.width == 2 || cell.continuation)) {
+                /* a width-1 terminal cannot represent wide pairs at all;
+                   degrade both halves to padding so the cell model stays valid */
+                cell = blank;
             }
             uint32_t output_row = unit_output_row + position / columns;
             if (output_row >= dropped_rows) {
@@ -470,6 +523,19 @@ static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint1
                                   rows, columns, scrollback_rows, screen_start_row,
                                   screen_wrapped, row_wrapped);
             }
+            position++;
+        }
+        while (position < positions_total) {
+            uint32_t output_row = unit_output_row + position / columns;
+            if (output_row >= dropped_rows) {
+                uint32_t relative_row = output_row - dropped_rows;
+                uint16_t output_column = (uint16_t)(position % columns);
+                bool row_wrapped = position / columns + 1u < output_rows;
+                reflow_write_cell(terminal, screen_copy, relative_row, output_column, blank,
+                                  rows, columns, scrollback_rows, screen_start_row,
+                                  screen_wrapped, row_wrapped);
+            }
+            position++;
         }
     }
 
