@@ -1,5 +1,5 @@
-#ifndef AEGIS_CORE_UNICODE_H
-#define AEGIS_CORE_UNICODE_H
+#ifndef NIATEMU_CORE_UNICODE_H
+#define NIATEMU_CORE_UNICODE_H
 
 #include <stdbool.h>
 #include <stdint.h>

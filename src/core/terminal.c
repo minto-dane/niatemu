@@ -3299,13 +3299,13 @@ static void terminal_execute_gettcap(TermTerminal *terminal, const uint8_t *byte
     hex_decode_name(bytes, length, name, sizeof(name));
     const char *value = NULL;
     if (strcmp(name, "TN") == 0) {
-        value = "aegis-term";
+        value = "niatemu";
     } else if (strcmp(name, "Co") == 0 || strcmp(name, "colors") == 0) {
         value = "16777216";
     } else if (strcmp(name, "RGB") == 0) {
         value = "8/8/8";
     } else if (strcmp(name, "name") == 0) {
-        value = "aegis-term";
+        value = "niatemu";
     } else if (strcmp(name, "TS") == 0) {
         value = "";
     } else if (strcmp(name, "Su") == 0) {

@@ -14,7 +14,7 @@ def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
         found = subprocess.run(
-            ["xdotool", "search", "--class", "aegis-term"],
+            ["xdotool", "search", "--class", "niatemu"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
         ).stdout.split()
         for candidate in found:
@@ -27,7 +27,7 @@ def activate_window(owner_pid):
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
                 return candidate
         time.sleep(0.05)
-    raise RuntimeError("aegis-term window did not appear")
+    raise RuntimeError("niatemu window did not appear")
 
 # The desktop notification service must exist for end-to-end delivery; skip cleanly without one.
 probe = subprocess.run(
@@ -39,7 +39,7 @@ if probe.returncode != 0:
     print("real GUI desktop notification skipped (no notification service)")
     sys.exit(0)
 
-with tempfile.TemporaryDirectory(prefix="aegis-notify-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-notify-") as directory:
     root = Path(directory)
     script = root / "emit.sh"
     marker = "AESKTOP9917"

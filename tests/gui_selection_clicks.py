@@ -12,7 +12,7 @@ def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
         found = subprocess.run(
-            ["xdotool", "search", "--class", "aegis-term"],
+            ["xdotool", "search", "--class", "niatemu"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
         ).stdout.split()
         for candidate in found:
@@ -29,7 +29,7 @@ def activate_window(owner_pid):
             if activated.returncode == 0:
                 return candidate
         time.sleep(0.05)
-    raise RuntimeError("aegis-term window did not appear")
+    raise RuntimeError("niatemu window did not appear")
 
 def key(window, chord):
     subprocess.run(["xdotool", "key", "--window", window, chord], check=True)
@@ -38,11 +38,11 @@ def type_command(window, command):
     subprocess.run(["xdotool", "type", "--window", window, "--delay", "12", command], check=True)
     key(window, "Return")
 
-temporary = tempfile.TemporaryDirectory(prefix="aegis-selectconfig-")
+temporary = tempfile.TemporaryDirectory(prefix="niatemu-selectconfig-")
 config = Path(temporary.name) / "config.ini"
 config.write_text("copy_on_select=enabled\n")
 env = os.environ.copy()
-env["AEGIS_CONFIG"] = str(config)
+env["NIATEMU_CONFIG"] = str(config)
 process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
 try:
     window = activate_window(process.pid)

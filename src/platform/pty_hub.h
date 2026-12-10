@@ -1,5 +1,5 @@
-#ifndef AEGIS_PLATFORM_PTY_HUB_H
-#define AEGIS_PLATFORM_PTY_HUB_H
+#ifndef NIATEMU_PLATFORM_PTY_HUB_H
+#define NIATEMU_PLATFORM_PTY_HUB_H
 
 #include "platform/pty_stream.h"
 

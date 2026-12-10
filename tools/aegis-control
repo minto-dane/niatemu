@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send one command to an opt-in aegis-term remote-control socket."""
+"""Send one command to an opt-in niatemu remote-control socket."""
 import os
 import socket
 import sys
@@ -8,12 +8,12 @@ from pathlib import Path
 def socket_directory():
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if runtime and runtime.startswith("/"):
-        return Path(runtime) / "aegis-term"
-    return Path(f"/tmp/aegis-term-{os.getuid()}")
+        return Path(runtime) / "niatemu"
+    return Path(f"/tmp/niatemu-{os.getuid()}")
 
 def main():
     if len(sys.argv) < 2:
-        print("usage: aegis-control new-tab|close-tab|next-tab|previous-tab|focus-tab N|send-text TEXT|send-text-tab N TEXT|send-hex HEX|send-hex-tab N HEX|split-right|split-down|focus-next-pane|query", file=sys.stderr)
+        print("usage: niatemu-control new-tab|close-tab|next-tab|previous-tab|focus-tab N|send-text TEXT|send-text-tab N TEXT|send-hex HEX|send-hex-tab N HEX|split-right|split-down|focus-next-pane|query", file=sys.stderr)
         return 2
     action = sys.argv[1]
     mapping = {
@@ -42,14 +42,14 @@ def main():
     else:
         print("invalid command", file=sys.stderr)
         return 2
-    explicit = os.environ.get("AEGIS_CONTROL_SOCKET")
+    explicit = os.environ.get("NIATEMU_CONTROL_SOCKET")
     candidates = []
     if explicit:
         candidates.append(socket_directory() / explicit)
     else:
         candidates.extend(sorted(socket_directory().glob("control-*.sock"), key=lambda p: p.stat().st_mtime_ns, reverse=True))
     if not candidates or not candidates[0].exists():
-        print("no aegis-term remote-control socket found", file=sys.stderr)
+        print("no niatemu remote-control socket found", file=sys.stderr)
         return 1
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.connect(str(candidates[0]))

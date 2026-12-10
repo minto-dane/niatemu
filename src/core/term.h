@@ -1,5 +1,5 @@
-#ifndef AEGIS_CORE_TERM_H
-#define AEGIS_CORE_TERM_H
+#ifndef NIATEMU_CORE_TERM_H
+#define NIATEMU_CORE_TERM_H
 
 #include <stdbool.h>
 #include <stddef.h>

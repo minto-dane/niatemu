@@ -11,7 +11,7 @@ application = Path(sys.argv[1]).resolve()
 def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
-        found = subprocess.run(["xdotool", "search", "--class", "aegis-term"], stdout=subprocess.PIPE,
+        found = subprocess.run(["xdotool", "search", "--class", "niatemu"], stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, text=True, check=False).stdout.split()
         for candidate in found:
             owner = subprocess.run(["xprop", "-id", candidate, "_NET_WM_PID"], stdout=subprocess.PIPE,
@@ -23,7 +23,7 @@ def activate_window(owner_pid):
                                   stderr=subprocess.DEVNULL, check=False).returncode == 0:
                     return candidate
         time.sleep(0.05)
-    raise RuntimeError("aegis-term window did not appear")
+    raise RuntimeError("niatemu window did not appear")
 
 def rss_kib(pid):
     for line in Path(f"/proc/{pid}/status").read_text().splitlines():
@@ -44,7 +44,7 @@ def wait_size(path):
         time.sleep(0.05)
     raise AssertionError("stty size output did not appear")
 
-with tempfile.TemporaryDirectory(prefix="aegis-zoom-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-zoom-") as directory:
     root = Path(directory)
     before_file = root / "before-size"
     after_file = root / "after-size"

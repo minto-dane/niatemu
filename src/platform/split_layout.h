@@ -1,5 +1,5 @@
-#ifndef AEGIS_PLATFORM_SPLIT_LAYOUT_H
-#define AEGIS_PLATFORM_SPLIT_LAYOUT_H
+#ifndef NIATEMU_PLATFORM_SPLIT_LAYOUT_H
+#define NIATEMU_PLATFORM_SPLIT_LAYOUT_H
 
 #include <stdbool.h>
 #include <stdint.h>

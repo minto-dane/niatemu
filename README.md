@@ -1,4 +1,4 @@
-# aegis-term
+# niatemu
 
 A small C17 terminal emulator project for Linux and FreeBSD, with a pure terminal core and replaceable SDL3 UI boundary.
 
@@ -14,13 +14,13 @@ meson compile -C build
 meson test -C build --print-errorlogs
 ```
 
-Linux builds enable a seccomp sandbox before untrusted terminal input is accepted. For low-level debugging only, `AEGIS_DISABLE_SANDBOX=1` disables that protection. See `docs/security.md` for scope and limits.
+Linux builds enable a seccomp sandbox before untrusted terminal input is accepted. For low-level debugging only, `NIATEMU_DISABLE_SANDBOX=1` disables that protection. See `docs/security.md` for scope and limits.
 
 The GUI requires SDL3, fcft 3.1 or newer, pixman, FreeType, fontconfig, HarfBuzz, utf8proc, and their development headers. `tools/build-deps.sh` builds SDL3 and fcft with grapheme/text-run shaping enabled. It applies the local `patches/fcft-memory-face-loader.patch` so sandboxed runtime font zoom can instantiate fonts through memory-mapped descriptors supplied by the font broker; the patch is local packaging infrastructure, not an upstream contribution. X11 presentation disables SDL framebuffer acceleration at runtime to avoid loading GPU driver stacks; Wayland currently uses SDL's accelerated fallback. For running the locally built GUI, include `.deps/fcft-shaped/lib/x86_64-linux-gnu` and `.deps/sdl3/lib` in `LD_LIBRARY_PATH`.
 
 ## Configuration
 
-The GUI reads a strict key/value file from `$XDG_CONFIG_HOME/aegis-term/config.ini` or `~/.config/aegis-term/config.ini`; set `AEGIS_CONFIG` to choose an explicit path. Unknown keys are ignored, but malformed known keys reject the whole file atomically and retain defaults.
+The GUI reads a strict key/value file from `$XDG_CONFIG_HOME/niatemu/config.ini` or `~/.config/niatemu/config.ini`; set `NIATEMU_CONFIG` to choose an explicit path. Unknown keys are ignored, but malformed known keys reject the whole file atomically and retain defaults.
 
 ```ini
 font_size=12

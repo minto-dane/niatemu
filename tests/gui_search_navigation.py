@@ -12,7 +12,7 @@ def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
         found = subprocess.run(
-            ["xdotool", "search", "--class", "aegis-term"],
+            ["xdotool", "search", "--class", "niatemu"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
         ).stdout.split()
         for candidate in found:
@@ -29,7 +29,7 @@ def activate_window(owner_pid):
             if activated.returncode == 0:
                 return candidate
         time.sleep(0.05)
-    raise RuntimeError("aegis-term window did not appear")
+    raise RuntimeError("niatemu window did not appear")
 
 def key(window, chord):
     subprocess.run(["xdotool", "key", "--window", window, chord], check=True)
@@ -49,7 +49,7 @@ def difference(left, right):
     b = Image.open(right).convert("RGB")
     return sum(1 for pixel in ImageChops.difference(a, b).getdata() if pixel != (0, 0, 0))
 
-with tempfile.TemporaryDirectory(prefix="aegis-searchnav-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-searchnav-") as directory:
     root = Path(directory)
     first = root / "first.png"
     second = root / "second.png"

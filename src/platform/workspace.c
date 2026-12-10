@@ -125,7 +125,7 @@ static bool field_int(const char *field, size_t length, int *out)
 bool workspace_snapshot_parse(WorkspaceSnapshot *snapshot, const char *bytes, size_t length)
 {
     workspace_snapshot_init(snapshot);
-    const char header[] = "aegis-session-v2\n";
+    const char header[] = "niatemu-session-v2\n";
     if (length < sizeof(header) - 1u || memcmp(bytes, header, sizeof(header) - 1u) != 0) return false;
     size_t position = sizeof(header) - 1u;
     bool saw_active = false;
@@ -236,7 +236,7 @@ bool workspace_snapshot_parse(WorkspaceSnapshot *snapshot, const char *bytes, si
 size_t workspace_snapshot_serialize(const WorkspaceSnapshot *snapshot, char *destination, size_t capacity)
 {
     size_t required = 0;
-    int length = snprintf(destination, capacity, "aegis-session-v2\nactive=%u\n", snapshot->active_slot);
+    int length = snprintf(destination, capacity, "niatemu-session-v2\nactive=%u\n", snapshot->active_slot);
     if (length < 0) return 0;
     required += (size_t)length;
     for (unsigned slot = 0; slot < WORKSPACE_MAX_TABS; slot++) {

@@ -1,5 +1,5 @@
-#ifndef AEGIS_PLATFORM_DROP_FILTER_H
-#define AEGIS_PLATFORM_DROP_FILTER_H
+#ifndef NIATEMU_PLATFORM_DROP_FILTER_H
+#define NIATEMU_PLATFORM_DROP_FILTER_H
 
 #include <stdbool.h>
 #include <stddef.h>

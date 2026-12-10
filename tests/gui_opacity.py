@@ -7,18 +7,18 @@ import time
 from pathlib import Path
 
 application = Path(sys.argv[1]).resolve()
-with tempfile.TemporaryDirectory(prefix="aegis-opacity-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-opacity-") as directory:
     config = Path(directory) / "config.ini"
     config.write_text("opacity=0.5\n")
     env = os.environ.copy()
-    env["AEGIS_CONFIG"] = str(config)
+    env["NIATEMU_CONFIG"] = str(config)
     process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, env=env)
     try:
         deadline = time.time() + 3.0
         window = None
         while time.time() < deadline and window is None:
-            found = subprocess.run(["xdotool", "search", "--class", "aegis-term"], stdout=subprocess.PIPE,
+            found = subprocess.run(["xdotool", "search", "--class", "niatemu"], stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, text=True, check=False).stdout.split()
             for candidate in found:
                 pid = subprocess.run(["xprop", "-id", candidate, "_NET_WM_PID"], stdout=subprocess.PIPE,

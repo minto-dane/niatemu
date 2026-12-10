@@ -1,5 +1,5 @@
-#ifndef AEGIS_IMAGE_DECODE_H
-#define AEGIS_IMAGE_DECODE_H
+#ifndef NIATEMU_IMAGE_DECODE_H
+#define NIATEMU_IMAGE_DECODE_H
 
 #include <stddef.h>
 #include <stdint.h>

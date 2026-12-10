@@ -1,5 +1,5 @@
-#ifndef AEGIS_PLATFORM_WORKSPACE_H
-#define AEGIS_PLATFORM_WORKSPACE_H
+#ifndef NIATEMU_PLATFORM_WORKSPACE_H
+#define NIATEMU_PLATFORM_WORKSPACE_H
 
 #include <stdbool.h>
 #include <stddef.h>

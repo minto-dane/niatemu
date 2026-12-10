@@ -13,7 +13,7 @@ def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
         found = subprocess.run(
-            ["xdotool", "search", "--class", "aegis-term"],
+            ["xdotool", "search", "--class", "niatemu"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
         ).stdout.split()
         for candidate in found:
@@ -30,16 +30,16 @@ def activate_window(owner_pid):
             if activated.returncode == 0:
                 return candidate
         time.sleep(0.05)
-    raise RuntimeError("aegis-term window did not appear")
+    raise RuntimeError("niatemu window did not appear")
 
-with tempfile.TemporaryDirectory(prefix="aegis-autosave-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-autosave-") as directory:
     session_file = Path(directory) / "workspace.session"
     config = Path(directory) / "config.ini"
     socket_name = f"autosave-{os.getpid()}.sock"
     config.write_text(f"session_file={session_file}\nremote_control=enabled\n")
     env = os.environ.copy()
-    env["AEGIS_CONFIG"] = str(config)
-    env["AEGIS_CONTROL_SOCKET"] = socket_name
+    env["NIATEMU_CONFIG"] = str(config)
+    env["NIATEMU_CONTROL_SOCKET"] = socket_name
     process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, env=env)
     try:
@@ -47,9 +47,9 @@ with tempfile.TemporaryDirectory(prefix="aegis-autosave-") as directory:
         subprocess.run(["xdotool", "type", "--window", window, "--delay", "10", "echo autosave-marker"], check=True)
         subprocess.run(["xdotool", "key", "--window", window, "Return"], check=True)
         time.sleep(0.2)
-        base = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/aegis-term-{os.getuid()}"))
-        if not str(base).startswith("/tmp/aegis-term-"):
-            base = base / "aegis-term"
+        base = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/niatemu-{os.getuid()}"))
+        if not str(base).startswith("/tmp/niatemu-"):
+            base = base / "niatemu"
         deadline = time.time() + 2.0
         control = base / socket_name
         while time.time() < deadline and not control.exists():

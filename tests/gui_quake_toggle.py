@@ -13,7 +13,7 @@ def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
         found = subprocess.run(
-            ["xdotool", "search", "--class", "aegis-term"],
+            ["xdotool", "search", "--class", "niatemu"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
         ).stdout.split()
         for candidate in found:
@@ -26,7 +26,7 @@ def activate_window(owner_pid):
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
                 return candidate
         time.sleep(0.05)
-    raise RuntimeError("aegis-term window did not appear")
+    raise RuntimeError("niatemu window did not appear")
 
 def map_state(window):
     out = subprocess.run(["xwininfo", "-id", window], stdout=subprocess.PIPE,
@@ -36,11 +36,11 @@ def map_state(window):
             return line.split(":", 1)[1].strip()
     return ""
 
-with tempfile.TemporaryDirectory(prefix="aegis-quake-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-quake-") as directory:
     config = Path(directory) / "config.ini"
     config.write_text("keybind=ctrl+shift+q=quake_toggle\n")
     env = os.environ.copy()
-    env["AEGIS_CONFIG"] = str(config)
+    env["NIATEMU_CONFIG"] = str(config)
     process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, env=env)
     try:

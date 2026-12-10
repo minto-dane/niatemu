@@ -11,7 +11,7 @@ def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
         found = subprocess.run(
-            ["xdotool", "search", "--class", "aegis-term"],
+            ["xdotool", "search", "--class", "niatemu"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
         ).stdout.split()
         for candidate in found:
@@ -28,9 +28,9 @@ def activate_window(owner_pid):
             if activated.returncode == 0:
                 return candidate
         time.sleep(0.05)
-    raise RuntimeError("aegis-term window did not appear")
+    raise RuntimeError("niatemu window did not appear")
 
-with tempfile.TemporaryDirectory(prefix="aegis-cmdout-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-cmdout-") as directory:
     script = Path(directory) / "command-output.sh"
     script.write_text(
         "#!/bin/sh\n"

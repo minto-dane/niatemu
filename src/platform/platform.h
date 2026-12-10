@@ -1,6 +1,6 @@
-#ifndef AEGIS_PLATFORM_H
-#define AEGIS_PLATFORM_H
+#ifndef NIATEMU_PLATFORM_H
+#define NIATEMU_PLATFORM_H
 
-int aegis_platform_run(int argc, char **argv);
+int niatemu_platform_run(int argc, char **argv);
 
 #endif

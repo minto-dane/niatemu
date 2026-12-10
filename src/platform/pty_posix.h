@@ -1,5 +1,5 @@
-#ifndef AEGIS_PTY_POSIX_H
-#define AEGIS_PTY_POSIX_H
+#ifndef NIATEMU_PTY_POSIX_H
+#define NIATEMU_PTY_POSIX_H
 
 #include <stdbool.h>
 #include <stdint.h>

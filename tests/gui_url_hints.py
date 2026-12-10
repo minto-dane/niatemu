@@ -12,7 +12,7 @@ def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
         found = subprocess.run(
-            ["xdotool", "search", "--class", "aegis-term"],
+            ["xdotool", "search", "--class", "niatemu"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
         ).stdout.split()
         for candidate in found:
@@ -29,7 +29,7 @@ def activate_window(owner_pid):
             if activated.returncode == 0:
                 return candidate
         time.sleep(0.05)
-    raise RuntimeError("aegis-term window did not appear")
+    raise RuntimeError("niatemu window did not appear")
 
 def key(window, chord):
     subprocess.run(["xdotool", "key", "--window", window, chord], check=True)
@@ -47,7 +47,7 @@ def hint_pixels(path):
     return sum(1 for r, g, b in image.getdata()
                if 70 <= r <= 115 and 110 <= g <= 155 and 165 <= b <= 215)
 
-with tempfile.TemporaryDirectory(prefix="aegis-hints-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-hints-") as directory:
     before_path = Path(directory) / "before.png"
     after_path = Path(directory) / "after.png"
     process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

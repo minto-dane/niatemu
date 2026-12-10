@@ -1,5 +1,5 @@
-#ifndef AEGIS_RENDER_H
-#define AEGIS_RENDER_H
+#ifndef NIATEMU_RENDER_H
+#define NIATEMU_RENDER_H
 
 #include "core/term.h"
 

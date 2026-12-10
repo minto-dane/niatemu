@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 application = Path(sys.argv[1]).resolve()
-with tempfile.TemporaryDirectory(prefix="aegis-historytest-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-historytest-") as directory:
     root = Path(directory)
     history = root / "scrollback-history.txt"
     config = root / "config.ini"
@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix="aegis-historytest-") as directory:
     )
     script.chmod(0o700)
     environment = os.environ.copy()
-    environment["AEGIS_CONFIG"] = str(config)
+    environment["NIATEMU_CONFIG"] = str(config)
     process = subprocess.Popen(
         [str(application), str(script)], env=environment,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

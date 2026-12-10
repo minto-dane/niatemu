@@ -1,6 +1,6 @@
 # Architecture
 
-Aegis Term is a C17 terminal emulator built as a small verified core behind replaceable platform adapters.
+Niatemu Term is a C17 terminal emulator built as a small verified core behind replaceable platform adapters.
 
 ## Layers
 

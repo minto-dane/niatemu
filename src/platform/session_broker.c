@@ -218,7 +218,7 @@ static void broker_loop(int socket, const char *shell)
                            "--dest", "org.freedesktop.Notifications",
                            "--object-path", "/org/freedesktop/Notifications",
                            "--method", "org.freedesktop.Notifications.Notify",
-                           "aegis-term", "0", "", "aegis-term", request.command,
+                           "niatemu", "0", "", "niatemu", request.command,
                            "[]", "{}", "5000", (char *)NULL);
                     _exit(127);
                 }

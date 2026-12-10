@@ -12,7 +12,7 @@ def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
         found = subprocess.run(
-            ["xdotool", "search", "--class", "aegis-term"],
+            ["xdotool", "search", "--class", "niatemu"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
         ).stdout.split()
         for candidate in found:
@@ -29,7 +29,7 @@ def activate_window(owner_pid):
             if activated.returncode == 0:
                 return candidate
         time.sleep(0.05)
-    raise RuntimeError("aegis-term window did not appear")
+    raise RuntimeError("niatemu window did not appear")
 
 def key(window, chord):
     subprocess.run(["xdotool", "key", "--window", window, chord], check=True)
@@ -51,11 +51,11 @@ def wait_title(window, expected):
         time.sleep(0.05)
     raise AssertionError(f"expected {expected!r}, got {actual!r}")
 
-with tempfile.TemporaryDirectory(prefix="aegis-keybind-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-keybind-") as directory:
     config_path = Path(directory) / "config.ini"
     config_path.write_text("keybind=ctrl+shift+n=new_tab\n")
     env = os.environ.copy()
-    env["AEGIS_CONFIG"] = str(config_path)
+    env["NIATEMU_CONFIG"] = str(config_path)
     process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, env=env)
     try:

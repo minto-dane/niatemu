@@ -1,5 +1,5 @@
-#ifndef AEGIS_CORE_INTERNAL_H
-#define AEGIS_CORE_INTERNAL_H
+#ifndef NIATEMU_CORE_INTERNAL_H
+#define NIATEMU_CORE_INTERNAL_H
 
 #include "core/term.h"
 #include "core/unicode.h"

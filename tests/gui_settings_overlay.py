@@ -15,7 +15,7 @@ def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
         found = subprocess.run(
-            ["xdotool", "search", "--class", "aegis-term"],
+            ["xdotool", "search", "--class", "niatemu"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
         ).stdout.split()
         for candidate in found:
@@ -32,7 +32,7 @@ def activate_window(owner_pid):
             if activated.returncode == 0:
                 return candidate
         time.sleep(0.05)
-    raise RuntimeError("aegis-term window did not appear")
+    raise RuntimeError("niatemu window did not appear")
 
 
 def key(window, chord):
@@ -64,12 +64,12 @@ def overlay_region(path):
     return (int(w / 2 - 180), int(h / 2 - 100), int(w / 2 + 180), int(h / 2 + 100))
 
 
-with tempfile.TemporaryDirectory(prefix="aegis-settings-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-settings-") as directory:
     root = Path(directory)
     config_path = root / "config.ini"
     config_path.write_text("keybind=ctrl+shift+i=settings\n")
     env = os.environ.copy()
-    env["AEGIS_CONFIG"] = str(config_path)
+    env["NIATEMU_CONFIG"] = str(config_path)
     process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, env=env)
     try:

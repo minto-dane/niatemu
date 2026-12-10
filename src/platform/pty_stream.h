@@ -1,5 +1,5 @@
-#ifndef AEGIS_PTY_STREAM_H
-#define AEGIS_PTY_STREAM_H
+#ifndef NIATEMU_PTY_STREAM_H
+#define NIATEMU_PTY_STREAM_H
 
 #include "platform/pty_posix.h"
 

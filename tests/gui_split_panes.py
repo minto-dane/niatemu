@@ -11,7 +11,7 @@ application = Path(sys.argv[1]).resolve()
 def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
-        found = subprocess.run(["xdotool", "search", "--class", "aegis-term"], stdout=subprocess.PIPE,
+        found = subprocess.run(["xdotool", "search", "--class", "niatemu"], stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, text=True, check=False).stdout.split()
         for candidate in found:
             owner = subprocess.run(["xprop", "-id", candidate, "_NET_WM_PID"], stdout=subprocess.PIPE,
@@ -23,12 +23,12 @@ def activate_window(owner_pid):
                                   stderr=subprocess.DEVNULL, check=False).returncode == 0:
                     return candidate
         time.sleep(0.05)
-    raise RuntimeError("aegis-term window did not appear")
+    raise RuntimeError("niatemu window did not appear")
 
 def control(arguments, socket_name):
-    subprocess.run([str(Path(__file__).parent.parent / "tools/aegis-control")] + arguments,
+    subprocess.run([str(Path(__file__).parent.parent / "tools/niatemu-control")] + arguments,
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   env={**os.environ, "AEGIS_CONTROL_SOCKET": socket_name})
+                   env={**os.environ, "NIATEMU_CONTROL_SOCKET": socket_name})
 
 def write_command(window, text):
     subprocess.run(["xdotool", "type", "--window", window, "--delay", "8", text], check=True)
@@ -51,21 +51,21 @@ def probe_until_ready(window, path):
     if not path.exists():
         raise AssertionError(f"shell did not become ready for {path}")
 
-with tempfile.TemporaryDirectory(prefix="aegis-split-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-split-") as directory:
     root = Path(directory)
     socket_name = "split.sock"
     config = root / "config.ini"
     config.write_text("remote_control=enabled\n")
     env = os.environ.copy()
-    env["AEGIS_CONFIG"] = str(config)
-    env["AEGIS_CONTROL_SOCKET"] = socket_name
+    env["NIATEMU_CONFIG"] = str(config)
+    env["NIATEMU_CONTROL_SOCKET"] = socket_name
     process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, env=env)
     try:
         window = activate_window(process.pid)
         runtime = env.get("XDG_RUNTIME_DIR")
-        socket_path = str((Path(runtime) / "aegis-term" / socket_name) if runtime else
-                          Path(f"/tmp/aegis-term-{os.getuid()}/{socket_name}"))
+        socket_path = str((Path(runtime) / "niatemu" / socket_name) if runtime else
+                          Path(f"/tmp/niatemu-{os.getuid()}/{socket_name}"))
         deadline = time.time() + 2.0
         while time.time() < deadline and not Path(socket_path).exists():
             time.sleep(0.05)

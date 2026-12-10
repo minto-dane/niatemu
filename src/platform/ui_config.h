@@ -1,5 +1,5 @@
-#ifndef AEGIS_PLATFORM_UI_CONFIG_H
-#define AEGIS_PLATFORM_UI_CONFIG_H
+#ifndef NIATEMU_PLATFORM_UI_CONFIG_H
+#define NIATEMU_PLATFORM_UI_CONFIG_H
 
 #include <stdbool.h>
 #include <stdint.h>

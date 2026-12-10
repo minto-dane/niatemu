@@ -1,5 +1,5 @@
-#ifndef AEGIS_PLATFORM_URL_BROKER_H
-#define AEGIS_PLATFORM_URL_BROKER_H
+#ifndef NIATEMU_PLATFORM_URL_BROKER_H
+#define NIATEMU_PLATFORM_URL_BROKER_H
 
 #include <stdbool.h>
 #include <sys/types.h>

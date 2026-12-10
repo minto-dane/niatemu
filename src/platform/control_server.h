@@ -1,5 +1,5 @@
-#ifndef AEGIS_CONTROL_SERVER_H
-#define AEGIS_CONTROL_SERVER_H
+#ifndef NIATEMU_CONTROL_SERVER_H
+#define NIATEMU_CONTROL_SERVER_H
 
 #include <stdatomic.h>
 #include <stdbool.h>

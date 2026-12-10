@@ -2,7 +2,7 @@
 
 Sources reviewed: [WezTerm features](https://wezterm.org/features.html), [WezTerm multiplexing](https://wezterm.org/multiplexing.html), [kitty overview](https://sw.kovidgoyal.net/kitty/overview/), [kitty sessions](https://sw.kovidgoyal.net/kitty/sessions/), [Ghostty features](https://ghostty.org/docs/features), and [Alacritty features](https://github.com/alacritty/alacritty/blob/master/docs/features.md).
 
-| Feature area | Modern competitors | aegis-term status | Priority |
+| Feature area | Modern competitors | niatemu status | Priority |
 |---|---|---|---|
 | tabs | WezTerm, kitty, Ghostty | implemented with broker-created sandboxed PTYs | done/basic |
 | splits/panes/layouts | WezTerm, kitty, Ghostty | implemented: binary-tree splits, directional/cycling focus, adjustable ratios, close contraction, separators, full layout persistence in workspace v2 | done-core |

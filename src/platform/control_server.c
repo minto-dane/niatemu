@@ -124,10 +124,10 @@ static bool secure_control_directory(char directory[128])
     uid_t uid = getuid();
     const char *runtime = getenv("XDG_RUNTIME_DIR");
     if (runtime != NULL && runtime[0] == '/') {
-        int length = snprintf(directory, 128, "%s/aegis-term", runtime);
+        int length = snprintf(directory, 128, "%s/niatemu", runtime);
         if (length < 0 || (size_t)length >= 128) return false;
     } else {
-        int length = snprintf(directory, 128, "/tmp/aegis-term-%u", (unsigned)uid);
+        int length = snprintf(directory, 128, "/tmp/niatemu-%u", (unsigned)uid);
         if (length < 0 || (size_t)length >= 128) return false;
     }
     if (mkdir(directory, 0700) != 0 && errno != EEXIST) return false;

@@ -1,5 +1,5 @@
-#ifndef AEGIS_SANDBOX_H
-#define AEGIS_SANDBOX_H
+#ifndef NIATEMU_SANDBOX_H
+#define NIATEMU_SANDBOX_H
 
 #include <stdbool.h>
 

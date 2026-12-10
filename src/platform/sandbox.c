@@ -26,21 +26,21 @@
     BPF_STMT(BPF_RET + BPF_K, SECCOMP_RET_ALLOW)
 
 #if defined(__x86_64__)
-#define AEGIS_AUDIT_ARCH AUDIT_ARCH_X86_64
+#define NIATEMU_AUDIT_ARCH AUDIT_ARCH_X86_64
 #elif defined(__aarch64__)
-#define AEGIS_AUDIT_ARCH AUDIT_ARCH_AARCH64
+#define NIATEMU_AUDIT_ARCH AUDIT_ARCH_AARCH64
 #else
-#define AEGIS_AUDIT_ARCH 0u
+#define NIATEMU_AUDIT_ARCH 0u
 #endif
 
 static bool install_seccomp_filter(void)
 {
-#if AEGIS_AUDIT_ARCH == 0u
+#if NIATEMU_AUDIT_ARCH == 0u
     return false;
 #else
     struct sock_filter filter[] = {
         BPF_STMT(BPF_LD + BPF_W + BPF_ABS, (unsigned)offsetof(struct seccomp_data, arch)),
-        BPF_JUMP(BPF_JMP + BPF_JEQ + BPF_K, AEGIS_AUDIT_ARCH, 1, 0),
+        BPF_JUMP(BPF_JMP + BPF_JEQ + BPF_K, NIATEMU_AUDIT_ARCH, 1, 0),
         BPF_STMT(BPF_RET + BPF_K, SECCOMP_RET_KILL_PROCESS),
         BPF_STMT(BPF_LD + BPF_W + BPF_ABS, (unsigned)offsetof(struct seccomp_data, nr)),
 
@@ -348,7 +348,7 @@ static bool install_seccomp_filter(void)
 
 SandboxResult platform_sandbox_enter(void)
 {
-    const char *disabled = getenv("AEGIS_DISABLE_SANDBOX");
+    const char *disabled = getenv("NIATEMU_DISABLE_SANDBOX");
     if (disabled != NULL && disabled[0] != '\0' && disabled[0] != '0') {
         return SANDBOX_DISABLED;
     }

@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 application = Path(sys.argv[1]).resolve()
-with tempfile.TemporaryDirectory(prefix="aegis-schemetest-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-schemetest-") as directory:
     root = Path(directory)
     output = root / "scheme-response"
     script = root / "query-theme.sh"

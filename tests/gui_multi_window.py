@@ -11,7 +11,7 @@ application = Path(sys.argv[1]).resolve()
 def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
-        found = subprocess.run(["xdotool", "search", "--class", "aegis-term"], stdout=subprocess.PIPE,
+        found = subprocess.run(["xdotool", "search", "--class", "niatemu"], stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, text=True, check=False).stdout.split()
         for candidate in found:
             owner = subprocess.run(["xprop", "-id", candidate, "_NET_WM_PID"], stdout=subprocess.PIPE,
@@ -24,14 +24,14 @@ def activate_window(owner_pid):
     raise RuntimeError("window did not appear")
 
 def window_count():
-    return len(subprocess.run(["xdotool", "search", "--class", "aegis-term"], stdout=subprocess.PIPE,
+    return len(subprocess.run(["xdotool", "search", "--class", "niatemu"], stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True, check=False).stdout.split())
 
-with tempfile.TemporaryDirectory(prefix="aegis-multiwin-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-multiwin-") as directory:
     env = os.environ.copy()
     config = Path(directory) / "config.ini"
     config.write_text("")
-    env["AEGIS_CONFIG"] = str(config)
+    env["NIATEMU_CONFIG"] = str(config)
     process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, env=env)
     extra_pids = []
@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix="aegis-multiwin-") as directory:
         if window_count() < initial + 1:
             raise AssertionError("ctrl+shift+m did not spawn a second window")
         probe = Path(directory) / "probe-second"
-        windows = subprocess.run(["xdotool", "search", "--class", "aegis-term"], stdout=subprocess.PIPE,
+        windows = subprocess.run(["xdotool", "search", "--class", "niatemu"], stdout=subprocess.PIPE,
                                  text=True, check=True).stdout.split()
         typed = False
         for candidate in windows:
@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix="aegis-multiwin-") as directory:
         subprocess.run(["xdotool", "keyup", "ctrl", "shift", "alt"], stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, check=False)
         process.terminate()
-        for pid in subprocess.run(["pgrep", "aegis-term"], stdout=subprocess.PIPE, text=True,
+        for pid in subprocess.run(["pgrep", "niatemu"], stdout=subprocess.PIPE, text=True,
                                   check=False).stdout.split():
             subprocess.run(["kill", pid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         try:

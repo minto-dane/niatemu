@@ -30,7 +30,7 @@ static bool read_file(const char *path, char *buffer, size_t capacity)
 
 int main(void)
 {
-    char directory[] = "/tmp/aegis-broker-test-XXXXXX";
+    char directory[] = "/tmp/niatemu-broker-test-XXXXXX";
     CHECK(mkdtemp(directory) != NULL);
     char script_path[512];
     char output_path[512];

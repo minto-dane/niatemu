@@ -93,7 +93,7 @@ read/parse/scroll throughput including rendering wakeups. Median of 3 runs.
 
 | terminal | median time | max RSS |
 |---|---|---|
-| **aegis-term** | **0.47 s** | **20 MiB** |
+| **niatemu** | **0.47 s** | **20 MiB** |
 | kitty 0.21.2 | 0.47 s | 128 MiB |
 | xterm | 1.27 s | 9 MiB |
 | weston-terminal | (failed to run bench shell) | — |
@@ -101,9 +101,9 @@ read/parse/scroll throughput including rendering wakeups. Median of 3 runs.
 alacritty is not packaged for this Ubuntu release and foot is Wayland-only
 (this verification host is X11), so they are not measured here.
 
-Reading: aegis-term matches kitty's throughput while using **6.4x less memory**.
+Reading: niatemu matches kitty's throughput while using **6.4x less memory**.
 xterm uses less memory but is 2.7x slower and lacks shaping, images, unicode
-width tables, and every modern feature aegis-term implements. The memory
+width tables, and every modern feature niatemu implements. The memory
 comparison is the primary design goal: 20 MiB total (including sandbox, broker,
 font broker, shaping caches) versus kitty's 128 MiB.
 
@@ -115,7 +115,7 @@ on software GL, which inflates their memory somewhat.
 
 | terminal | median time | peak tree RSS |
 |---|---|---|
-| **aegis-term** | **0.45 s** | **30 MiB** |
+| **niatemu** | **0.45 s** | **30 MiB** |
 | gnome-terminal (VTE) | 0.63 s | 17 MiB |
 | wezterm 20240203 | 0.56 s | 158 MiB |
 | kitty 0.21.2 | 0.47 s | 146 MiB |
@@ -129,7 +129,7 @@ designed for GPU rendering, which this verification VM lacks. Its memory
 
 Honest reading:
 
-- aegis-term is in the fastest tier (statistically tied with kitty) while using
+- niatemu is in the fastest tier (statistically tied with kitty) while using
   5x less memory than the closest feature-comparable competitors
   (kitty/wezterm: images, ligatures, unicode, splits/tabs, protocols).
 - gnome-terminal/VTE is the one measured terminal with lower RSS (17 MiB) and
@@ -137,7 +137,7 @@ Honest reading:
   protocols, no modern key protocols, weaker unicode handling). xterm is lower
   still and correspondingly minimal.
 - konsole is the heaviest and slowest by a wide margin.
-- aegis-term's 30 MiB peak is dominated by cold fontconfig/FreeType/HarfBuzz
+- niatemu's 30 MiB peak is dominated by cold fontconfig/FreeType/HarfBuzz
   caches and sandbox infrastructure, not by grid memory (1000-line scrollback
   at 80 columns is ~1.6 MiB).
 

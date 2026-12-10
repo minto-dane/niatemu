@@ -21,7 +21,7 @@ def make_png_bytes(w=60, h=40, rgb=(220, 40, 40)):
 def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
-        found = subprocess.run(["xdotool", "search", "--class", "aegis-term"], stdout=subprocess.PIPE,
+        found = subprocess.run(["xdotool", "search", "--class", "niatemu"], stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, text=True, check=False).stdout.split()
         for candidate in found:
             owner = subprocess.run(["xprop", "-id", candidate, "_NET_WM_PID"], stdout=subprocess.PIPE,
@@ -37,14 +37,14 @@ def write_command(window, text):
     subprocess.run(["xdotool", "type", "--window", window, "--delay", "8", text], check=True)
     subprocess.run(["xdotool", "key", "--window", window, "Return"], check=True)
 
-with tempfile.TemporaryDirectory(prefix="aegis-img-") as directory:
+with tempfile.TemporaryDirectory(prefix="niatemu-img-") as directory:
     os.environ["TEST_TMPDIR"] = directory
     png = make_png_bytes()
     b64 = base64.b64encode(png).decode()
     env = os.environ.copy()
     config = Path(directory) / "config.ini"
     config.write_text("")
-    env["AEGIS_CONFIG"] = str(config)
+    env["NIATEMU_CONFIG"] = str(config)
     process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, env=env)
     try:

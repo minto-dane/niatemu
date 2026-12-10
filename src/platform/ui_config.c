@@ -518,19 +518,19 @@ bool ui_config_load_file(UiConfig *config, const char *path)
 
 bool ui_config_load_default(UiConfig *config)
 {
-    const char *override_path = getenv("AEGIS_CONFIG");
+    const char *override_path = getenv("NIATEMU_CONFIG");
     if (override_path != NULL && *override_path != '\0') {
         return ui_config_load_file(config, override_path);
     }
     const char *base = getenv("XDG_CONFIG_HOME");
     char path[1024];
     if (base != NULL && *base != '\0') {
-        int length = snprintf(path, sizeof(path), "%s/aegis-term/config.ini", base);
+        int length = snprintf(path, sizeof(path), "%s/niatemu/config.ini", base);
         if (length <= 0 || (size_t)length >= sizeof(path)) return false;
     } else {
         const char *home = getenv("HOME");
         if (home == NULL || *home == '\0') return false;
-        int length = snprintf(path, sizeof(path), "%s/.config/aegis-term/config.ini", home);
+        int length = snprintf(path, sizeof(path), "%s/.config/niatemu/config.ini", home);
         if (length <= 0 || (size_t)length >= sizeof(path)) return false;
     }
     return ui_config_load_file(config, path);

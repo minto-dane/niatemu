@@ -128,7 +128,7 @@ def activate_window(owner_pid):
     deadline = time.time() + 3.0
     while time.time() < deadline:
         found = subprocess.run(
-            ["xdotool", "search", "--class", "aegis-term"],
+            ["xdotool", "search", "--class", "niatemu"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
         ).stdout.split()
         for candidate in found:
@@ -145,11 +145,11 @@ def activate_window(owner_pid):
             if activated.returncode == 0:
                 return candidate
         time.sleep(0.05)
-    raise RuntimeError("aegis-term window did not appear")
+    raise RuntimeError("niatemu window did not appear")
 
 
 def run_case(application: Path, name: str, setup: bytes, chord: str, expected: bytes) -> None:
-    with tempfile.TemporaryDirectory(prefix="aegis-keytest-") as directory:
+    with tempfile.TemporaryDirectory(prefix="niatemu-keytest-") as directory:
         root = Path(directory)
         output = root / "input-bytes"
         script = root / "read-input.sh"
@@ -191,7 +191,7 @@ def run_case(application: Path, name: str, setup: bytes, chord: str, expected: b
 
 
 def run_osc52_case(application: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix="aegis-osc52test-") as directory:
+    with tempfile.TemporaryDirectory(prefix="niatemu-osc52test-") as directory:
         root = Path(directory)
         config = root / "config.ini"
         config.write_text("osc52=enabled\n")
@@ -203,7 +203,7 @@ def run_osc52_case(application: Path) -> None:
         )
         script.chmod(0o700)
         environment = os.environ.copy()
-        environment["AEGIS_CONFIG"] = str(config)
+        environment["NIATEMU_CONFIG"] = str(config)
         process = subprocess.Popen(
             [str(application), str(script)],
             env=environment,
@@ -260,7 +260,7 @@ def scan_cyan_pixels(path: Path) -> int:
 
 
 def run_dynamic_color_case(application: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix="aegis-colortest-") as directory:
+    with tempfile.TemporaryDirectory(prefix="niatemu-colortest-") as directory:
         root = Path(directory)
         script = root / "write-color.sh"
         script.write_text(
@@ -308,7 +308,7 @@ def window_geometry(window: str) -> tuple[int, int]:
 
 
 def run_deccolm_case(application: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix="aegis-deccolmtest-") as directory:
+    with tempfile.TemporaryDirectory(prefix="niatemu-deccolmtest-") as directory:
         root = Path(directory)
         script = root / "enter-132.sh"
         script.write_text(
@@ -345,7 +345,7 @@ def run_deccolm_case(application: Path) -> None:
 
 
 def run_alternate_scroll_case(application: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix="aegis-altscrolltest-") as directory:
+    with tempfile.TemporaryDirectory(prefix="niatemu-altscrolltest-") as directory:
         root = Path(directory)
         output = root / "input-bytes"
         script = root / "read-input.sh"
@@ -379,7 +379,7 @@ def run_alternate_scroll_case(application: Path) -> None:
 
 
 def run_blink_case(application: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix="aegis-blinktest-") as directory:
+    with tempfile.TemporaryDirectory(prefix="niatemu-blinktest-") as directory:
         root = Path(directory)
         script = root / "write-blink.sh"
         script.write_text(
@@ -415,7 +415,7 @@ def run_blink_case(application: Path) -> None:
 
 def main() -> int:
     if len(sys.argv) != 2:
-        print("usage: gui_key_encoding.py /path/to/aegis-term", file=sys.stderr)
+        print("usage: gui_key_encoding.py /path/to/niatemu", file=sys.stderr)
         return 2
     if not os.environ.get("DISPLAY"):
         print("SKIP: no X11 display for xdotool synthetic input")

@@ -17,6 +17,9 @@
 #include "platform/ui_config.h"
 #include "platform/workspace.h"
 #include "platform/url_broker.h"
+#include "platform/file_broker.h"
+
+static FileBroker file_broker;
 #include "render/render.h"
 
 #include <SDL3/SDL.h>
@@ -237,14 +240,11 @@ static void platform_handle_image_event(TermTerminal *terminal, int cell_width, 
         size_t path_length = image_base64_decode(payload, payload_length, decoded_path, sizeof(decoded_path) - 1u);
         if (path_length != 0 && path_length < sizeof(decoded_path) - 1u) {
             decoded_path[path_length] = '\0';
-            FILE *file = fopen((const char *)decoded_path, "rb");
-            if (file != NULL) {
-                png_buffer = malloc(PLATFORM_IMAGE_MAX_FILE_BYTES);
-                if (png_buffer != NULL) {
-                    png_length = fread(png_buffer, 1, PLATFORM_IMAGE_MAX_FILE_BYTES, file);
-                    if (png_length == PLATFORM_IMAGE_MAX_FILE_BYTES) png_length = 0;
-                }
-                fclose(file);
+            png_buffer = malloc(PLATFORM_IMAGE_MAX_FILE_BYTES);
+            if (png_buffer != NULL) {
+                png_length = file_broker_read(&file_broker, (const char *)decoded_path,
+                                              png_buffer, PLATFORM_IMAGE_MAX_FILE_BYTES);
+                if (png_length == PLATFORM_IMAGE_MAX_FILE_BYTES) png_length = 0;
             }
         }
     }
@@ -1109,19 +1109,19 @@ static void read_hub_stream(TerminalSession *session, PtyHub *hub)
     }
 }
 
-static const char AEGIS_BASH_INTEGRATION[] =
-    "# aegis-term shell integration (OSC 133 semantic prompts)\n"
+static const char NIATEMU_BASH_INTEGRATION[] =
+    "# niatemu shell integration (OSC 133 semantic prompts)\n"
     "if [ -f /etc/bash.bashrc ]; then . /etc/bash.bashrc; fi\n"
     "if [ -f /etc/bashrc ]; then . /etc/bashrc; fi\n"
     "if [ -f ~/.bashrc ]; then . ~/.bashrc; fi\n"
-    "__aegis_pc() {\n"
+    "__niatemu_pc() {\n"
     "    local st=$?\n"
     "    printf '\\033]133;D;%s\\033\\\\' \"$st\"\n"
     "    printf '\\033]133;A\\033\\\\'\n"
     "}\n"
     "case \";$PROMPT_COMMAND\" in\n"
-    "    *__aegis_pc*) ;;\n"
-    "    *) PROMPT_COMMAND=\"__aegis_pc${PROMPT_COMMAND:+;$PROMPT_COMMAND}\" ;;\n"
+    "    *__niatemu_pc*) ;;\n"
+    "    *) PROMPT_COMMAND=\"__niatemu_pc${PROMPT_COMMAND:+;$PROMPT_COMMAND}\" ;;\n"
     "esac\n"
     "PS0='\\033]133;C\\033\\\\'\n"
     "PS1=\"${PS1}\"'\\[\\033]133;B\\033\\\\\\]'\n";
@@ -1587,17 +1587,17 @@ static bool shell_integration_write_rc(char *path, size_t capacity)
     const char *runtime = getenv("XDG_RUNTIME_DIR");
     char dir[512];
     if (runtime != NULL && runtime[0] != '\0') {
-        (void)snprintf(dir, sizeof(dir), "%s/aegis-term", runtime);
+        (void)snprintf(dir, sizeof(dir), "%s/niatemu", runtime);
     } else {
-        (void)snprintf(dir, sizeof(dir), "/tmp/aegis-term-%u", (unsigned)getuid());
+        (void)snprintf(dir, sizeof(dir), "/tmp/niatemu-%u", (unsigned)getuid());
     }
     if (mkdir(dir, 0700) != 0 && errno != EEXIST) return false;
     (void)chmod(dir, 0700);
     if ((size_t)snprintf(path, capacity, "%s/bash-integration.bash", dir) >= capacity) return false;
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) return false;
-    const char *position = AEGIS_BASH_INTEGRATION;
-    size_t remaining = strlen(AEGIS_BASH_INTEGRATION);
+    const char *position = NIATEMU_BASH_INTEGRATION;
+    size_t remaining = strlen(NIATEMU_BASH_INTEGRATION);
     while (remaining != 0) {
         ssize_t written = write(fd, position, remaining);
         if (written < 0) {
@@ -3129,7 +3129,7 @@ static void wake_sdl_event_loop(void *userdata)
     (void)SDL_PushEvent(&event);
 }
 
-int aegis_platform_run(int argc, char **argv)
+int niatemu_platform_run(int argc, char **argv)
 {
     FontBroker font_broker;
     font_broker_init(&font_broker);
@@ -3140,6 +3140,8 @@ int aegis_platform_run(int argc, char **argv)
     UrlBroker url_broker;
     url_broker_init(&url_broker);
     (void)url_broker_start(&url_broker);
+    file_broker_init(&file_broker);
+    (void)file_broker_start(&file_broker);
     (void)argc;
     const char *shell = argc > 1 ? argv[1] : getenv("SHELL");
     if (shell == NULL) {
@@ -3153,7 +3155,7 @@ int aegis_platform_run(int argc, char **argv)
 
     UiConfig ui_config;
     ui_config_defaults(&ui_config);
-    const char *explicit_config = getenv("AEGIS_CONFIG");
+    const char *explicit_config = getenv("NIATEMU_CONFIG");
     if (!ui_config_load_default(&ui_config) && explicit_config != NULL && *explicit_config != '\0') {
         fprintf(stderr, "invalid configuration file '%s'; using defaults\n", explicit_config);
     }
@@ -3279,7 +3281,7 @@ int aegis_platform_run(int argc, char **argv)
     }
 
     SDL_Window *window = SDL_CreateWindow(
-        "aegis-term",
+        "niatemu",
         term_renderer_pixel_width(renderer),
         term_renderer_pixel_height(renderer),
         SDL_WINDOW_RESIZABLE | (ui_config.quake_mode ? SDL_WINDOW_BORDERLESS : 0));
@@ -3355,7 +3357,7 @@ int aegis_platform_run(int argc, char **argv)
     ControlServer control_server = {0};
     bool control_server_enabled = false;
     if (ui_config.remote_control) {
-        if (!control_server_start(&control_server, getenv("AEGIS_CONTROL_SOCKET"))) {
+        if (!control_server_start(&control_server, getenv("NIATEMU_CONTROL_SOCKET"))) {
             fprintf(stderr, "remote control was enabled but its secure socket could not be initialized\n");
             if (blink_timer != 0) (void)SDL_RemoveTimer(blink_timer);
             pty_hub_stop(&pty_hub);

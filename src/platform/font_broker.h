@@ -1,5 +1,5 @@
-#ifndef AEGIS_PLATFORM_FONT_BROKER_H
-#define AEGIS_PLATFORM_FONT_BROKER_H
+#ifndef NIATEMU_PLATFORM_FONT_BROKER_H
+#define NIATEMU_PLATFORM_FONT_BROKER_H
 
 #include <stdbool.h>
 #include <stddef.h>

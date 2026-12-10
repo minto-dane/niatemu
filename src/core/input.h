@@ -1,5 +1,5 @@
-#ifndef AEGIS_CORE_INPUT_H
-#define AEGIS_CORE_INPUT_H
+#ifndef NIATEMU_CORE_INPUT_H
+#define NIATEMU_CORE_INPUT_H
 
 #include <stdbool.h>
 #include <stddef.h>

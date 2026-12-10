@@ -37,4 +37,4 @@ Terminal-generated responses use a fixed output queue. If the queue is full, the
 - The X server, font libraries, URL broker, and `xdg-open` remain part of the trusted computing base. The broker is intentionally small and separated, but it is not itself seccomp-confined because its purpose is controlled process launching.
 - Font fallback that requires opening a font not already initialized may fail with `EPERM` after sandbox entry. Common monochrome and color-emoji paths are warmed before sandbox entry, but complete font coverage is not claimed.
 - The filter is architecture-specific and currently verified on x86_64 Linux only.
-- `AEGIS_DISABLE_SANDBOX=1` is an explicit debugging escape hatch. It is not influenced by terminal output because terminal output cannot modify the process environment.
+- `NIATEMU_DISABLE_SANDBOX=1` is an explicit debugging escape hatch. It is not influenced by terminal output because terminal output cannot modify the process environment.

@@ -115,22 +115,22 @@ def main():
         return 2
 
     failures = []
-    with tempfile.TemporaryDirectory(prefix="aegis-tmux-diff-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="niatemu-tmux-diff-") as temporary:
         temp = Path(temporary)
-        socket = f"aegis-diff-{os.getpid()}"
+        socket = f"niatemu-diff-{os.getpid()}"
         for name, (payload, check_history) in CASES.items():
             input_path = temp / f"{name}.input"
             ready_path = temp / f"{name}.ready"
             input_path.write_bytes(payload)
-            aegis_result = run([str(transcript), str(COLS), str(ROWS)], input=payload)
-            if aegis_result.returncode != 0:
-                failures.append(f"{name}: term-transcript exited {aegis_result.returncode}")
+            niatemu_result = run([str(transcript), str(COLS), str(ROWS)], input=payload)
+            if niatemu_result.returncode != 0:
+                failures.append(f"{name}: term-transcript exited {niatemu_result.returncode}")
                 continue
-            aegis_lines = aegis_result.stdout.decode("utf-8", "replace").splitlines()
-            aegis_grid = normalized(aegis_lines[:ROWS])
+            niatemu_lines = niatemu_result.stdout.decode("utf-8", "replace").splitlines()
+            niatemu_grid = normalized(niatemu_lines[:ROWS])
             meta = re.fullmatch(
                 r"cursor row=(\d+) column=(\d+) scrollback=(\d+)",
-                aegis_lines[ROWS] if len(aegis_lines) > ROWS else "",
+                niatemu_lines[ROWS] if len(niatemu_lines) > ROWS else "",
             )
             if meta is None:
                 failures.append(f"{name}: missing transcript metadata")
@@ -158,22 +158,22 @@ def main():
 
             tmux_grid = normalized(captured.stdout.decode("utf-8", "replace").splitlines()[:ROWS])
             tmux_grid += [""] * (ROWS - len(tmux_grid))
-            aegis_grid += [""] * (ROWS - len(aegis_grid))
-            if aegis_grid != tmux_grid:
-                failures.append(f"{name}: grid aegis={aegis_grid!r} tmux={tmux_grid!r}")
+            niatemu_grid += [""] * (ROWS - len(niatemu_grid))
+            if niatemu_grid != tmux_grid:
+                failures.append(f"{name}: grid niatemu={niatemu_grid!r} tmux={tmux_grid!r}")
                 continue
             fields = tmux_meta.stdout.decode().split()
             if len(fields) != 3:
                 failures.append(f"{name}: missing tmux metadata")
                 continue
-            aegis_cursor = (int(meta.group(2)), int(meta.group(1)))
+            niatemu_cursor = (int(meta.group(2)), int(meta.group(1)))
             tmux_cursor = (int(fields[0]), int(fields[1]))
-            if aegis_cursor != tmux_cursor:
-                failures.append(f"{name}: cursor aegis={aegis_cursor} tmux={tmux_cursor}")
+            if niatemu_cursor != tmux_cursor:
+                failures.append(f"{name}: cursor niatemu={niatemu_cursor} tmux={tmux_cursor}")
                 continue
             if check_history and int(meta.group(3)) != int(fields[2]):
                 failures.append(
-                    f"{name}: scrollback aegis={meta.group(3)} tmux={fields[2]}"
+                    f"{name}: scrollback niatemu={meta.group(3)} tmux={fields[2]}"
                 )
 
 
@@ -184,12 +184,12 @@ def main():
             input_path = temp / "vttest-cursor-border.input"
             ready_path = temp / "vttest-cursor-border.ready"
             input_path.write_bytes(vttest_payload)
-            aegis_result = run([str(transcript), str(cols), str(rows)], input=vttest_payload)
-            aegis_lines = aegis_result.stdout.decode("utf-8", "replace").splitlines()
-            aegis_grid = normalized(aegis_lines[:rows])
+            niatemu_result = run([str(transcript), str(cols), str(rows)], input=vttest_payload)
+            niatemu_lines = niatemu_result.stdout.decode("utf-8", "replace").splitlines()
+            niatemu_grid = normalized(niatemu_lines[:rows])
             meta = re.fullmatch(
                 r"cursor row=(\d+) column=(\d+) scrollback=(\d+)",
-                aegis_lines[rows] if len(aegis_lines) > rows else "",
+                niatemu_lines[rows] if len(niatemu_lines) > rows else "",
             )
             command = f"cat {input_path}; touch {ready_path}; sleep 5"
             run(["tmux", "-L", socket, "kill-server"])
@@ -209,15 +209,15 @@ def main():
             run(["tmux", "-L", socket, "kill-server"])
             tmux_grid = normalized(captured.stdout.decode("utf-8", "replace").splitlines()[:rows])
             tmux_grid += [""] * (rows - len(tmux_grid))
-            aegis_grid += [""] * (rows - len(aegis_grid))
-            if aegis_result.returncode != 0 or meta is None or created.returncode != 0:
+            niatemu_grid += [""] * (rows - len(niatemu_grid))
+            if niatemu_result.returncode != 0 or meta is None or created.returncode != 0:
                 failures.append("vttest cursor border: harness failed")
-            elif aegis_grid != tmux_grid:
+            elif niatemu_grid != tmux_grid:
                 failures.append("vttest cursor border: visible grid differs")
             else:
                 fields = tmux_meta.stdout.decode().split()
-                aegis_cursor = (int(meta.group(2)), int(meta.group(1)))
-                if len(fields) != 2 or aegis_cursor != (int(fields[0]), int(fields[1])):
+                niatemu_cursor = (int(meta.group(2)), int(meta.group(1)))
+                if len(fields) != 2 or niatemu_cursor != (int(fields[0]), int(fields[1])):
                     failures.append("vttest cursor border: cursor differs")
 
     if failures:

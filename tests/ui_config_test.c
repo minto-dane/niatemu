@@ -13,8 +13,8 @@
 
 int main(void)
 {
-    const char *valid_path = "/tmp/aegis-ui-valid.ini";
-    const char *invalid_path = "/tmp/aegis-ui-invalid.ini";
+    const char *valid_path = "/tmp/niatemu-ui-valid.ini";
+    const char *invalid_path = "/tmp/niatemu-ui-invalid.ini";
     FILE *file = fopen(valid_path, "we");
     CHECK(file != NULL);
     fputs("font_size=17\nforeground=#112233\nbackground=#f0e0d0\ncolor1=#010203\nscrollback_lines=4321\nbell=none\nosc52=enabled\nkeybind=ctrl+alt+q=close_tab\n", file);

@@ -8,19 +8,19 @@ import time
 from pathlib import Path
 
 application = Path(sys.argv[1]).resolve()
-temporary = tempfile.TemporaryDirectory(prefix="aegis-remote-test-")
+temporary = tempfile.TemporaryDirectory(prefix="niatemu-remote-test-")
 config = Path(temporary.name) / "config.ini"
 config.write_text("remote_control=enabled\n")
 socket_name = f"test-{os.getpid()}.sock"
 output = Path(temporary.name) / "sent.txt"
 env = os.environ.copy()
-env["AEGIS_CONFIG"] = str(config)
-env["AEGIS_CONTROL_SOCKET"] = socket_name
+env["NIATEMU_CONFIG"] = str(config)
+env["NIATEMU_CONTROL_SOCKET"] = socket_name
 process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
 try:
-    base = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/aegis-term-{os.getuid()}"))
-    if not str(base).startswith("/tmp/aegis-term-"):
-        base = base / "aegis-term"
+    base = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/niatemu-{os.getuid()}"))
+    if not str(base).startswith("/tmp/niatemu-"):
+        base = base / "niatemu"
     path = base / socket_name
     deadline = time.time() + 3.0
     while time.time() < deadline and not path.exists():

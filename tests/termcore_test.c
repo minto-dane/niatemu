@@ -1475,9 +1475,9 @@ static void test_xtgettcap_reports_capabilities(void)
     write_text(terminal, "\033P+q544e\033\\");
     size_t length = term_take_output(terminal, output, sizeof(output) - 1);
     output[length] = 0;
-    /* expect DCS 1 + r <hexname>=<hexvalue of "aegis-term"> */
+    /* expect DCS 1 + r <hexname>=<hexvalue of "niatemu"> */
     CHECK(strstr((char *)output, "\033P1+r544e=") != NULL);
-    CHECK(strstr((char *)output, "61656769732d7465726d") != NULL); /* aegis-term */
+    CHECK(strstr((char *)output, "6e696174656d75") != NULL); /* niatemu */
     CHECK(strstr((char *)output, "\033\\") != NULL);
     term_free(terminal);
 

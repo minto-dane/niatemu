@@ -1,5 +1,5 @@
-#ifndef AEGIS_SIXEL_H
-#define AEGIS_SIXEL_H
+#ifndef NIATEMU_SIXEL_H
+#define NIATEMU_SIXEL_H
 
 #include <stdbool.h>
 #include <stddef.h>
