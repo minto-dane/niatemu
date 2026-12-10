@@ -107,6 +107,35 @@ width tables, and every modern feature aegis-term implements. The memory
 comparison is the primary design goal: 20 MiB total (including sandbox, broker,
 font broker, shaping caches) versus kitty's 128 MiB.
 
+## Competitive benchmark v2: rich-GUI terminals included (2026-12-09)
+
+Same method as above; memory is the peak summed RSS of the whole process tree,
+sampled every 20ms during the run. No GPU on this VM, so GL-based terminals run
+on software GL, which inflates their memory somewhat.
+
+| terminal | median time | peak tree RSS |
+|---|---|---|
+| **aegis-term** | **0.45 s** | **30 MiB** |
+| gnome-terminal (VTE) | 0.63 s | 17 MiB |
+| wezterm 20240203 | 0.56 s | 158 MiB |
+| kitty 0.21.2 | 0.47 s | 146 MiB |
+| konsole | 2.06 s | 440 MiB |
+| xterm | 1.31 s | 9 MiB |
+
+Honest reading:
+
+- aegis-term is in the fastest tier (statistically tied with kitty) while using
+  5x less memory than the closest feature-comparable competitors
+  (kitty/wezterm: images, ligatures, unicode, splits/tabs, protocols).
+- gnome-terminal/VTE is the one measured terminal with lower RSS (17 MiB) and
+  is only 1.4x slower; it is also far poorer in features (no splits, no image
+  protocols, no modern key protocols, weaker unicode handling). xterm is lower
+  still and correspondingly minimal.
+- konsole is the heaviest and slowest by a wide margin.
+- aegis-term's 30 MiB peak is dominated by cold fontconfig/FreeType/HarfBuzz
+  caches and sandbox infrastructure, not by grid memory (1000-line scrollback
+  at 80 columns is ~1.6 MiB).
+
 ## Harsh stress tests (parser/terminal core, must-not-crash/hang)
 
 All 10 passed with no crash, hang, or sanitizer error:
