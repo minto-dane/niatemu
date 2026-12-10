@@ -75,11 +75,59 @@ static void *control_server_main(void *argument)
         if (result == 0 || (descriptor.revents & POLLIN) == 0) continue;
         int connection = accept(server->listener, NULL, NULL);
         if (connection < 0) continue;
+
+        /* the first byte decides the framing: 'A' is a binary adopt request
+           whose two SCM_RIGHTS descriptors (pty master, state memfd) must be
+           received with recvmsg; everything else is the text protocol */
+        uint8_t first = 0;
+        struct pollfd early = {.fd = connection, .events = POLLIN, .revents = 0};
+        if (poll(&early, 1, 2000) > 0 && (early.revents & POLLIN) != 0) {
+            char control_buf[128];
+            struct iovec iov = {.iov_base = &first, .iov_len = 1};
+            struct msghdr message = {0};
+            message.msg_iov = &iov;
+            message.msg_iovlen = 1;
+            message.msg_control = control_buf;
+            message.msg_controllen = sizeof(control_buf);
+            ssize_t received = recvmsg(connection, &message, 0);
+            if (received == 1 && first == 'A') {
+                int passed[2] = {-1, -1};
+                unsigned found = 0;
+                for (struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+                     header != NULL && found < 2;
+                     header = CMSG_NXTHDR(&message, header)) {
+                    if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) continue;
+                    int *fds = (int *)CMSG_DATA(header);
+                    unsigned count = (unsigned)((header->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+                    for (unsigned i = 0; i < count && found < 2; i++) {
+                        passed[found++] = fds[i];
+                    }
+                }
+                if (found == 2 && passed[0] >= 0 && passed[1] >= 0) {
+                    char forward[64];
+                    int length_out = snprintf(forward, sizeof(forward), "A%d:%d\n", passed[0], passed[1]);
+                    if (length_out > 0 && (size_t)length_out < sizeof(forward)) {
+                        ssize_t written = write(server->pipefd[CONTROL_PIPE_WRITE_END], forward, (size_t)length_out);
+                        (void)written;
+                    }
+                } else {
+                    for (unsigned i = 0; i < found; i++) {
+                        if (passed[i] >= 0) close(passed[i]);
+                    }
+                }
+                close_connection(connection);
+                continue;
+            }
+        }
         uint8_t input[CONTROL_COMMAND_CAPACITY];
         size_t length = 0;
         bool newline = false;
+        if (first != 0 && first != 'A') {
+            input[length++] = first;
+        }
         while (length + 1u < sizeof(input)) {
             ssize_t count = read(connection, input + length, sizeof(input) - 1u - length);
+
             if (count < 0 && errno == EINTR) continue;
             if (count <= 0) break;
             length += (size_t)count;
@@ -111,7 +159,7 @@ static void *control_server_main(void *argument)
                 if (written <= 0) break;
                 offset += (size_t)written;
             }
-        } else {
+        } else if (server->allow_commands) {
             sanitize_and_submit(server, input, command_length);
         }
         close_connection(connection);
@@ -141,9 +189,10 @@ static bool secure_control_directory(char directory[128])
     return true;
 }
 
-bool control_server_start(ControlServer *server, const char *explicit_socket_path)
+bool control_server_start(ControlServer *server, const char *explicit_socket_path, bool allow_commands)
 {
     memset(server, 0, sizeof(*server));
+    server->allow_commands = allow_commands;
     server->listener = -1;
     server->pipefd[0] = -1;
     server->pipefd[1] = -1;

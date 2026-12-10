@@ -18,9 +18,10 @@ typedef struct ControlServer {
     pthread_mutex_t state_mutex;
     char state[CONTROL_STATE_CAPACITY];
     char socket_path[256];
+    bool allow_commands;
 } ControlServer;
 
-bool control_server_start(ControlServer *server, const char *explicit_socket_path);
+bool control_server_start(ControlServer *server, const char *explicit_socket_path, bool allow_commands);
 void control_server_stop(ControlServer *server);
 int control_server_command_fd(const ControlServer *server);
 void control_server_publish_state(ControlServer *server, const char *state);

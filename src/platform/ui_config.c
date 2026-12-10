@@ -79,7 +79,8 @@ void ui_config_defaults(UiConfig *config)
     default_keybinding(config, 32, 'u', UI_ACTION_UNICODE_INPUT);
     default_keybinding(config, 33, 'y', UI_ACTION_ZOOM_TOGGLE);
     default_keybinding(config, 34, 'b', UI_ACTION_TAB_DETACH);
-    config->keybinding_count = 35;
+    default_keybinding(config, 35, 'r', UI_ACTION_TAB_MERGE);
+    config->keybinding_count = 36;
 }
 
 static char *trim(char *text)
@@ -459,7 +460,7 @@ bool ui_config_load_file(UiConfig *config, const char *path)
                 memcpy(parsed.pager, value, strlen(value) + 1u);
             }
         } else if (strcmp(key, "keybind") == 0) {
-            static const unsigned first_custom_marker = 35u;
+            static const unsigned first_custom_marker = 36u;
             if (parsed.keybinding_count == first_custom_marker &&
                 parsed.keybindings[0].action == UI_ACTION_VI_TOGGLE) {
                 parsed.keybinding_count = 0;

@@ -4,8 +4,10 @@
 
 #include "platform/session_broker.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -13,6 +15,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -25,7 +28,25 @@
 #define SESSION_BROKER_TYPE_WINDOW 1u
 #define SESSION_BROKER_TYPE_SERIAL 2u
 #define SESSION_BROKER_TYPE_NOTIFY 3u
+/* connect to another window's control socket; defined at file scope because
+   broker_loop's parameter is itself named 'socket' */
+static int connect_control_socket(const char *path)
+{
+    int connection = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (connection < 0) return -1;
+    struct sockaddr_un address = {0};
+    address.sun_family = AF_UNIX;
+    snprintf(address.sun_path, sizeof(address.sun_path), "%s", path);
+    if (connect(connection, (struct sockaddr *)&address, sizeof(address)) != 0) {
+        close(connection);
+        return -1;
+    }
+    return connection;
+}
+
 #define SESSION_BROKER_TYPE_DETACH 4u
+#define SESSION_BROKER_TYPE_ADOPT 5u
+#define SESSION_BROKER_TYPE_ENUMERATE 6u
 
 typedef struct SessionBrokerRequest {
     uint32_t magic;
@@ -217,7 +238,87 @@ static void broker_loop(int socket, const char *shell)
         }
         request.working_directory[sizeof(request.working_directory) - 1u] = '\0';
         request.command[sizeof(request.command) - 1u] = '\0';
-        if (request.type == SESSION_BROKER_TYPE_DETACH) {
+        if (request.type == SESSION_BROKER_TYPE_ENUMERATE) {
+            /* list other live windows: the sandboxed terminal process cannot
+               connect() to their control sockets, so the broker performs the
+               scan and queries on its behalf. reply: response struct then a
+               length-prefixed blob of "<socket>\\t<label>\\n" lines */
+            SessionBrokerResponse response = {
+                .magic = SESSION_BROKER_RESPONSE_MAGIC,
+                .status = -1,
+                .child = -1,
+            };
+            char *listing = malloc(8192);
+            size_t used = 0;
+            if (listing != NULL) {
+                listing[0] = '\0';
+                uid_t uid = getuid();
+                const char *runtime = getenv("XDG_RUNTIME_DIR");
+                char directory[160];
+                if (runtime != NULL && runtime[0] == '/') {
+                    snprintf(directory, sizeof(directory), "%s/niatemu", runtime);
+                } else {
+                    snprintf(directory, sizeof(directory), "/tmp/niatemu-%u", (unsigned)uid);
+                }
+                DIR *dir = opendir(directory);
+                if (dir != NULL) {
+                    struct dirent *entry;
+                    while ((entry = readdir(dir)) != NULL && used < 7000) {
+                        if (strncmp(entry->d_name, "control-", 8) != 0) continue;
+                        /* request.working_directory carries the caller's own
+                           socket name so it can be excluded */
+                        if (strcmp(entry->d_name, request.working_directory) == 0) continue;
+                        char path[256];
+                        snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
+                        int connection = connect_control_socket(path);
+                        if (connection < 0) continue;
+                        (void)write(connection, "Q\n", 2);
+                        struct pollfd ready = {.fd = connection, .events = POLLIN, .revents = 0};
+                        char state[1024];
+                        ssize_t got = -1;
+                        if (poll(&ready, 1, 300) > 0) {
+                            got = read(connection, state, sizeof(state) - 1u);
+                        }
+                        close(connection);
+                        if (got <= 0) continue;
+                        state[got] = '\0';
+                        char label[96] = "";
+                        char *tab_line = strstr(state, "tab ");
+                        if (tab_line != NULL) {
+                            char *hex = strchr(tab_line + 4, ' ');
+                            if (hex != NULL && hex[1] != ' ' && hex[1] != '\0') {
+                                size_t out = 0;
+                                const char *cursor = hex + 1;
+                                while (cursor[0] != '\0' && cursor[1] != '\0' && cursor[0] != ' ' &&
+                                       cursor[0] != '\n' && out + 1u < sizeof(label)) {
+                                    unsigned value = 0;
+                                    if (sscanf(cursor, "%2x", &value) == 1) {
+                                        label[out++] = (char)value;
+                                    } else break;
+                                    cursor += 2;
+                                }
+                                label[out] = '\0';
+                            }
+                        }
+                        if (label[0] == '\0') {
+                            snprintf(label, sizeof(label), "window %s", entry->d_name + 8);
+                        }
+                        int line = snprintf(listing + used, 8192 - used, "%s\t%s\n", path, label);
+                        if (line > 0) used += (size_t)line;
+                    }
+                    closedir(dir);
+                }
+                response.status = 0;
+                response.child = (int32_t)used;
+            }
+            (void)write_all(socket, &response, sizeof(response));
+            if (listing != NULL) {
+                if (used != 0) (void)write_all(socket, listing, used);
+                free(listing);
+            }
+            continue;
+        }
+        if (request.type == SESSION_BROKER_TYPE_DETACH || request.type == SESSION_BROKER_TYPE_ADOPT) {
             /* spawn a new window adopting an existing PTY master fd. The
                sandboxed terminal process cannot create files, so the tab
                state blob travels inline after the request and the broker
@@ -250,6 +351,42 @@ static void broker_loop(int socket, const char *shell)
                     }
                 }
                 free(blob);
+            }
+            if (passed_fd >= 0 && state_fd >= 0 && request.type == SESSION_BROKER_TYPE_ADOPT) {
+                /* migrate into an existing window: forward the master fd and
+                   the state memfd to the target's control socket */
+                if (request.working_directory[0] != '\0') {
+                    int target = connect_control_socket(request.working_directory);
+                    if (target >= 0) {
+                        {
+                            static char adopt_frame = 'A';
+                            char control_buf[CMSG_SPACE(2 * sizeof(int))];
+                            struct iovec iov = {.iov_base = &adopt_frame, .iov_len = 1};
+                            struct msghdr message = {0};
+                            message.msg_iov = &iov;
+                            message.msg_iovlen = 1;
+                            message.msg_control = control_buf;
+                            message.msg_controllen = sizeof(control_buf);
+                            struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+                            header->cmsg_level = SOL_SOCKET;
+                            header->cmsg_type = SCM_RIGHTS;
+                            header->cmsg_len = CMSG_LEN(2 * sizeof(int));
+                            int *fds = (int *)CMSG_DATA(header);
+                            fds[0] = passed_fd;
+                            fds[1] = state_fd;
+                            ssize_t sent = sendmsg(target, &message, 0);
+                            if (sent == 1) {
+                                response.status = 0;
+                                response.child = 0;
+                            }
+                        }
+                        close(target);
+                    }
+                }
+                if (passed_fd >= 0) close(passed_fd);
+                if (state_fd >= 0) close(state_fd);
+                (void)write_all(socket, &response, sizeof(response));
+                continue;
             }
             if (passed_fd >= 0 && state_fd >= 0 && request.command[0] != '\0') {
                 pid_t detach_child = fork();
@@ -485,6 +622,87 @@ bool session_broker_notify(SessionBroker *broker, const char *text)
     SessionBrokerResponse response;
     if (!read_all(broker->socket, &response, sizeof(response))) return false;
     return response.magic == SESSION_BROKER_RESPONSE_MAGIC && response.status == 0;
+}
+
+/* enumerate other live windows through the broker; returns the number of
+   entries written into the caller arrays (up to capacity) */
+unsigned session_broker_enumerate_windows(SessionBroker *broker, const char *self_socket_name,
+                                          char sockets[][256], char labels[][96], unsigned capacity)
+{
+    if (broker->socket < 0 || capacity == 0) return 0;
+    SessionBrokerRequest request = {
+        .magic = SESSION_BROKER_MAGIC,
+        .columns = 0,
+        .rows = 0,
+        .type = SESSION_BROKER_TYPE_ENUMERATE,
+    };
+    if (self_socket_name != NULL) {
+        snprintf(request.working_directory, sizeof(request.working_directory), "%s", self_socket_name);
+    }
+    if (!write_all(broker->socket, &request, sizeof(request))) return 0;
+    SessionBrokerResponse response;
+    if (!read_all(broker->socket, &response, sizeof(response)) ||
+        response.magic != SESSION_BROKER_RESPONSE_MAGIC || response.status != 0 ||
+        response.child < 0) {
+        return 0;
+    }
+    size_t blob_length = (size_t)response.child;
+    if (blob_length == 0) return 0;
+    if (blob_length > 8192) blob_length = 8192;
+    char blob[8193];
+    if (!read_all(broker->socket, blob, blob_length)) return 0;
+    blob[blob_length] = '\0';
+    unsigned count = 0;
+    char *cursor = blob;
+    while (*cursor != '\0' && count < capacity) {
+        char *newline = strchr(cursor, '\n');
+        if (newline == NULL) break;
+        *newline = '\0';
+        char *tab = strchr(cursor, '\t');
+        if (tab != NULL) {
+            *tab = '\0';
+            snprintf(sockets[count], 256, "%s", cursor);
+            snprintf(labels[count], 96, "%s", tab + 1);
+            count++;
+        }
+        cursor = newline + 1;
+    }
+    return count;
+}
+
+bool session_broker_adopt_into_window(SessionBroker *broker, const char *target_socket,
+                                      const char *state_blob, size_t state_length, int master_fd)
+{
+    if (broker->socket < 0 || target_socket == NULL || state_blob == NULL ||
+        state_length == 0 || state_length > (4u << 20) || master_fd < 0) return false;
+    SessionBrokerRequest request = {
+        .magic = SESSION_BROKER_MAGIC,
+        .columns = 0,
+        .rows = 0,
+        .type = SESSION_BROKER_TYPE_ADOPT,
+    };
+    size_t path_length = strlen(target_socket);
+    if (path_length == 0 || path_length >= sizeof(request.working_directory)) return false;
+    memcpy(request.working_directory, target_socket, path_length + 1u);
+    request.command[0] = 'x';
+    int dup_fd = dup(master_fd);
+    if (dup_fd < 0) return false;
+    if (!send_fd(broker->socket, dup_fd, &request, sizeof(request))) {
+        close(dup_fd);
+        return false;
+    }
+    close(dup_fd);
+    uint32_t blob_length = (uint32_t)state_length;
+    if (!write_all(broker->socket, &blob_length, sizeof(blob_length)) ||
+        !write_all(broker->socket, state_blob, state_length)) {
+        return false;
+    }
+    SessionBrokerResponse response;
+    if (!read_all(broker->socket, &response, sizeof(response)) ||
+        response.magic != SESSION_BROKER_RESPONSE_MAGIC) {
+        return false;
+    }
+    return response.status == 0;
 }
 
 bool session_broker_spawn_detached_window(SessionBroker *broker, const char *executable_path,

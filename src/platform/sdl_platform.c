@@ -24,12 +24,16 @@
 #include <SDL3/SDL.h>
 #include <fcft/fcft.h>
 
+#include <dirent.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <string.h>
 
@@ -1319,6 +1323,7 @@ static const HamburgerItem HAMBURGER_ITEMS[] = {
     { "New Tab", UI_ACTION_NEW_TAB },
     { "New Window", UI_ACTION_NEW_WINDOW },
     { "Move Tab to New Window", UI_ACTION_TAB_DETACH },
+    { "Move Tab to Other Window", UI_ACTION_TAB_MERGE },
     { "Close Tab", UI_ACTION_CLOSE_TAB },
     { NULL, UI_ACTION_NONE },
     { "Split Right", UI_ACTION_SPLIT_RIGHT },
@@ -2256,6 +2261,147 @@ static void workspace_replay_scrollback(TermTerminal *terminal, const WorkspaceP
     }
 }
 
+/* cross-window tab migration: picker state for choosing the target window */
+typedef struct MergePicker {
+    bool active;
+    unsigned count;
+    char sockets[9][256];
+    char labels[9][96];
+    int hover;
+} MergePicker;
+
+static MergePicker g_merge_picker;
+
+static unsigned merge_picker_enumerate(MergePicker *picker, SessionBroker *broker,
+                                       const char *self_socket_path)
+{
+    picker->count = 0;
+    const char *self_name = NULL;
+    if (self_socket_path != NULL) {
+        self_name = strrchr(self_socket_path, '/');
+        self_name = self_name != NULL ? self_name + 1 : self_socket_path;
+    }
+    unsigned found = session_broker_enumerate_windows(broker, self_name,
+                                                      picker->sockets, picker->labels, 9u);
+    picker->count = found;
+    return picker->count;
+}
+
+/* serialize a single-pane tab's migratable state (scrollback, title,
+   working directory) into a freshly allocated blob */
+static size_t serialize_tab_migration(const TerminalSession *session, char **out_blob)
+{
+    *out_blob = NULL;
+    WorkspaceSnapshot migration;
+    workspace_snapshot_init(&migration);
+    migration.tabs[0].present = true;
+    migration.tabs[0].slot = 0;
+    migration.panes[0].present = true;
+    migration.panes[0].tab_slot = 0;
+    migration.panes[0].pane_index = 0;
+    char osc7_directory[1024];
+    if (term_working_directory_copy(session->terminal, osc7_directory, sizeof(osc7_directory)) != 0) {
+        snprintf(migration.panes[0].working_directory, sizeof(migration.panes[0].working_directory),
+                 "%s", osc7_directory);
+    } else {
+        snprintf(migration.panes[0].working_directory, sizeof(migration.panes[0].working_directory),
+                 "%s", session->fallback_working_directory);
+    }
+    workspace_capture_scrollback(session->terminal, &migration.panes[0]);
+    snprintf(migration.tabs[0].title, sizeof(migration.tabs[0].title), "%s",
+             term_title(session->terminal));
+    size_t blob_capacity = 65536u + WORKSPACE_SCROLLBACK_CAPACITY * 2u;
+    char *blob = malloc(blob_capacity);
+    if (blob == NULL) return 0;
+    size_t length = workspace_snapshot_serialize(&migration, blob, blob_capacity);
+    if (length == 0) {
+        free(blob);
+        return 0;
+    }
+    *out_blob = blob;
+    return length;
+}
+
+/* adopt a migrated tab on the target window: the PTY master fd and the
+   serialized state memfd arrive through the control server; the shell keeps
+   running undisturbed in the source window's original child process */
+static bool adopt_migrated_tab(TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                               TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
+                               const TermConfig *config, const UiConfig *ui_config,
+                               PtyHub *hub, int master_fd, int state_fd,
+                               unsigned *out_slot)
+{
+    unsigned slot = PTY_HUB_MAX_SESSIONS;
+    unsigned tab_slot = PTY_HUB_MAX_SESSIONS;
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        if (!sessions[index].active && slot == PTY_HUB_MAX_SESSIONS) slot = index;
+        if (!tabs[index].active && tab_slot == PTY_HUB_MAX_SESSIONS) tab_slot = index;
+    }
+    if (slot == PTY_HUB_MAX_SESSIONS || tab_slot == PTY_HUB_MAX_SESSIONS) return false;
+
+    TermError error = TERM_ERROR_NONE;
+    TermTerminal *terminal = term_new(config, &error);
+    if (terminal == NULL) return false;
+    term_set_initial_colors(terminal, ui_config->foreground, ui_config->background,
+                            (const uint8_t (*)[3])ui_config->palette);
+    term_set_color_scheme_dark(terminal, platform_color_scheme_dark(ui_config));
+
+    char working_directory[1024] = "";
+    char title[256] = "";
+    char *serialized = malloc(1u << 20);
+    if (serialized != NULL) {
+        ssize_t length = read(state_fd, serialized, (1u << 20) - 1u);
+        if (length > 0) {
+            WorkspaceSnapshot snapshot;
+            workspace_snapshot_init(&snapshot);
+            if (workspace_snapshot_parse(&snapshot, serialized, (size_t)length)) {
+                for (unsigned scan = 0; scan < WORKSPACE_MAX_PANES; scan++) {
+                    if (!snapshot.panes[scan].present) continue;
+                    workspace_replay_scrollback(terminal, &snapshot.panes[scan]);
+                    if (snapshot.panes[scan].working_directory[0] != '\0') {
+                        snprintf(working_directory, sizeof(working_directory), "%s",
+                                 snapshot.panes[scan].working_directory);
+                    }
+                    break;
+                }
+                for (unsigned scan = 0; scan < WORKSPACE_MAX_TABS; scan++) {
+                    if (snapshot.tabs[scan].present && snapshot.tabs[scan].title[0] != '\0') {
+                        snprintf(title, sizeof(title), "%s", snapshot.tabs[scan].title);
+                        break;
+                    }
+                }
+            }
+        }
+        free(serialized);
+    }
+
+    TerminalSession *session = &sessions[slot];
+    memset(session, 0, sizeof(*session));
+    session->terminal = terminal;
+    session->pty = (PosixPty){.master = master_fd, .child = -1};
+    session->hub_slot = pty_hub_attach(hub, master_fd);
+    if (session->hub_slot < 0) {
+        term_free(terminal);
+        return false;
+    }
+    session->active = true;
+    session->tab_index = (int)tab_slot;
+    if (working_directory[0] != '\0') {
+        snprintf(session->fallback_working_directory,
+                 sizeof(session->fallback_working_directory), "%s", working_directory);
+    }
+    session->ui.previous_scrollback_count = term_scrollback_count(terminal);
+    session->ui.previous_scrollback_epoch = term_scrollback_epoch(terminal);
+    tabs[tab_slot].active = true;
+    split_layout_init(&tabs[tab_slot].layout, (int)slot);
+    if (title[0] != '\0') {
+        session_restore_title(session, title);
+    }
+    *out_slot = slot;
+    return true;
+}
+
+
 static bool shell_quote_single(const char *input, char *output, size_t capacity)
 {
     size_t used = 0;
@@ -2945,6 +3091,28 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         int close_label_width = ((int)strlen(label) + 1) * cell_width;
         term_renderer_draw_text(renderer, panel_x + 14 + close_label_width, panel_y + 6, line, UI_TEXT_PRIMARY);
     }
+    if (g_merge_picker.active) {
+        unsigned picker_count = g_merge_picker.count;
+        int max_label = 24;
+        for (unsigned index = 0; index < picker_count; index++) {
+            int length = (int)strlen(g_merge_picker.labels[index]);
+            if (length > max_label) max_label = length;
+        }
+        int panel_width = (max_label + 6) * cell_width + 28;
+        int panel_height = (int)picker_count * cell_height + 20;
+        if (panel_width > term_renderer_pixel_width(renderer)) panel_width = term_renderer_pixel_width(renderer);
+        int panel_x = (term_renderer_pixel_width(renderer) - panel_width) / 2;
+        int panel_y = term_renderer_pixel_height(renderer) / 3;
+        term_renderer_draw_shadow_box(renderer, panel_x, panel_y, panel_width, panel_height, 8);
+        term_renderer_fill_rounded_rect(renderer, panel_x, panel_y, panel_width, panel_height, 8,
+                                        38, 42, 54, 245);
+        for (unsigned index = 0; index < picker_count; index++) {
+            char line[128];
+            snprintf(line, sizeof(line), "%u  %s", index + 1u, g_merge_picker.labels[index]);
+            term_renderer_draw_text(renderer, panel_x + 14, panel_y + 10 + (int)index * cell_height,
+                                    line, UI_TEXT_PRIMARY);
+        }
+    }
     if (context_menu != NULL && context_menu->active) {
         int menu_x = 0;
         int menu_y = 0;
@@ -3491,8 +3659,11 @@ int niatemu_platform_run(int argc, char **argv)
 
     ControlServer control_server = {0};
     bool control_server_enabled = false;
-    if (ui_config.remote_control) {
-        if (!control_server_start(&control_server, getenv("NIATEMU_CONTROL_SOCKET"))) {
+    {
+        /* the control server always runs: tab migration needs its adopt
+           endpoint in every window. the dangerous text command channel
+           (keystroke injection etc.) stays gated behind remote_control */
+        if (!control_server_start(&control_server, getenv("NIATEMU_CONTROL_SOCKET"), ui_config.remote_control)) {
             fprintf(stderr, "remote control was enabled but its secure socket could not be initialized\n");
             if (blink_timer != 0) (void)SDL_RemoveTimer(blink_timer);
             pty_hub_stop(&pty_hub);
@@ -3753,7 +3924,43 @@ int niatemu_platform_run(int argc, char **argv)
                 uint8_t *newline = memchr(command_buffer, '\n', (size_t)command_length);
                 size_t length = newline != NULL ? (size_t)(newline - command_buffer) : (size_t)command_length;
                 if (length == 0) continue;
-                if (command_buffer[0] == 'T') {
+                if (command_buffer[0] == 'A') {
+                    /* adopt a migrated tab: fds were received by the control
+                       server thread and remain valid in this process */
+                    int adopt_master = 0;
+                    int adopt_statefd = 0;
+                    bool master_seen = false;
+                    bool state_seen = false;
+                    int *fd_target = &adopt_master;
+                    for (unsigned fd_scan = 1; fd_scan < length; fd_scan++) {
+                        uint8_t fd_digit = command_buffer[fd_scan];
+                        if (fd_digit >= '0' && fd_digit <= '9') {
+                            *fd_target = *fd_target * 10 + (fd_digit - '0');
+                            if (fd_target == &adopt_master) master_seen = true;
+                            else state_seen = true;
+                        } else if (fd_digit == ':') {
+                            fd_target = &adopt_statefd;
+                        }
+                    }
+                    if (!master_seen || !state_seen) {
+                        adopt_master = -1;
+                        adopt_statefd = -1;
+                    }
+                    if (adopt_master >= 0 && adopt_statefd >= 0) {
+                        TermConfig adopt_config = config;
+                        adopt_config.columns = content_columns;
+                        adopt_config.rows = content_rows;
+                        unsigned adopt_slot = 0;
+                        if (adopt_migrated_tab(sessions, tabs, &adopt_config, &ui_config,
+                                               &pty_hub, adopt_master, adopt_statefd, &adopt_slot)) {
+                            pending_switch = (int)adopt_slot;
+                            dirty = true;
+                        } else {
+                            close(adopt_master);
+                        }
+                        close(adopt_statefd);
+                    }
+                } else if (command_buffer[0] == 'T') {
                     size_t index = 1;
                     unsigned target = active_index;
                     if (index < length && command_buffer[index] == '@') {
@@ -3983,6 +4190,60 @@ int niatemu_platform_run(int argc, char **argv)
                     scroll_offset = 0;
                     dirty = true;
                 }
+                if (g_merge_picker.active) {
+                    bool picker_handled = true;
+                    if (event.key.key == SDLK_ESCAPE) {
+                        g_merge_picker.active = false;
+                    } else if (event.key.key >= SDLK_1 && event.key.key <= SDLK_9) {
+                        unsigned choice = (unsigned)(event.key.key - SDLK_1);
+                        g_merge_picker.active = false;
+                        if (choice < g_merge_picker.count) {
+                            /* migrate the active tab into the chosen window */
+                            unsigned source_tab = active_tab_index(sessions, active_index);
+                            int pane = tab_active_pane(tabs, sessions, active_index);
+                            unsigned tab_count = 0;
+                            for (unsigned scan = 0; scan < PTY_HUB_MAX_SESSIONS; scan++) {
+                                if (tabs[scan].active) tab_count++;
+                            }
+                            if (pane >= 0 && tabs[source_tab].active &&
+                                tabs[source_tab].layout.pane_count == 1 &&
+                                sessions[pane].active && sessions[pane].pty.master >= 0) {
+                                char *state_blob = NULL;
+                                size_t state_length = serialize_tab_migration(&sessions[pane], &state_blob);
+                                bool migrated = state_length != 0 && session_broker_available &&
+                                    session_broker_adopt_into_window(&session_broker,
+                                                                     g_merge_picker.sockets[choice],
+                                                                     state_blob, state_length,
+                                                                     sessions[pane].pty.master);
+                                free(state_blob);
+                                if (migrated) {
+                                    terminal_session_release_ownership(&sessions[pane], &pty_hub);
+                                    tabs[source_tab].active = false;
+                                    tabs[source_tab].layout.pane_count = 0;
+                                    if (tab_count <= 1) {
+                                        running = false;
+                                    } else {
+                                        for (unsigned scan = 0; scan < PTY_HUB_MAX_SESSIONS; scan++) {
+                                            if (tabs[scan].active) {
+                                                pending_switch = (int)scan;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    fprintf(stderr, "tab migration to other window failed\n");
+                                }
+                            }
+                        }
+                    } else {
+                        picker_handled = false;
+                    }
+                    if (picker_handled) {
+                        dirty = true;
+                        have_event = SDL_PollEvent(&event);
+                        continue;
+                    }
+                }
                 if (close_confirm.active) {
                     if (event.key.key == SDLK_Y) {
                         close_confirm.active = false;
@@ -4209,6 +4470,56 @@ int niatemu_platform_run(int argc, char **argv)
                                     fprintf(stderr, "broker failed to spawn detached window\n");
                                 }
                             }
+                        }
+                    }
+                } else if (key_action == UI_ACTION_TAB_MERGE) {
+                    /* browser-style move-tab-into-existing-window */
+                    unsigned source_tab = active_tab_index(sessions, active_index);
+                    int pane = tab_active_pane(tabs, sessions, active_index);
+                    if (pane < 0 || !tabs[source_tab].active || tabs[source_tab].layout.pane_count > 1) {
+                        fprintf(stderr, "tab merge supports single-pane tabs\n");
+                    } else {
+                        unsigned found = merge_picker_enumerate(&g_merge_picker, &session_broker, control_server.socket_path);
+                        if (found == 0) {
+                            fprintf(stderr, "no other window to merge into\n");
+                        } else if (found == 1) {
+                            /* single target: migrate directly without a picker */
+                            char single_target[256];
+                            snprintf(single_target, sizeof(single_target), "%s", g_merge_picker.sockets[0]);
+                            if (sessions[pane].active && sessions[pane].pty.master >= 0) {
+                                char *state_blob = NULL;
+                                size_t state_length = serialize_tab_migration(&sessions[pane], &state_blob);
+                                unsigned tab_count = 0;
+                                for (unsigned scan = 0; scan < PTY_HUB_MAX_SESSIONS; scan++) {
+                                    if (tabs[scan].active) tab_count++;
+                                }
+                                bool migrated = state_length != 0 && session_broker_available &&
+                                    session_broker_adopt_into_window(&session_broker, single_target,
+                                                                     state_blob, state_length,
+                                                                     sessions[pane].pty.master);
+                                free(state_blob);
+                                if (migrated) {
+                                    terminal_session_release_ownership(&sessions[pane], &pty_hub);
+                                    tabs[source_tab].active = false;
+                                    tabs[source_tab].layout.pane_count = 0;
+                                    if (tab_count <= 1) {
+                                        running = false;
+                                    } else {
+                                        for (unsigned scan = 0; scan < PTY_HUB_MAX_SESSIONS; scan++) {
+                                            if (tabs[scan].active) {
+                                                pending_switch = (int)scan;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    fprintf(stderr, "tab migration failed\n");
+                                }
+                            }
+                        } else {
+                            g_merge_picker.active = true;
+                            g_merge_picker.hover = -1;
+                            dirty = true;
                         }
                     }
                 } else if (key_action == UI_ACTION_NEW_TAB) {
