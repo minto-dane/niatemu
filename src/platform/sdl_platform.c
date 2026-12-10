@@ -2981,8 +2981,13 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             char value[64];
             settings_format_value(ui_config, index, value, sizeof(value));
             int value_width = (int)strlen(value) * cell_width;
+            uint8_t vr, vg, vb;
+            if (selected) { vr = 230; vg = 235; vb = 245; }
+            else if (strcmp(value, "enabled") == 0) { vr = 150; vg = 176; vb = 126; }
+            else if (strcmp(value, "disabled") == 0) { vr = 148; vg = 154; vb = 170; }
+            else { vr = 196; vg = 200; vb = 210; }
             term_renderer_draw_text(renderer, menu_x + menu_width - value_width - 20, text_y, value,
-                                    selected ? 230 : 150, selected ? 235 : 200, selected ? 245 : 160);
+                                    vr, vg, vb);
         }
     }
     return present_frame(presenter, renderer);
