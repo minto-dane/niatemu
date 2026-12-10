@@ -3003,8 +3003,23 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     term_renderer_fill_rounded_rect(renderer, button_x + 3, tab_row_y + 2,
                                     (int)HAMBURGER_BUTTON_CELLS * cell_width - 6, cell_height - 2, 5,
                                     button_hot ? 58 : 34, button_hot ? 64 : 38, button_hot ? 84 : 48, 255);
-    term_renderer_draw_text(renderer, button_x + cell_width / 2 + 2, tab_row_y + 1, "\xe2\x89\xa1",
-                            button_hot ? 240 : 200, button_hot ? 244 : 205, button_hot ? 252 : 216);
+    /* resolution-independent hamburger icon: three bars scaled to the cell
+       metrics so the affordance stays visible at large font sizes */
+    {
+        int icon_w = cell_width * 2;
+        int icon_h = cell_height - 8;
+        if (icon_h < 9) icon_h = 9;
+        int bar_h = icon_h / 5;
+        if (bar_h < 2) bar_h = 2;
+        int gap = (icon_h - 3 * bar_h) / 2;
+        int icon_x = button_x + ((int)HAMBURGER_BUTTON_CELLS * cell_width - icon_w) / 2;
+        int icon_y = tab_row_y + (cell_height - icon_h) / 2 + 1;
+        uint8_t ir = button_hot ? (uint8_t)240 : (uint8_t)200, ig = button_hot ? (uint8_t)244 : (uint8_t)205, ib = button_hot ? (uint8_t)252 : (uint8_t)216;
+        for (int bar = 0; bar < 3; bar++) {
+            term_renderer_fill_rounded_rect(renderer, icon_x, icon_y + bar * (bar_h + gap),
+                                            icon_w, bar_h, bar_h / 2, ir, ig, ib, 255);
+        }
+    }
     if (hamburger != NULL && hamburger->active) {
         int menu_x = 0, menu_y = 0, menu_width = 0;
         hamburger_menu_geometry(ui_config, cell_width, cell_height,
