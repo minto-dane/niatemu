@@ -97,6 +97,19 @@ static void prove_out_of_range_rejected(void)
     __CPROVER_assert(scalar == 0xfffdu, "substitution character emitted");
 }
 
+/* legacy 5/6-byte leads and other invalid high bytes F8..FF must be rejected */
+static void prove_high_leads_rejected(void)
+{
+    TermUtf8Decoder decoder;
+    term_utf8_reset(&decoder);
+    uint8_t lead;
+    __CPROVER_assume(lead >= 0xf8u);  /* F8..FF: never valid in UTF-8 */
+    uint32_t scalar = 0;
+    TermUtf8Result r = term_utf8_feed(&decoder, lead, &scalar);
+    __CPROVER_assert(r == TERM_UTF8_INVALID, "invalid high lead rejected");
+    __CPROVER_assert(scalar == 0xfffdu, "substitution character emitted");
+}
+
 /* overlong 3-byte form: E0 80..9F xx encodes values < 0x800 */
 static void prove_overlong3_rejected(void)
 {
@@ -141,5 +154,6 @@ int main(void)
     prove_out_of_range_rejected();
     prove_overlong3_rejected();
     prove_overlong4_rejected();
+    prove_high_leads_rejected();
     return 0;
 }
