@@ -17,9 +17,7 @@
 #include "platform/ui_config.h"
 #include "platform/workspace.h"
 #include "platform/url_broker.h"
-#include "platform/file_broker.h"
 
-static FileBroker file_broker;
 #include "render/render.h"
 
 #include <SDL3/SDL.h>
@@ -236,17 +234,10 @@ static void platform_handle_image_event(TermTerminal *terminal, int cell_width, 
             png_length = image_base64_decode(payload, payload_length, png_buffer, 768u * 1024u);
         }
     } else if (payload_length != 0) {
-        uint8_t decoded_path[1024];
-        size_t path_length = image_base64_decode(payload, payload_length, decoded_path, sizeof(decoded_path) - 1u);
-        if (path_length != 0 && path_length < sizeof(decoded_path) - 1u) {
-            decoded_path[path_length] = '\0';
-            png_buffer = malloc(PLATFORM_IMAGE_MAX_FILE_BYTES);
-            if (png_buffer != NULL) {
-                png_length = file_broker_read(&file_broker, (const char *)decoded_path,
-                                              png_buffer, PLATFORM_IMAGE_MAX_FILE_BYTES);
-                if (png_length == PLATFORM_IMAGE_MAX_FILE_BYTES) png_length = 0;
-            }
-        }
+        /* kitty file medium (t=f) is not honored: the path is attacker-controlled
+         * when output comes from a remote host (ssh), and displaying the decoded
+         * contents as an image is a local-file-read primitive. Direct inline
+         * transfer is the only accepted medium, matching the threat model. */
     }
     free(payload);
     if (png_buffer == NULL || png_length == 0) {
@@ -1469,13 +1460,30 @@ static bool menu_more_below(unsigned scroll, int panel_height)
     return false;
 }
 
+/* shared geometry for the hamburger dropdown: hit-testing and drawing must
+   agree exactly or clicks land on the wrong item */
+static void hamburger_menu_geometry(const UiConfig *config, int cell_width, int cell_height,
+                                    int window_width, unsigned content_rows,
+                                    int *out_x, int *out_y, int *out_width)
+{
+    hamburger_geometry(cell_height, window_width, content_rows, out_x, out_y, out_width);
+    if (config != NULL) {
+        int natural_width = action_menu_natural_width(config, cell_width);
+        if (natural_width > *out_width) {
+            *out_width = natural_width;
+            if (*out_width > window_width) *out_width = window_width;
+            *out_x = window_width - *out_width - 6;
+            if (*out_x < 0) *out_x = 0;
+        }
+    }
+}
+
 static int hamburger_hit(const HamburgerMenu *menu, int cell_width, int cell_height, int window_width,
-                         unsigned content_rows, float px, float py, int pixel_height)
+                         unsigned content_rows, float px, float py, int pixel_height, const UiConfig *config)
 {
     if (!menu->active) return -1;
-    (void)cell_width;
     int x = 0, y = 0, width = 0;
-    hamburger_geometry(cell_height, window_width, content_rows, &x, &y, &width);
+    hamburger_menu_geometry(config, cell_width, cell_height, window_width, content_rows, &x, &y, &width);
     if ((int)px < x || (int)px >= x + width) return -1;
     int natural = hamburger_panel_height();
     int avail = pixel_height - y - 6;
@@ -2998,17 +3006,9 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                             button_hot ? 240 : 200, button_hot ? 244 : 205, button_hot ? 252 : 216);
     if (hamburger != NULL && hamburger->active) {
         int menu_x = 0, menu_y = 0, menu_width = 0;
-        hamburger_geometry(cell_height, term_renderer_pixel_width(renderer), content_rows,
-                           &menu_x, &menu_y, &menu_width);
-        if (ui_config != NULL) {
-            int natural_width = action_menu_natural_width(ui_config, cell_width);
-            if (natural_width > menu_width) {
-                menu_width = natural_width;
-                if (menu_width > term_renderer_pixel_width(renderer)) menu_width = term_renderer_pixel_width(renderer);
-                menu_x = term_renderer_pixel_width(renderer) - menu_width - 6;
-                if (menu_x < 0) menu_x = 0;
-            }
-        }
+        hamburger_menu_geometry(ui_config, cell_width, cell_height,
+                                term_renderer_pixel_width(renderer), content_rows,
+                                &menu_x, &menu_y, &menu_width);
         int natural = hamburger_panel_height();
         int avail = term_renderer_pixel_height(renderer) - menu_y - 6;
         int panel_height = natural < avail ? natural : avail;
@@ -3209,8 +3209,6 @@ int niatemu_platform_run(int argc, char **argv)
     UrlBroker url_broker;
     url_broker_init(&url_broker);
     (void)url_broker_start(&url_broker);
-    file_broker_init(&file_broker);
-    (void)file_broker_start(&file_broker);
     (void)argc;
     const char *shell = argc > 1 ? argv[1] : getenv("SHELL");
     if (shell == NULL) {
@@ -4355,7 +4353,7 @@ int niatemu_platform_run(int argc, char **argv)
                                             term_renderer_cell_height(renderer),
                                             term_renderer_pixel_width(renderer), content_rows,
                                             event.button.x, event.button.y,
-                                            term_renderer_pixel_height(renderer));
+                                            term_renderer_pixel_height(renderer), &ui_config);
                     hamburger_menu.active = false;
                     dirty = true;
                     if (event.button.button == SDL_BUTTON_LEFT && hit >= 0 &&
@@ -4631,7 +4629,7 @@ int niatemu_platform_run(int argc, char **argv)
                                                          term_renderer_cell_height(renderer),
                                                          term_renderer_pixel_width(renderer), content_rows,
                                                          event.motion.x, event.motion.y,
-                                                         term_renderer_pixel_height(renderer));
+                                                         term_renderer_pixel_height(renderer), &ui_config);
                     dirty = true;
                 }
                 if (context_menu.active) {
