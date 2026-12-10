@@ -165,8 +165,24 @@ size_t term_write(TermTerminal *terminal, const uint8_t *bytes, size_t length)
     if (terminal == NULL || bytes == NULL) {
         return 0;
     }
-    for (size_t i = 0; i < length; i++) {
+    size_t i = 0;
+    while (i < length) {
+        /* Fast path: in the ground state, bytes 0x20-0x7e are printable ASCII
+           that the parser dispatch would forward to terminal_put_scalar
+           unchanged (charset mapping and grapheme handling live inside
+           terminal_put_scalar itself, so semantics are preserved exactly).
+           Skip the per-byte parser dispatch for whole runs at once. */
+        if (terminal->parser.state == TERM_PARSER_GROUND &&
+            terminal->parser.utf8.needed == 0 &&
+            bytes[i] >= 0x20 && bytes[i] <= 0x7e) {
+            do {
+                terminal_put_scalar(terminal, bytes[i]);
+                i++;
+            } while (i < length && bytes[i] >= 0x20 && bytes[i] <= 0x7e);
+            continue;
+        }
         terminal_parser_byte(terminal, bytes[i]);
+        i++;
     }
     return length;
 }
@@ -275,6 +291,11 @@ static TermReflowRow *reflow_snapshot_normal(TermTerminal *terminal, uint16_t *c
     if (cells == NULL) {
         free(rows);
         return NULL;
+    }
+    if (count == 0) {
+        free(cells);
+        *count_out = 0;
+        return rows;
     }
     size_t offset = 0;
     for (uint16_t row = 0; row < count; row++) {

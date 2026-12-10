@@ -60,9 +60,9 @@ int main(void)
     double full = elapsed_seconds(start, end);
 
     printf("unchanged_frame_us=%.2f one_cell_frame_us=%.2f full_frame_us=%.2f iterations=%d\n",
-           unchanged * 1000000.0 / ITERATIONS,
-           changed * 1000000.0 / ITERATIONS,
-           full * 1000000.0 / ITERATIONS,
+           unchanged * 1000000.0 / (double)ITERATIONS,
+           changed * 1000000.0 / (double)ITERATIONS,
+           full * 1000000.0 / (double)ITERATIONS,
            ITERATIONS);
     term_renderer_free(renderer);
     term_free(terminal);

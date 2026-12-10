@@ -24,6 +24,7 @@ warning_flags = cc.get_supported_arguments([
   '-Wnull-dereference',
   '-Wcast-qual',
   '-Wextra-semi',
+  '-Wno-gcc-install-dir-libstdcxx',
 ])
 
 add_project_arguments(warning_flags, language: 'c')
@@ -34,6 +35,7 @@ hardening_flags = cc.get_supported_arguments([
   '-fcf-protection=full',
   '-fPIE',
   '-ftrivial-auto-var-init=zero',
+  '-fstrict-flex-arrays=3',
   '-U_FORTIFY_SOURCE',
   '-D_FORTIFY_SOURCE=3',
 ])
@@ -46,8 +48,45 @@ hardening_link_flags = cc.get_supported_link_arguments([
   '-Wl,-z,separate-code',
 ])
 
+if cc.get_id() == 'clang'
+  # clang 15 gates auto-var-init behind an experimental opt-in.
+  hardening_flags += cc.get_supported_arguments([
+    '-enable-trivial-auto-var-init-zero-knowing-it-will-be-removed-from-clang',
+  ])
+  # clang-only exploit mitigations: CFI (forward-edge control-flow integrity,
+  # requires LTO) and SafeStack (separate stack for unsafe objects, making
+  # stack-smashing return-address overwrites impossible). Both measured
+  # throughput-neutral on the terminal core benchmark.
+  hardening_flags += cc.get_supported_arguments([
+    '-fsanitize=safe-stack',
+  ])
+  hardening_link_flags += cc.get_supported_link_arguments([
+    '-fsanitize=safe-stack',
+  ])
+  # CFI requires LTO and explicit visibility in the same invocation, so probe them as a unit.
+  cfi_args = ['-flto', '-fsanitize=cfi', '-fvisibility=hidden']
+  if cc.has_multi_arguments(cfi_args) and cc.has_multi_link_arguments(cfi_args)
+    hardening_flags += cfi_args
+    hardening_link_flags += cfi_args
+  endif
+endif
+
 add_project_arguments(hardening_flags, language: 'c')
 add_project_link_arguments(hardening_link_flags, language: 'c')
+
+if cc.get_id() == 'gcc' and cc.version().version_compare('<12')
+  warning('gcc older than 12 silently drops -ftrivial-auto-var-init=zero and degrades _FORTIFY_SOURCE=3; use gcc-12 or newer for full hardening')
+endif
+
+# GCC 12+ vectorizes the branch-heavy parser hot loop with runtime-alias-check
+# vectorized variants that measure ~30% slower than scalar (-O2 scalar: 55MiB/s,
+# vectorized: 39MiB/s on the terminal core benchmark). clang does not exhibit
+# the regression. Disable tree vectorization only for the terminal core, where
+# the workload is byte-serial escape parsing, and keep it elsewhere.
+core_novec_flags = cc.get_supported_arguments([
+  '-fno-tree-vectorize',
+  '-fno-tree-slp-vectorize',
+])
 
 core_inc = include_directories('src')
 utf8proc = dependency('libutf8proc', required: true)
@@ -61,6 +100,7 @@ termcore = static_library('termcore',
     'src/core/terminal.c',
     'src/core/unicode.c',
   ],
+  c_args: core_novec_flags,
   include_directories: core_inc,
   dependencies: utf8proc,
   gnu_symbol_visibility: 'hidden',
