@@ -14,6 +14,12 @@ TermCell terminal_blank_like(const TermTerminal *terminal)
     cell.scalar = ' ';
     cell.width = 1;
     cell.continuation = false;
+    /* erased cells must not retain the hyperlink: besides matching kitty/xterm
+       behavior (erased regions are not clickable), a blank that carried the
+       pen's hyperlink would be a shared-reference cell, and every bulk blank
+       fill would need ref counting — stripping it here removes that whole
+       class of accounting bugs */
+    cell.hyperlink = 0;
     return cell;
 }
 
@@ -797,8 +803,23 @@ void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar)
     uint16_t row = terminal->cursor.row;
     uint16_t column = terminal->cursor.column;
     const TermCell existing = terminal->screen[terminal_index(terminal, row, column)];
-    /* A preliminary erase is only needed when overwriting part of a wide-cell pair. */
-    if (existing.continuation || existing.width == 2) {
+    /* Overwriting any part of a wide-cell pair must erase the whole pair.
+       Checking only the first target cell is insufficient: a wide write can
+       also straddle the LEFT half of an existing pair with its continuation
+       cell (e.g. narrow at col 0, wide pair at cols 1-2, then a wide write at
+       col 0) — the orphaned continuation corrupts the cell model. Clearing
+       the full affected span handles both directions. */
+    if (width == 2) {
+        uint16_t last = (uint16_t)(column + 1);
+        bool overlap = existing.continuation || existing.width == 2;
+        if (!overlap && last < terminal->columns) {
+            const TermCell tail = terminal->screen[terminal_index(terminal, row, last)];
+            overlap = tail.continuation || tail.width == 2;
+        }
+        if (overlap) {
+            terminal_clear_range(terminal, row, column, last);
+        }
+    } else if (existing.continuation || existing.width == 2) {
         terminal_clear_cell(terminal, row, column);
     }
 
