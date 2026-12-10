@@ -1309,6 +1309,143 @@ typedef struct {
     int hover;
 } ContextMenu;
 
+typedef struct HamburgerItem {
+    const char *label;
+    UiAction action;
+} HamburgerItem;
+
+typedef struct HamburgerMenu {
+    bool active;
+    int hover;
+} HamburgerMenu;
+
+/* Clean sectioned layout: NULL label renders as a thin separator line. */
+static const HamburgerItem HAMBURGER_ITEMS[] = {
+    { "New Tab", UI_ACTION_NEW_TAB },
+    { "New Window", UI_ACTION_NEW_WINDOW },
+    { "Close Tab", UI_ACTION_CLOSE_TAB },
+    { NULL, UI_ACTION_NONE },
+    { "Split Right", UI_ACTION_SPLIT_RIGHT },
+    { "Split Down", UI_ACTION_SPLIT_DOWN },
+    { "Zoom Pane", UI_ACTION_ZOOM_TOGGLE },
+    { "Focus Next Pane", UI_ACTION_FOCUS_NEXT_PANE },
+    { NULL, UI_ACTION_NONE },
+    { "Copy", UI_ACTION_COPY },
+    { "Paste", UI_ACTION_PASTE },
+    { "Copy Last Command Output", UI_ACTION_COPY_LAST_COMMAND_OUTPUT },
+    { "Search", UI_ACTION_SEARCH_TOGGLE },
+    { NULL, UI_ACTION_NONE },
+    { "Fullscreen", UI_ACTION_FULLSCREEN_TOGGLE },
+    { "Font Zoom In", UI_ACTION_FONT_ZOOM_IN },
+    { "Font Zoom Out", UI_ACTION_FONT_ZOOM_OUT },
+    { "Theme Toggle", UI_ACTION_THEME_TOGGLE },
+    { "Next Profile", UI_ACTION_PROFILE_NEXT },
+    { NULL, UI_ACTION_NONE },
+    { "Settings", UI_ACTION_SETTINGS_TOGGLE },
+    { "Save Workspace", UI_ACTION_SAVE_WORKSPACE },
+    { "Export Scrollback", UI_ACTION_EXPORT_SCROLLBACK },
+    { "Quake Hide/Show", UI_ACTION_QUAKE_TOGGLE },
+};
+
+#define HAMBURGER_COUNT (sizeof(HAMBURGER_ITEMS) / sizeof(HAMBURGER_ITEMS[0]))
+#define HAMBURGER_BUTTON_CELLS 4u
+
+static void hamburger_format_key(const UiConfig *config, UiAction action, char *output, size_t capacity)
+{
+    output[0] = '\0';
+    if (capacity < 8) return;
+    for (unsigned index = 0; index < config->keybinding_count; index++) {
+        const UiKeyBinding *binding = &config->keybindings[index];
+        if (binding->action != action) continue;
+        size_t used = 0;
+        if ((binding->modifiers & UI_KEY_MODIFIER_CTRL) != 0) used += (size_t)snprintf(output + used, capacity - used, "ctrl+");
+        if ((binding->modifiers & UI_KEY_MODIFIER_ALT) != 0) used += (size_t)snprintf(output + used, capacity - used, "alt+");
+        if ((binding->modifiers & UI_KEY_MODIFIER_SHIFT) != 0) used += (size_t)snprintf(output + used, capacity - used, "shift+");
+        uint32_t key = binding->key;
+        const char *named = NULL;
+        switch (key) {
+        case 0x10000001u: named = "ins"; break;
+        case 0x10000002u: named = "right"; break;
+        case 0x10000003u: named = "left"; break;
+        case 0x10000004u: named = "pgup"; break;
+        case 0x10000005u: named = "pgdn"; break;
+        case 0x10000006u: named = "f11"; break;
+        case 0x10000007u: named = "up"; break;
+        case 0x10000008u: named = "down"; break;
+        case '\r': named = "enter"; break;
+        case '\t': named = "tab"; break;
+        case ' ': named = "space"; break;
+        case 0x1bu: named = "esc"; break;
+        default: break;
+        }
+        if (named != NULL) {
+            (void)snprintf(output + used, capacity - used, "%s", named);
+        } else if (key >= ' ' && key <= '~') {
+            (void)snprintf(output + used, capacity - used, "%c", (char)key);
+        } else {
+            (void)snprintf(output + used, capacity - used, "key%x", (unsigned)key);
+        }
+        return;
+    }
+}
+
+/* Modern GUI dropdown layout: pixel-based, free of the text grid.
+   Panel 264px wide, items 28px tall, separators 9px, 6px vertical padding. */
+#define HAMBURGER_PANEL_WIDTH 264
+#define HAMBURGER_ITEM_HEIGHT 24
+#define HAMBURGER_SEPARATOR_HEIGHT 6
+#define HAMBURGER_PANEL_PADDING 5
+#define HAMBURGER_ITEM_HPADDING 14
+
+static int hamburger_item_offset(unsigned index)
+{
+    int offset = HAMBURGER_PANEL_PADDING;
+    for (unsigned scan = 0; scan < index; scan++) {
+        offset += HAMBURGER_ITEMS[scan].label == NULL ? HAMBURGER_SEPARATOR_HEIGHT : HAMBURGER_ITEM_HEIGHT;
+    }
+    return offset;
+}
+
+static int hamburger_panel_height(void)
+{
+    int height = HAMBURGER_PANEL_PADDING;
+    for (unsigned index = 0; index < HAMBURGER_COUNT; index++) {
+        height += HAMBURGER_ITEMS[index].label == NULL ? HAMBURGER_SEPARATOR_HEIGHT : HAMBURGER_ITEM_HEIGHT;
+    }
+    return height + HAMBURGER_PANEL_PADDING;
+}
+
+static void hamburger_geometry(int cell_height, int window_width,
+                               unsigned content_rows, int *out_x, int *out_y, int *out_width)
+{
+    int width = HAMBURGER_PANEL_WIDTH;
+    if (width > window_width) width = window_width;
+    *out_width = width;
+    *out_x = window_width - width - 6;
+    if (*out_x < 0) *out_x = 0;
+    /* The tab bar is the bottom row, so the menu opens upward from it. */
+    *out_y = (int)content_rows * cell_height - hamburger_panel_height() - 2;
+    if (*out_y < 0) *out_y = 0;
+}
+
+static int hamburger_hit(const HamburgerMenu *menu, int cell_width, int cell_height, int window_width,
+                         unsigned content_rows, float px, float py)
+{
+    if (!menu->active) return -1;
+    (void)cell_width;
+    int x = 0, y = 0, width = 0;
+    hamburger_geometry(cell_height, window_width, content_rows, &x, &y, &width);
+    if ((int)px < x || (int)px >= x + width) return -1;
+    int local_y = (int)py - y;
+    if (local_y < 0 || local_y >= hamburger_panel_height()) return -1;
+    for (unsigned index = 0; index < HAMBURGER_COUNT; index++) {
+        int item_y = hamburger_item_offset(index);
+        int item_height = HAMBURGER_ITEMS[index].label == NULL ? HAMBURGER_SEPARATOR_HEIGHT : HAMBURGER_ITEM_HEIGHT;
+        if (local_y >= item_y && local_y < item_y + item_height) return (int)index;
+    }
+    return -1;
+}
+
 static const ContextMenuItem CONTEXT_MENU_ITEMS[] = {
     { "Copy", UI_ACTION_COPY },
     { "Paste", UI_ACTION_PASTE },
@@ -2479,7 +2616,8 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                     const PastePrompt *paste_prompt, const UrlHintState *url_hints, const ViState *vi,
                     const char *notification, const char *tab_bar, bool bell_flash,
                     const UnicodeInputState *unicode_input, const ContextMenu *context_menu,
-                    const SettingsOverlay *settings, const UiConfig *ui_config)
+                    const SettingsOverlay *settings, const UiConfig *ui_config,
+                    const HamburgerMenu *hamburger)
 {
     unsigned tab_index = active_tab_index(sessions, active_index);
     TerminalTab *tab = &tabs[tab_index];
@@ -2633,6 +2771,63 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             char label[64];
             (void)snprintf(label, sizeof(label), " %s", CONTEXT_MENU_ITEMS[index].label);
             term_renderer_draw_preedit(renderer, menu_x, row_y, label);
+        }
+    }
+    /* Hamburger button: highlighted cell block at the right end of the tab bar row. */
+    int tab_row_y = (int)content_rows * cell_height;
+    int button_x = term_renderer_pixel_width(renderer) - (int)HAMBURGER_BUTTON_CELLS * cell_width;
+    bool button_hot = hamburger != NULL && hamburger->active;
+    term_renderer_blend_rect(renderer, button_x, tab_row_y,
+                             (int)HAMBURGER_BUTTON_CELLS * cell_width, cell_height,
+                             button_hot ? 62 : 38, button_hot ? 68 : 42, button_hot ? 90 : 54, 255);
+    term_renderer_draw_preedit(renderer, button_x, tab_row_y, " \xe2\x89\xa1 ");
+    if (hamburger != NULL && hamburger->active) {
+        int menu_x = 0, menu_y = 0, menu_width = 0;
+        hamburger_geometry(cell_height, term_renderer_pixel_width(renderer), content_rows,
+                           &menu_x, &menu_y, &menu_width);
+        int panel_height = hamburger_panel_height();
+        int radius = 10;
+        term_renderer_draw_shadow_box(renderer, menu_x, menu_y, menu_width, panel_height, radius);
+        term_renderer_fill_rounded_rect(renderer, menu_x, menu_y, menu_width, panel_height, radius,
+                                        30, 32, 42, 255);
+        for (unsigned index = 0; index < HAMBURGER_COUNT; index++) {
+            int item_y = menu_y + hamburger_item_offset(index);
+            if (HAMBURGER_ITEMS[index].label == NULL) {
+                int line_y = item_y + HAMBURGER_SEPARATOR_HEIGHT / 2;
+                term_renderer_blend_rect(renderer, menu_x + 12, line_y, menu_width - 24, 1, 62, 66, 80, 255);
+                continue;
+            }
+            bool hovered = (int)index == hamburger->hover;
+            if (hovered) {
+                term_renderer_fill_rounded_rect(renderer, menu_x + 5, item_y + 1,
+                                                menu_width - 10, HAMBURGER_ITEM_HEIGHT - 2, 6,
+                                                74, 116, 210, 255);
+            }
+            int text_x = menu_x + 5 + HAMBURGER_ITEM_HPADDING;
+            int text_y = item_y + (HAMBURGER_ITEM_HEIGHT - cell_height) / 2;
+            char keyhint[32];
+            hamburger_format_key(ui_config, HAMBURGER_ITEMS[index].action, keyhint, sizeof(keyhint));
+            int hint_width = keyhint[0] != '\0' ? (int)strlen(keyhint) * (cell_width - 1) : 0;
+            int glyph_advance = cell_width - 1;
+            int available = menu_width - 2 * HAMBURGER_ITEM_HPADDING - hint_width - 18;
+            char label[48];
+            (void)snprintf(label, sizeof(label), "%s", HAMBURGER_ITEMS[index].label);
+            if ((int)strlen(label) * glyph_advance > available) {
+                int max_chars = available / glyph_advance - 1;
+                if (max_chars < 4) max_chars = 4;
+                if ((int)strlen(label) > max_chars) {
+                    label[max_chars] = '\0';
+                    size_t len = strlen(label);
+                    if (len + 3 < sizeof(label)) memcpy(label + len - 1 > label ? label + len - 1 : label, "\xe2\x80\xa6", 4);
+                }
+            }
+            term_renderer_draw_text(renderer, text_x, text_y, label,
+                                    hovered ? 255 : 226, hovered ? 255 : 229, hovered ? 255 : 236);
+            if (keyhint[0] != '\0') {
+                term_renderer_draw_text(renderer, menu_x + menu_width - HAMBURGER_ITEM_HPADDING - hint_width - 5,
+                                        text_y, keyhint,
+                                        hovered ? 210 : 132, hovered ? 214 : 136, hovered ? 224 : 146);
+            }
         }
     }
     if (settings != NULL && settings->active && ui_config != NULL) {
@@ -3183,6 +3378,7 @@ int aegis_platform_run(int argc, char **argv)
     SessionUiState ui = sessions[0].ui;
     ContextMenu context_menu = {0};
     SettingsOverlay settings_overlay = {0};
+    HamburgerMenu hamburger_menu = {0};
     bool window_focused = true;
     int divider_drag_node = -1;
     int tab_drag_pane = -1;
@@ -3380,6 +3576,34 @@ int aegis_platform_run(int argc, char **argv)
                 }
             } else if (event.type == SDL_EVENT_KEY_DOWN) {
                 ime_key_suppresses_text = false;
+                if (hamburger_menu.active && event.key.key == SDLK_ESCAPE) {
+                    hamburger_menu.active = false;
+                    dirty = true;
+                    have_event = SDL_PollEvent(&event);
+                    continue;
+                }
+                if (hamburger_menu.active && (event.key.key == SDLK_UP || event.key.key == SDLK_DOWN ||
+                                              event.key.key == SDLK_RETURN)) {
+                    int direction = event.key.key == SDLK_UP ? -1 : 1;
+                    if (event.key.key == SDLK_RETURN) {
+                        if (hamburger_menu.hover >= 0 && HAMBURGER_ITEMS[hamburger_menu.hover].label != NULL) {
+                            (void)context_menu_push_action(&ui_config, HAMBURGER_ITEMS[hamburger_menu.hover].action);
+                            hamburger_menu.active = false;
+                        }
+                    } else {
+                        int start = hamburger_menu.hover;
+                        int next = start;
+                        for (unsigned step = 0; step < HAMBURGER_COUNT; step++) {
+                            next = (next + direction + (int)HAMBURGER_COUNT) % (int)HAMBURGER_COUNT;
+                            if (HAMBURGER_ITEMS[next].label != NULL) break;
+                        }
+                        (void)start;
+                        hamburger_menu.hover = next;
+                    }
+                    dirty = true;
+                    have_event = SDL_PollEvent(&event);
+                    continue;
+                }
                 if (context_menu.active) {
                     context_menu.active = false;
                     dirty = true;
@@ -3871,6 +4095,20 @@ int aegis_platform_run(int argc, char **argv)
                     have_event = SDL_PollEvent(&event);
                     continue;
                 }
+                if (hamburger_menu.active) {
+                    int hit = hamburger_hit(&hamburger_menu, term_renderer_cell_width(renderer),
+                                            term_renderer_cell_height(renderer),
+                                            term_renderer_pixel_width(renderer), content_rows,
+                                            event.button.x, event.button.y);
+                    hamburger_menu.active = false;
+                    dirty = true;
+                    if (event.button.button == SDL_BUTTON_LEFT && hit >= 0 &&
+                        HAMBURGER_ITEMS[hit].label != NULL) {
+                        (void)context_menu_push_action(&ui_config, HAMBURGER_ITEMS[hit].action);
+                    }
+                    have_event = SDL_PollEvent(&event);
+                    continue;
+                }
                 if (event.button.button == SDL_BUTTON_RIGHT && (mode == 0 || shift_override)) {
                     context_menu.active = true;
                     context_menu.x = event.button.x;
@@ -3889,6 +4127,15 @@ int aegis_platform_run(int argc, char **argv)
                 if ((event.button.button == SDL_BUTTON_LEFT || event.button.button == SDL_BUTTON_MIDDLE) &&
                     mouse_y >= (float)(content_rows * (uint16_t)mouse_cell_h)) {
                     unsigned bar_column = (unsigned)(mouse_x / (float)mouse_cell_w);
+                    unsigned total_cells = (unsigned)(term_renderer_pixel_width(renderer) / mouse_cell_w);
+                    if (event.button.button == SDL_BUTTON_LEFT &&
+                        bar_column + HAMBURGER_BUTTON_CELLS >= total_cells) {
+                        hamburger_menu.active = true;
+                        hamburger_menu.hover = -1;
+                        dirty = true;
+                        have_event = SDL_PollEvent(&event);
+                        continue;
+                    }
                     int raw_hit = tab_bar_hit(sessions, tabs, bar_column);
                     bool close_button_hit = raw_hit >= (int)PTY_HUB_MAX_SESSIONS;
                     int hit_pane = close_button_hit ? raw_hit - (int)PTY_HUB_MAX_SESSIONS : raw_hit;
@@ -4047,6 +4294,13 @@ int aegis_platform_run(int argc, char **argv)
                 }
                 mouse_buttons &= ~(1u << event.button.button);
             } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                if (hamburger_menu.active) {
+                    hamburger_menu.hover = hamburger_hit(&hamburger_menu, term_renderer_cell_width(renderer),
+                                                         term_renderer_cell_height(renderer),
+                                                         term_renderer_pixel_width(renderer), content_rows,
+                                                         event.motion.x, event.motion.y);
+                    dirty = true;
+                }
                 if (context_menu.active) {
                     context_menu.hover = context_menu_hit(&context_menu, term_renderer_cell_width(renderer),
                                                           term_renderer_cell_height(renderer),
@@ -4367,7 +4621,7 @@ int aegis_platform_run(int argc, char **argv)
             if (!present(&presenter, renderer, sessions, tabs, active_index, content_columns, content_rows,
                          scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &paste_prompt, &url_hints, &vi,
                          notification_frames != 0 ? notification : NULL, tab_bar, bell_flash_frames != 0,
-                         &unicode_input, &context_menu, &settings_overlay, &ui_config)) {
+                         &unicode_input, &context_menu, &settings_overlay, &ui_config, &hamburger_menu)) {
                 fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());
                 running = false;
             }

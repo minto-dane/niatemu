@@ -39,6 +39,11 @@ void term_renderer_draw_image(TermRenderer *renderer, const uint8_t *rgba, int w
 void term_renderer_blend_rect(TermRenderer *renderer, int x, int y, int width, int height,
                                  uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha);
 void term_renderer_draw_preedit(TermRenderer *renderer, int x, int y, const char *text);
+void term_renderer_fill_rounded_rect(TermRenderer *renderer, int x, int y, int width, int height,
+                                     int radius, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha);
+void term_renderer_draw_shadow_box(TermRenderer *renderer, int x, int y, int width, int height, int radius);
+void term_renderer_draw_text(TermRenderer *renderer, int x, int y, const char *text,
+                             uint8_t red, uint8_t green, uint8_t blue);
 uint32_t *term_renderer_pixels(TermRenderer *renderer);
 size_t term_renderer_pitch(const TermRenderer *renderer);
 int term_renderer_pixel_width(const TermRenderer *renderer);

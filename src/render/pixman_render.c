@@ -562,6 +562,98 @@ void term_renderer_blend_rect(TermRenderer *renderer, int x, int y, int width, i
     }
 }
 
+void term_renderer_fill_rounded_rect(TermRenderer *renderer, int x, int y, int width, int height,
+                                     int radius, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha)
+{
+    if (renderer == NULL || width <= 0 || height <= 0 || alpha == 0) return;
+    if (radius < 0) radius = 0;
+    if (radius * 2 > width) radius = width / 2;
+    if (radius * 2 > height) radius = height / 2;
+    unsigned inverse = 255u - alpha;
+    for (int row = 0; row < height; row++) {
+        int inset = 0;
+        if (row < radius) {
+            int dy = radius - row;
+            int dy2 = dy * dy;
+            int r2 = radius * radius;
+            while (inset < radius && (radius - inset) * (radius - inset) + dy2 > r2) inset++;
+        } else if (row >= height - radius) {
+            int dy = row - (height - radius) + 1;
+            int dy2 = dy * dy;
+            int r2 = radius * radius;
+            while (inset < radius && (radius - inset) * (radius - inset) + dy2 > r2) inset++;
+        }
+        int py = y + row;
+        if (py < 0 || py >= renderer->height) continue;
+        int x0 = x + inset;
+        int x1 = x + width - inset;
+        if (x0 < 0) x0 = 0;
+        if (x1 > renderer->width) x1 = renderer->width;
+        if (x0 >= x1) continue;
+        uint32_t *pixel = renderer->pixels + (size_t)py * (size_t)renderer->width + x0;
+        for (int column = x0; column < x1; column++, pixel++) {
+            uint32_t old = *pixel;
+            unsigned old_r = (old >> 16) & 0xffu;
+            unsigned old_g = (old >> 8) & 0xffu;
+            unsigned old_b = old & 0xffu;
+            unsigned out_r = ((unsigned)red * alpha + old_r * inverse) / 255u;
+            unsigned out_g = ((unsigned)green * alpha + old_g * inverse) / 255u;
+            unsigned out_b = ((unsigned)blue * alpha + old_b * inverse) / 255u;
+            *pixel = 0xff000000u | ((uint32_t)out_r << 16) | ((uint32_t)out_g << 8) | (uint32_t)out_b;
+        }
+    }
+    renderer->overlay_dirty = true;
+}
+
+void term_renderer_draw_shadow_box(TermRenderer *renderer, int x, int y, int width, int height, int radius)
+{
+    if (renderer == NULL) return;
+    /* Layered soft shadow approximation: expanding rounded rects with decreasing alpha. */
+    for (int layer = 4; layer >= 1; layer--) {
+        int expand = layer * 3;
+        uint8_t alpha = (uint8_t)(10 + (5 - layer) * 4);
+        term_renderer_fill_rounded_rect(renderer, x - expand / 2, y - expand / 2 + 3,
+                                        width + expand, height + expand,
+                                        radius + expand / 2, 0, 0, 0, alpha);
+    }
+}
+
+void term_renderer_draw_text(TermRenderer *renderer, int x, int y, const char *text,
+                             uint8_t red, uint8_t green, uint8_t blue)
+{
+    if (renderer == NULL || text == NULL || text[0] == '\0') return;
+    renderer->overlay_dirty = true;
+    uint32_t scalars[256];
+    size_t count = 0;
+    TermUtf8Decoder decoder;
+    term_utf8_reset(&decoder);
+    for (const uint8_t *byte = (const uint8_t *)text; *byte != 0 && count < 256; byte++) {
+        uint32_t scalar = 0;
+        TermUtf8Result result = term_utf8_feed(&decoder, *byte, &scalar);
+        if (result == TERM_UTF8_SCALAR || result == TERM_UTF8_INVALID) {
+            scalars[count++] = scalar;
+        }
+    }
+    if (count == 0) return;
+    pixman_color_t foreground = rgb_color(red, green, blue);
+    int pen_x = x;
+    struct fcft_text_run *run = fcft_rasterize_text_run_utf32(renderer->font, count, scalars, FCFT_SUBPIXEL_NONE);
+    if (run != NULL) {
+        for (size_t i = 0; i < run->count; i++) {
+            const struct fcft_glyph *glyph = run->glyphs[i];
+            composite_glyph(renderer, foreground, glyph, pen_x, y);
+            if (glyph != NULL) pen_x += glyph->advance.x > 0 ? glyph->advance.x : renderer->cell_width;
+        }
+        fcft_text_run_destroy(run);
+    } else {
+        for (size_t i = 0; i < count; i++) {
+            const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(renderer->font, scalars[i], FCFT_SUBPIXEL_NONE);
+            composite_glyph(renderer, foreground, glyph, pen_x, y);
+            pen_x += glyph != NULL && glyph->advance.x > 0 ? glyph->advance.x : renderer->cell_width;
+        }
+    }
+}
+
 void term_renderer_draw_preedit(TermRenderer *renderer, int x, int y, const char *text)
 {
     if (renderer == NULL || text == NULL || text[0] == '\0') {
