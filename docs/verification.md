@@ -76,3 +76,15 @@ The IME pipeline (SDL text editing/candidate events, preedit rendering, commit d
 4. Differential control experiment: xterm — the reference XIM client — given the same daemon and the same xdotool-generated keystrokes also produces raw unconverted ASCII, with no preedit.
 
 Since xterm fails identically, the blocker is in the test harness, not in aegis-term or SDL: input methods do not process synthetic XTEST key events the way xdotool generates them, so no end-to-end IME verification is possible with synthetic input in this environment. This is explicitly NOT claimed as verified functionality. Manual verification on a real desktop session with a physical keyboard remains open work; the preedit/commit rendering paths are implemented and exercised only through synthetic SDL event injection, not through a live input method daemon.
+
+## Binary hardening (2025-12-10)
+
+All executables are built with the full compiler/linker hardening set: `-fstack-protector-strong`, `-fstack-clash-protection`, `-fcf-protection=full`, `-fPIE`/`pie`, `-ftrivial-auto-var-init=zero`, `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3`, `-Wl,-z,relro,-z,now,-z,noexecstack,-z,separate-code`. Binary inspection of the shipped `aegis-term` confirms: PIE (DYN), GNU_RELRO + BIND_NOW + FLAGS_1 NOW/PIE (full RELRO), non-executable GNU_STACK, `__stack_chk` canary references, fortified `_chk` symbol imports, and endbr64 instructions throughout. Performance is unchanged by hardening: core throughput 55.8MiB/s, maxrss 4608KiB.
+
+## Adversarial input stress (2025-12-10)
+
+ASan+UBSan-instrumented `fuzz-core` processed without any sanitizer violation or invariant failure: 8MB random binary, 50k malformed escape sequences, 1MB single line, 500KB OSC strings (including OSC 52 and OSC 8 with 25KB payloads), combining-mark flood (1 base + 100 marks x 5000), 4MB invalid UTF-8, 2000x alternate-screen churn, 2MB control-character soup, malformed DCS/Sixel/kitty-image torture, plus 60 iterations of random byte-mutation fuzzing over concatenated corpora. GUI-level stress: 200k-line output flood concurrent with 40 rapid window resizes survived without crash or leak growth.
+
+## Harness lesson: XTEST stuck keys
+
+A stress test that injected `ctrl+shift+w` chords via xdotool left the synthetic key pressed when the target window died before key-up; X server autorepeat then delivered "close tab" to every subsequently focused window, making every new instance exit instantly. This mimicked an application startup bug across all builds and was only root-caused by instrumenting the exact key event that triggered the close path. GUI stress tests must release synthetic modifiers even when the target dies, and suspected startup regressions should first rule out poisoned X input state.

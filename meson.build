@@ -28,6 +28,27 @@ warning_flags = cc.get_supported_arguments([
 
 add_project_arguments(warning_flags, language: 'c')
 
+hardening_flags = cc.get_supported_arguments([
+  '-fstack-protector-strong',
+  '-fstack-clash-protection',
+  '-fcf-protection=full',
+  '-fPIE',
+  '-ftrivial-auto-var-init=zero',
+  '-U_FORTIFY_SOURCE',
+  '-D_FORTIFY_SOURCE=3',
+])
+
+hardening_link_flags = cc.get_supported_link_arguments([
+  '-pie',
+  '-Wl,-z,relro',
+  '-Wl,-z,now',
+  '-Wl,-z,noexecstack',
+  '-Wl,-z,separate-code',
+])
+
+add_project_arguments(hardening_flags, language: 'c')
+add_project_link_arguments(hardening_link_flags, language: 'c')
+
 core_inc = include_directories('src')
 utf8proc = dependency('libutf8proc', required: true)
 
