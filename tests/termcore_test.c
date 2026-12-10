@@ -854,10 +854,10 @@ static void test_horizontal_resize_reflows_wrapped_lines(void)
     CHECK(term_resize(terminal, 20, 4));
     CHECK(term_validate_invariants(terminal));
     for (uint16_t column = 0; column < 15; column++) {
-        CHECK(term_cell_at(terminal, 1, column)->scalar == (uint32_t)('a' + column));
+        CHECK(term_cell_at(terminal, 0, column)->scalar == (uint32_t)('a' + column));
     }
-    CHECK(term_cell_at(terminal, 2, 0)->scalar == ' ');
-    CHECK(term_cursor(terminal).row == 1);
+    CHECK(term_cell_at(terminal, 1, 0)->scalar == ' ');
+    CHECK(term_cursor(terminal).row == 0);
     CHECK(term_cursor(terminal).column == 15);
     CHECK(term_resize(terminal, 8, 4));
     CHECK(term_validate_invariants(terminal));
