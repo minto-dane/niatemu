@@ -30,6 +30,8 @@ void ui_config_defaults(UiConfig *config)
             {0x77, 0x77, 0x77}, {0xff, 0x00, 0x00}, {0x00, 0xff, 0x00}, {0xff, 0xff, 0x00},
             {0x5c, 0x5c, 0xff}, {0xff, 0x00, 0xff}, {0x00, 0xff, 0xff}, {0xff, 0xff, 0xff},
         },
+        .window_padding_x = 0,
+        .window_padding_y = 0,
         .scrollback_lines = 1000,
         .bell_mode = UI_BELL_VISUAL,
         .osc52_mode = UI_OSC52_DISABLED,
@@ -287,6 +289,10 @@ bool ui_config_load_file(UiConfig *config, const char *path)
             unsigned index = 0;
             valid = parse_unsigned(key + 5, 0, 15, &index) &&
                     parse_color(value, parsed.palette[index]);
+        } else if (strcmp(key, "window_padding_x") == 0) {
+            valid = parse_unsigned(value, 0, 100, &parsed.window_padding_x);
+        } else if (strcmp(key, "window_padding_y") == 0) {
+            valid = parse_unsigned(value, 0, 100, &parsed.window_padding_y);
         } else if (strcmp(key, "scrollback_lines") == 0) {
             valid = parse_unsigned(value, 0, 10000, &parsed.scrollback_lines);
         } else if (strcmp(key, "history_file") == 0) {

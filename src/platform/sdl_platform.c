@@ -33,6 +33,8 @@
 
 #define INITIAL_COLUMNS 80u
 
+static unsigned g_pad_x = 0;
+static unsigned g_pad_y = 0;
 static uint16_t cfg_initial_columns = INITIAL_COLUMNS;
 static uint16_t cfg_initial_rows = 24u;
 #define INITIAL_ROWS 24u
@@ -1230,8 +1232,8 @@ static bool scrollbar_hit(TerminalSession sessions[PTY_HUB_MAX_SESSIONS], Termin
     unsigned count = split_layout_rects(&tabs[tab_index].layout, content_columns, content_rows, rects, SPLIT_LAYOUT_MAX_PANES);
     for (unsigned index = 0; index < count; index++) {
         if (rects[index].pane != (int)active_index) continue;
-        int origin_x = (int)rects[index].column * cell_width;
-        int origin_y = (int)rects[index].row * cell_height;
+        int origin_x = (int)rects[index].column * cell_width + (int)g_pad_x;
+        int origin_y = (int)rects[index].row * cell_height + (int)g_pad_y;
         int pane_width = (int)rects[index].columns * cell_width;
         int pane_height = (int)rects[index].rows * cell_height;
         int track_x = origin_x + pane_width - 5;
@@ -1444,8 +1446,8 @@ static void active_pane_mouse_origin(TermRenderer *renderer,
     SplitLayoutRect rect = {0};
     if (active_pane_rect(tabs, sessions, active_index,
                          content_columns, content_rows, &rect)) {
-        *origin_x = (float)((int)rect.column * term_renderer_cell_width(renderer));
-        *origin_y = (float)((int)rect.row * term_renderer_cell_height(renderer));
+        *origin_x = (float)((int)rect.column * term_renderer_cell_width(renderer)) + (float)g_pad_x;
+        *origin_y = (float)((int)rect.row * term_renderer_cell_height(renderer)) + (float)g_pad_y;
     } else {
         *origin_x = 0.0f;
         *origin_y = 0.0f;
@@ -2285,15 +2287,15 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     for (unsigned index = 0; index < count; index++) {
         if (rects[index].column + rects[index].columns < content_columns) {
             term_renderer_blend_rect(renderer,
-                                     (int)(rects[index].column + rects[index].columns) * cell_width,
-                                     (int)rects[index].row * cell_height,
+                                     (int)(rects[index].column + rects[index].columns) * cell_width + (int)g_pad_x,
+                                     (int)rects[index].row * cell_height + (int)g_pad_y,
                                      cell_width, (int)rects[index].rows * cell_height,
                                      48, 52, 66, 255);
         }
         if (rects[index].row + rects[index].rows < content_rows) {
             term_renderer_blend_rect(renderer,
-                                     (int)rects[index].column * cell_width,
-                                     (int)(rects[index].row + rects[index].rows) * cell_height,
+                                     (int)rects[index].column * cell_width + (int)g_pad_x,
+                                     (int)(rects[index].row + rects[index].rows) * cell_height + (int)g_pad_y,
                                      (int)rects[index].columns * cell_width, cell_height,
                                      48, 52, 66, 255);
         }
@@ -2301,8 +2303,8 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     for (unsigned index = 0; index < count; index++) {
         int pane = rects[index].pane;
         if (pane < 0 || (unsigned)pane >= PTY_HUB_MAX_SESSIONS || !sessions[pane].active) continue;
-        int origin_x = (int)rects[index].column * cell_width;
-        int origin_y = (int)rects[index].row * cell_height;
+        int origin_x = (int)rects[index].column * cell_width + (int)g_pad_x;
+        int origin_y = (int)rects[index].row * cell_height + (int)g_pad_y;
         bool is_active = (unsigned)pane == active_index;
         draw_pane_frame(renderer, sessions[pane].terminal,
                         sessions[pane].ui.scroll_offset,
@@ -2437,6 +2439,8 @@ static void renderer_config_from_ui(const UiConfig *ui_config, TermRendererConfi
 {
     *renderer_config = (TermRendererConfig){
         .minimum_contrast_x10 = ui_config->minimum_contrast_x10,
+        .padding_x = ui_config->window_padding_x,
+        .padding_y = ui_config->window_padding_y,
         .font_size = ui_config->font_size,
         .font_family = "",
         .ligatures = ui_config->ligatures,
@@ -2480,8 +2484,12 @@ static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRender
         ui_config->font_size = old_size;
         return false;
     }
-    uint16_t columns = (uint16_t)(pixel_width / term_renderer_cell_width(replacement));
-    uint16_t total_rows = (uint16_t)(pixel_height / term_renderer_cell_height(replacement));
+    int usable_w = pixel_width - (int)(2u * g_pad_x);
+    int usable_h = pixel_height - (int)(2u * g_pad_y);
+    if (usable_w < 1) usable_w = 1;
+    if (usable_h < 1) usable_h = 1;
+    uint16_t columns = (uint16_t)(usable_w / term_renderer_cell_width(replacement));
+    uint16_t total_rows = (uint16_t)(usable_h / term_renderer_cell_height(replacement));
     uint16_t rows = total_rows > 1 ? (uint16_t)(total_rows - 1u) : 1;
     if (columns < 4) columns = 4;
     if (columns > MAX_COLUMNS) columns = MAX_COLUMNS;
@@ -2579,6 +2587,8 @@ int aegis_platform_run(int argc, char **argv)
     }
     cfg_initial_columns = (uint16_t)ui_config.window_columns;
     cfg_initial_rows = (uint16_t)ui_config.window_rows;
+    g_pad_x = ui_config.window_padding_x;
+    g_pad_y = ui_config.window_padding_y;
 
     FILE *history_file = NULL;
     if (ui_config.history_file[0] != '\0') {
@@ -3590,8 +3600,11 @@ int aegis_platform_run(int argc, char **argv)
                 if (!focus_click && event.button.button == SDL_BUTTON_LEFT &&
                     mouse_y < (float)(content_rows * (uint16_t)mouse_cell_h)) {
                     unsigned drag_tab = active_tab_index(sessions, active_index);
-                    uint16_t hit_column = (uint16_t)(mouse_x / (float)mouse_cell_w);
-                    uint16_t hit_row = (uint16_t)(mouse_y / (float)mouse_cell_h);
+                    float padded_x = mouse_x - (float)g_pad_x;
+                    float padded_y = mouse_y - (float)g_pad_y;
+                    if (padded_x < 0.0f || padded_y < 0.0f) { focus_click = true; }
+                    uint16_t hit_column = (uint16_t)(padded_x / (float)mouse_cell_w);
+                    uint16_t hit_row = (uint16_t)(padded_y / (float)mouse_cell_h);
                     if (hit_column < content_columns && hit_row < content_rows) {
                         int divider = split_layout_divider_hit(&tabs[drag_tab].layout, content_columns, content_rows, hit_column, hit_row);
                         if (divider >= 0) {
@@ -3714,13 +3727,13 @@ int aegis_platform_run(int argc, char **argv)
                         bool vertical = tabs[drag_tab].layout.nodes[divider_drag_node].vertical;
                         uint8_t ratio = tabs[drag_tab].layout.nodes[divider_drag_node].ratio;
                         if (vertical && node_columns > 1u) {
-                            float cell = event.motion.x / (float)mouse_cell_w2 - (float)node_column;
+                            float cell = (event.motion.x - (float)g_pad_x) / (float)mouse_cell_w2 - (float)node_column;
                             int value = (int)((cell * 100.0f) / (float)(node_columns - 1u) + 0.5f);
                             if (value < 10) value = 10;
                             if (value > 90) value = 90;
                             ratio = (uint8_t)value;
                         } else if (!vertical && node_rows > 1u) {
-                            float cell = event.motion.y / (float)mouse_cell_h2 - (float)node_row;
+                            float cell = (event.motion.y - (float)g_pad_y) / (float)mouse_cell_h2 - (float)node_row;
                             int value = (int)((cell * 100.0f) / (float)(node_rows - 1u) + 0.5f);
                             if (value < 10) value = 10;
                             if (value > 90) value = 90;
@@ -3799,8 +3812,12 @@ int aegis_platform_run(int argc, char **argv)
                 int pixel_width = 0;
                 int pixel_height = 0;
                 if (SDL_GetWindowSizeInPixels(window, &pixel_width, &pixel_height)) {
-                    uint16_t columns = (uint16_t)(pixel_width / term_renderer_cell_width(renderer));
-                    uint16_t total_rows = (uint16_t)(pixel_height / term_renderer_cell_height(renderer));
+                    int usable_w = pixel_width - (int)(2u * g_pad_x);
+                    int usable_h = pixel_height - (int)(2u * g_pad_y);
+                    if (usable_w < 1) usable_w = 1;
+                    if (usable_h < 1) usable_h = 1;
+                    uint16_t columns = (uint16_t)(usable_w / term_renderer_cell_width(renderer));
+                    uint16_t total_rows = (uint16_t)(usable_h / term_renderer_cell_height(renderer));
                     uint16_t rows = total_rows > 1 ? (uint16_t)(total_rows - 1u) : 1;
                     if (columns < 4) columns = 4;
                     if (rows < 1) rows = 1;

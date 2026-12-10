@@ -20,6 +20,8 @@ struct TermRenderer {
     int width;
     int height;
     int cell_width;
+    unsigned pad_x;
+    unsigned pad_y;
     int cell_height;
     int baseline;
     uint16_t columns;
@@ -148,8 +150,8 @@ static bool allocate_image(TermRenderer *renderer)
         renderer->image = NULL;
     }
 
-    renderer->width = (int)renderer->columns * renderer->cell_width;
-    renderer->height = (int)renderer->rows * renderer->cell_height;
+    renderer->width = (int)renderer->columns * renderer->cell_width + (int)(2u * renderer->pad_x);
+    renderer->height = (int)renderer->rows * renderer->cell_height + (int)(2u * renderer->pad_y);
     renderer->pixels = calloc((size_t)renderer->width * (size_t)renderer->height, sizeof(uint32_t));
     if (renderer->pixels == NULL) {
         return false;
@@ -213,6 +215,8 @@ TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, cons
     memcpy(renderer->cursor_rgb, renderer->default_foreground_rgb, sizeof(renderer->cursor_rgb));
     renderer->ligatures = config == NULL || config->ligatures;
     renderer->minimum_contrast_x10 = config != NULL ? config->minimum_contrast_x10 : 10u;
+    renderer->pad_x = config != NULL ? config->padding_x : 0u;
+    renderer->pad_y = config != NULL ? config->padding_y : 0u;
     const char *family = config != NULL && config->font_family[0] != '\0' ? config->font_family : "monospace";
     char font_pattern[192];
     (void)snprintf(font_pattern, sizeof(font_pattern), "%s:size=%u", family, font_size);

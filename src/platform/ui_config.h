@@ -81,6 +81,8 @@ typedef struct UiConfig {
     uint8_t foreground[3];
     uint8_t background[3];
     uint8_t palette[16][3];
+    unsigned window_padding_x;
+    unsigned window_padding_y;
     unsigned scrollback_lines;
     char history_file[512];
     char session_file[512];

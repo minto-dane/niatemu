@@ -14,6 +14,8 @@ typedef struct TermRendererConfig {
     char font_family[128];
     bool ligatures;
     unsigned minimum_contrast_x10;
+    unsigned padding_x;
+    unsigned padding_y;
     uint8_t foreground[3];
     uint8_t background[3];
     uint8_t palette[16][3];
