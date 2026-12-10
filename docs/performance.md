@@ -119,8 +119,13 @@ on software GL, which inflates their memory somewhat.
 | gnome-terminal (VTE) | 0.63 s | 17 MiB |
 | wezterm 20240203 | 0.56 s | 158 MiB |
 | kitty 0.21.2 | 0.47 s | 146 MiB |
+| ghostty 1.1.3 | 0.88 s | 228 MiB |
 | konsole | 2.06 s | 440 MiB |
 | xterm | 1.31 s | 9 MiB |
+
+Ghostty note: high run-to-run variance (0.62-1.17s) on software GL; it is
+designed for GPU rendering, which this verification VM lacks. Its memory
+(228 MiB peak) is the highest of the GPU-oriented terminals measured.
 
 Honest reading:
 
