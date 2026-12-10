@@ -147,6 +147,8 @@ void term_free(TermTerminal *terminal)
     free(terminal->image_chunk_buffer);
     free(terminal->image_event_buffer);
     free(terminal->sixel_rgba);
+    free(terminal->sixel_decoder.indices);
+    terminal->sixel_decoder.indices = NULL;
     free(terminal->normal_screen);
     free(terminal->normal_order);
     free(terminal->normal_wrapped);
@@ -4272,6 +4274,8 @@ void terminal_finish_sixel(TermTerminal *terminal)
     uint8_t *rgba = sixel_decoder_finish(&terminal->sixel_decoder, &width, &height);
     if (rgba == NULL) return;
     free(terminal->sixel_rgba);
+    free(terminal->sixel_decoder.indices);
+    terminal->sixel_decoder.indices = NULL;
     terminal->sixel_rgba = rgba;
     terminal->sixel_width = width;
     terminal->sixel_height = height;
