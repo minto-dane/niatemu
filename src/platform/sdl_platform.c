@@ -12,6 +12,7 @@
 #include "platform/pty_hub.h"
 #include "platform/drop_filter.h"
 #include "platform/session_broker.h"
+#include "platform/resource_policy.h"
 #include "platform/split_layout.h"
 #include "platform/sandbox.h"
 #include "platform/ui_config.h"
@@ -4895,7 +4896,17 @@ int niatemu_platform_run(int argc, char **argv)
             (void)term_notification_copy_text(terminal, notification, sizeof(notification));
             notification_frames = 12;
             (void)SDL_FlashWindow(window, SDL_FLASH_BRIEFLY);
-            if (!window_focused) {
+            /* notification flood protection: a hostile stream must not be able
+             * to spam the desktop with unlimited notifications */
+            static unsigned notification_count = 0;
+            static uint64_t notification_window_start = 0;
+            uint64_t now_ms = SDL_GetTicks();
+            if (now_ms - notification_window_start > RESOURCE_POLICY_NOTIFICATION_WINDOW_MS) {
+                notification_window_start = now_ms;
+                notification_count = 0;
+            }
+            if (!window_focused && notification_count < RESOURCE_POLICY_NOTIFICATION_MAX) {
+                notification_count++;
                 (void)session_broker_notify(&session_broker, notification);
             }
             dirty = true;
