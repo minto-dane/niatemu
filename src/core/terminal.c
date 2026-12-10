@@ -441,7 +441,12 @@ static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint1
 
     /* trailing empty rows beyond the cursor carry no information; dropping
      * them prevents content being pushed into scrollback by meaningless
-     * blank rows when the screen shrinks */
+     * blank rows when the screen shrinks. the snapshot references must still
+     * be released for the ORIGINAL row count below: a row whose visible
+     * content was erased but which still carries shared cells (a composed
+     * grapheme or hyperlink in a non-drawn cell) would otherwise leak one
+     * reference per cell and corrupt the pool accounting */
+    uint16_t snapshot_count = input_count;
     while (input_count > cursor_input_row + 1u && input_count > 1u) {
         const TermReflowRow *tail = &input[input_count - 1u];
         if (tail->length != 0 || tail->wrapped != 0) break;
@@ -466,13 +471,29 @@ static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint1
     if (screen_copy == NULL || screen_wrapped == NULL) {
         free(screen_copy);
         free(screen_wrapped);
-        reflow_snapshot_free(terminal, input, input_count);
+        reflow_snapshot_free(terminal, input, snapshot_count);
         return false;
     }
     TermCell blank = terminal_blank_like(terminal);
     for (size_t i = 0; i < capacity; i++) screen_copy[i] = blank;
 
     grid_clear_scrollback(terminal);
+    /* reflow rewrites the scrollback storage linearly from slot zero and
+       may overwrite positions outside the previously logical ring: stale
+       cells left there by earlier, wider layouts still carry grapheme and
+       hyperlink references. release the whole storage up front so no
+       overwrite can leak a reference count. */
+    if (terminal->scrollback_limit != 0) {
+        size_t total = (size_t)terminal->scrollback_limit * terminal->max_columns;
+        for (size_t i = 0; i < total; i++) {
+            terminal_cell_unref(terminal, terminal->scrollback[i]);
+            terminal->scrollback[i] = blank;
+        }
+        for (uint16_t slot = 0; slot < terminal->scrollback_limit; slot++) {
+            terminal->scrollback_wrapped[slot] = 0;
+            terminal->scrollback_length[slot] = 0;
+        }
+    }
 
     uint16_t row = 0;
     while (row < input_count) {
@@ -586,7 +607,7 @@ static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint1
         }
     }
 
-    reflow_snapshot_free(terminal, input, input_count);
+    reflow_snapshot_free(terminal, input, snapshot_count);
     terminal->events |= TERM_EVENT_SCROLLBACK_CHANGED;
     return true;
 }
