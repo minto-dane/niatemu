@@ -2907,8 +2907,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                 term_renderer_fill_rounded_rect(renderer, px + 1, strip_y + 2, pw - 2, strip_h - 1, 5,
                                                 40, 44, 58, 255);
             }
-            int text_y = strip_y + (strip_h - cell_height) / 2 + (strip_h > cell_height ? (strip_h - cell_height) / 2 : 0);
-            text_y = strip_y + 1;
+            int text_y = strip_y + 1;
             int text_x = px + cell_width;
             if (attention) {
                 term_renderer_fill_rounded_rect(renderer, px + 3, strip_y + strip_h / 2 - 2, 5, 5, 2,

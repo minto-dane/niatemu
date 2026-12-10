@@ -36,6 +36,7 @@ hardening_flags = cc.get_supported_arguments([
   '-fPIE',
   '-ftrivial-auto-var-init=zero',
   '-fstrict-flex-arrays=3',
+  '-fzero-call-used-regs=used',
   '-U_FORTIFY_SOURCE',
   '-D_FORTIFY_SOURCE=3',
 ])

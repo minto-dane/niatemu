@@ -840,12 +840,10 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
                         pixman_color_t part_foreground = resolve_color(renderer, term_color_unpack(part_cell->foreground), true);
                         pixman_color_t part_background = resolve_color(renderer, term_color_unpack(part_cell->background), false);
                         if ((part_cell->attrs & TERM_ATTR_INVERSE) != 0) {
-                            pixman_color_t temporary = part_foreground;
-                            part_foreground = part_background;
-                            part_background = temporary;
+                            part_background = part_foreground;
                         }
-                        if ((part_cell->attrs & TERM_ATTR_FAINT) != 0) part_foreground = dim_color(part_foreground);
-                        part_foreground = apply_minimum_contrast(part_foreground, part_background, renderer->minimum_contrast_x10);
+                        /* foreground is uniform across the shaped run (same_shape_style groups
+                           runs by foreground), so only the per-cell background is needed here */
                         fill_cell(renderer, part_x, y, renderer->cell_width, renderer->cell_height, part_background);
                     }
                     pixman_color_t run_foreground = resolve_color(renderer, term_color_unpack(cell->foreground), true);
