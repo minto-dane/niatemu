@@ -137,6 +137,12 @@ fuzz_core_exe = executable('fuzz-core',
   dependencies: termcore_dep,
 )
 
+chunk_determinism_test = executable('chunk-determinism-test',
+  'tools/chunk_determinism_test.c',
+  dependencies: termcore_dep,
+)
+test('chunked input converges to identical state', chunk_determinism_test, timeout: 120)
+
 bench_core_exe = executable('bench-core',
   'tools/bench_core.c',
   dependencies: termcore_dep,
