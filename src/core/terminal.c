@@ -1525,7 +1525,21 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal->gl_charset = 0;
     terminal->single_shift = 0;
     tab_stops_reset(terminal);
-    terminal->events |= TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCREEN_CHANGED;
+    for (unsigned screen = 0; screen < 2u; screen++) {
+        terminal->kitty_keyboard_flags[screen] = 0;
+        for (unsigned depth = 0; depth < TERM_KITTY_KEYBOARD_STACK_SIZE; depth++) {
+            terminal->kitty_keyboard_stack[screen][depth] = 0;
+        }
+        terminal->kitty_keyboard_stack_count[screen] = 0;
+    }
+    terminal->modes &= ~TERM_MODE_SYNCHRONIZED_OUTPUT;
+    terminal->osc52_length = 0;
+    terminal->osc52_text[0] = '\0';
+    terminal->osc52_targets = 0;
+    for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
+        memset(&terminal->image_placements[index], 0, sizeof(terminal->image_placements[index]));
+    }
+    terminal->events |= TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_IMAGE;
 }
 
 static const TermCsiParam *param_at(const TermTerminal *terminal, unsigned index)
@@ -3995,7 +4009,7 @@ void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t l
     if (terminal == NULL || bytes == NULL || length < 2u || truncated || bytes[0] != (uint8_t)'G') {
         return;
     }
-    size_t separator = 0;
+    size_t separator = length;
     bool have_separator = false;
     for (size_t index = 1; index < length; index++) {
         if (bytes[index] == (uint8_t)';') {

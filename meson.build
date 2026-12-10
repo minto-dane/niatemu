@@ -143,6 +143,12 @@ chunk_determinism_test = executable('chunk-determinism-test',
 )
 test('chunked input converges to identical state', chunk_determinism_test, timeout: 120)
 
+protocol_combination_test = executable('protocol-combination-test',
+  'tests/protocol_combination_test.c',
+  dependencies: termcore_dep,
+)
+test('protocol combination lifecycle and security', protocol_combination_test, timeout: 60)
+
 bench_core_exe = executable('bench-core',
   'tools/bench_core.c',
   dependencies: termcore_dep,
