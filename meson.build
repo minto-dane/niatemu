@@ -511,3 +511,10 @@ if python3_prog.found() and tmux_prog.found()
     timeout: 30,
   )
 endif
+
+framac_prog = find_program('frama-c', required: false)
+test('Frama-C WP UTF-8 decoder contracts',
+  find_program('sh'),
+  args: [meson.project_source_root() / 'verification/framac/run_wp.sh'],
+  timeout: 600,
+)

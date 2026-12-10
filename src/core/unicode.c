@@ -229,12 +229,18 @@ static bool is_continuation(uint8_t byte)
 
 /*@ requires \valid(decoder) && \valid(scalar_out);
     requires decoder->needed <= 3;
-    requires decoder->scalar <= 0x1fffffu;
+    requires decoder->needed == 3 ==> decoder->scalar < 8u;
+    requires decoder->needed == 2 ==> decoder->scalar < 512u;
+    requires decoder->needed == 1 ==> decoder->scalar < 32768u;
+    requires decoder->needed == 0 ==> decoder->scalar < 0x200000u;
     assigns decoder->scalar, decoder->minimum, decoder->needed, *scalar_out;
     ensures \result == TERM_UTF8_INCOMPLETE || \result == TERM_UTF8_SCALAR ||
             \result == TERM_UTF8_INVALID;
     ensures decoder->needed <= 3;
-    ensures decoder->scalar <= 0x1fffffu;
+    ensures decoder->needed == 3 ==> decoder->scalar < 8u;
+    ensures decoder->needed == 2 ==> decoder->scalar < 512u;
+    ensures decoder->needed == 1 ==> decoder->scalar < 32768u;
+    ensures decoder->needed == 0 ==> decoder->scalar < 0x200000u;
  */
 TermUtf8Result term_utf8_feed(TermUtf8Decoder *decoder, uint8_t byte, uint32_t *scalar_out)
 {

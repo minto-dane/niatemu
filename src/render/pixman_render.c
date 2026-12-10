@@ -281,13 +281,13 @@ void term_renderer_free(TermRenderer *renderer)
     if (renderer->font_italic != NULL) fcft_destroy(renderer->font_italic);
     if (renderer->font_bold != NULL) fcft_destroy(renderer->font_bold);
     if (renderer->font != NULL) fcft_destroy(renderer->font);
+    for (unsigned i = 0; i < 128u; i++) {
+        fcft_text_run_destroy(renderer->run_cache[i].run);
+    }
     free(renderer->pixels);
     free(renderer->cell_cache);
     free(renderer->cursor_cache);
     free(renderer);
-    for (unsigned i = 0; i < 128u; i++) {
-        fcft_text_run_destroy(renderer->run_cache[i].run);
-    }
 }
 
 void term_renderer_set_color_state(TermRenderer *renderer, const uint8_t foreground[3],
