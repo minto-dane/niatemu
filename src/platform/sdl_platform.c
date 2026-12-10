@@ -1482,15 +1482,31 @@ static bool context_menu_geometry(const ContextMenu *menu, int cell_width, int c
                                   int *x_pixels, int *y_pixels, int *width_pixels, int *row_height)
 {
     (void)cell_width;
-    (void)cell_height;
     int width = CONTEXT_PANEL_WIDTH;
-    int height = hamburger_panel_height();
+    int natural = hamburger_panel_height();
     int x = (int)menu->x;
+    /* Open downward from the cursor when it fits, otherwise upward; the panel
+       never overlaps the top tab strip. */
+    int top_limit = cell_height + 2;
+    int bottom_limit = pixel_height - 4;
+    int space_below = bottom_limit - (int)menu->y;
     int y = (int)menu->y;
+    if (natural <= space_below) {
+        /* fits below */
+    } else {
+        int upward = (int)menu->y - natural;
+        if (upward >= top_limit) {
+            y = upward;
+        } else {
+            /* neither direction fits fully: use the side with more room */
+            int space_above = (int)menu->y - top_limit;
+            y = space_above > space_below ? top_limit : (int)menu->y;
+            if (space_above <= space_below) y = (int)menu->y;
+        }
+    }
     if (x + width > pixel_width) x = pixel_width - width - 4;
-    if (y + height > pixel_height) y = pixel_height - height - 4;
     if (x < 0) x = 0;
-    if (y < 0) y = 0;
+    if (y < top_limit) y = top_limit;
     *x_pixels = x;
     *y_pixels = y;
     *width_pixels = width;
@@ -2353,8 +2369,16 @@ static void control_server_publish_tabs(ControlServer *server,
 static int format_tab_item(char *destination, size_t capacity, bool active, bool attention,
                            unsigned index, const char *label)
 {
-    return snprintf(destination, capacity, "%c%c%u:%.46s x ", active ? '*' : ' ',
-                    attention ? '!' : ' ', index + 1u, label);
+    /* Cap the visible title so a long title cannot monopolize the strip;
+       hit-testing derives widths from this same string, keeping them consistent. */
+    char truncated[24];
+    (void)snprintf(truncated, sizeof(truncated), "%.20s", label);
+    if (strlen(label) > 20u) {
+        size_t len = strlen(truncated);
+        if (len + 3u < sizeof(truncated)) memcpy(truncated + len - 1u, "\xe2\x80\xa6", 4);
+    }
+    return snprintf(destination, capacity, "%c%c%u:%.23s x ", active ? '*' : ' ',
+                    attention ? '!' : ' ', index + 1u, truncated);
 }
 
 /* Move the tab containing from_pane left or right by repeatedly swapping with
@@ -2461,13 +2485,14 @@ static void draw_prompt_bar(TermRenderer *renderer, int x, int y, int width,
                             const char *label, const char *text, int cell_height)
 {
     int height = cell_height + 12;
+    int cell_width = term_renderer_cell_width(renderer);
     term_renderer_draw_shadow_box(renderer, x, y, width, height, 8);
     term_renderer_fill_rounded_rect(renderer, x, y, width, height, 8, UI_PANEL_COLOR, 245);
     int text_y = y + 6;
     int cursor_x = x + 14;
     if (label != NULL && label[0] != '\0') {
         term_renderer_draw_text(renderer, cursor_x, text_y, label, UI_ACCENT_COLOR);
-        cursor_x += ((int)strlen(label) + 1) * 7;
+        cursor_x += ((int)strlen(label) + 1) * cell_width;
     }
     term_renderer_draw_text(renderer, cursor_x, text_y, text, UI_TEXT_PRIMARY);
 }
@@ -2544,7 +2569,7 @@ static void draw_pane_frame(TermRenderer *renderer, TermTerminal *terminal, uint
         char line[280];
         int length = snprintf(line, sizeof(line), "%s", notification);
         if (length > 0) {
-            int toast_width = length * 7 + 28;
+            int toast_width = length * cell_width + 28;
             if (toast_width > prompt_width) toast_width = prompt_width;
             int toast_x = origin_x + pane_width - toast_width - 12;
             if (toast_x < origin_x + 8) toast_x = origin_x + 8;
@@ -2602,8 +2627,8 @@ static void draw_action_menu(TermRenderer *renderer, const UiConfig *ui_config,
         int text_y = item_y + (HAMBURGER_ITEM_HEIGHT - cell_height) / 2;
         char keyhint[32];
         hamburger_format_key(ui_config, HAMBURGER_ITEMS[index].action, keyhint, sizeof(keyhint));
-        int hint_width = keyhint[0] != '\0' ? (int)strlen(keyhint) * (cell_width - 1) : 0;
-        int glyph_advance = cell_width - 1;
+        int hint_width = keyhint[0] != '\0' ? (int)strlen(keyhint) * cell_width : 0;
+        int glyph_advance = cell_width;
         int available = menu_width - 2 * HAMBURGER_ITEM_HPADDING - hint_width - 18;
         char label[48];
         (void)snprintf(label, sizeof(label), "%s", HAMBURGER_ITEMS[index].label);
@@ -2782,7 +2807,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     if (unicode_input != NULL && unicode_input->active) {
         char line[24];
         (void)snprintf(line, sizeof(line), "U+%0*X", unicode_input->digits, unicode_input->value);
-        int width = (int)strlen(line) * 7 + 28;
+        int width = (int)strlen(line) * term_renderer_cell_width(renderer) + 28;
         int row = (int)(content_rows + 1u) * cell_height - cell_height - 20;
         draw_prompt_bar(renderer, 12, row, width, NULL, line, cell_height);
     }
@@ -2813,8 +2838,10 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                  255, 255, 255, 60);
     }
     if (sessions[active_index].ui.close_confirm.active) {
+        const char *label = "close terminal?";
         const char *line = "a process is still running  [y/N]";
-        int panel_width = 380;
+        int content_width = ((int)strlen(label) + 1 + (int)strlen(line)) * cell_width;
+        int panel_width = content_width + 28;
         int panel_height = cell_height + 12;
         if (panel_width > term_renderer_pixel_width(renderer)) panel_width = term_renderer_pixel_width(renderer);
         int panel_x = (term_renderer_pixel_width(renderer) - panel_width) / 2;
@@ -2822,8 +2849,9 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         term_renderer_draw_shadow_box(renderer, panel_x, panel_y, panel_width, panel_height, 8);
         term_renderer_fill_rounded_rect(renderer, panel_x, panel_y, panel_width, panel_height, 8,
                                         64, 38, 34, 245);
-        term_renderer_draw_text(renderer, panel_x + 14, panel_y + 6, "close terminal?", 240, 170, 150);
-        term_renderer_draw_text(renderer, panel_x + 14 + 16 * 7, panel_y + 6, line, UI_TEXT_PRIMARY);
+        term_renderer_draw_text(renderer, panel_x + 14, panel_y + 6, label, 240, 170, 150);
+        int close_label_width = ((int)strlen(label) + 1) * cell_width;
+        term_renderer_draw_text(renderer, panel_x + 14 + close_label_width, panel_y + 6, line, UI_TEXT_PRIMARY);
     }
     if (context_menu != NULL && context_menu->active) {
         int menu_x = 0;
@@ -2887,7 +2915,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                                 230, 160, 60, 255);
             }
             char tab_label[52];
-            (void)snprintf(tab_label, sizeof(tab_label), "%u:%s", index + 1u,
+            (void)snprintf(tab_label, sizeof(tab_label), "%u:%.20s", index + 1u,
                            title[0] != '\0' ? title : "shell");
             unsigned max_chars = item_cells > 5u ? item_cells - 5u : 2u;
             if (strlen(tab_label) > max_chars) {
@@ -2952,7 +2980,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                     selected ? 255 : 210, selected ? 255 : 214, selected ? 255 : 222);
             char value[64];
             settings_format_value(ui_config, index, value, sizeof(value));
-            int value_width = (int)strlen(value) * (cell_width - 1);
+            int value_width = (int)strlen(value) * cell_width;
             term_renderer_draw_text(renderer, menu_x + menu_width - value_width - 20, text_y, value,
                                     selected ? 230 : 150, selected ? 235 : 200, selected ? 245 : 160);
         }
