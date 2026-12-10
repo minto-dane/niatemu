@@ -2404,8 +2404,10 @@ static unsigned compute_tab_title_cap(const TerminalTab tabs[PTY_HUB_MAX_SESSION
         if (tabs[index].active) count++;
     }
     if (count == 0) return 20u;
-    /* per-tab overhead: marker(2) + index digits + ':' + close button ' x ' (3) */
-    unsigned overhead = 8u;
+    /* per-tab overhead: marker(2) + up to 2 index digits + ':' + close button
+       ' x ' (3) + ellipsis expansion beyond the cap (2) + slack — the estimate
+       must never undershoot or the final tab overflows into the menu button */
+    unsigned overhead = 12u;
     unsigned budget = available_cells / count;
     if (budget <= overhead + 2u) return 2u;
     unsigned cap = budget - overhead;
