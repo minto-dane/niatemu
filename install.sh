@@ -10,7 +10,7 @@ need_cmd() { command -v "$1" >/dev/null 2>&1; }
 
 install_build_deps() {
     if need_cmd apt-get; then
-        PKGS="build-essential clang cmake meson ninja-build pkg-config wget \
+        PKGS="build-essential clang cmake meson ninja-build pkg-config wget git \
               libfreetype-dev libfontconfig-dev libpixman-1-dev libharfbuzz-dev \
               libutf8proc-dev libx11-dev libxext-dev libxcursor-dev libxi-dev \
               libxrandr-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev \
@@ -78,6 +78,13 @@ rm -f "$LIBDIR/niatemu-bin" 2>/dev/null; cp build-release/niatemu "$LIBDIR/niate
 cp -L "$ROOT"/.deps/sdl3/lib/libSDL3.so* "$LIBDIR/" 2>/dev/null || true
 cp -L "$ROOT"/.deps/fcft-shaped/lib/x86_64-linux-gnu/libfcft.so* "$LIBDIR/" 2>/dev/null || \
     cp -L "$ROOT"/.deps/fcft-shaped/lib/libfcft.so* "$LIBDIR/" 2>/dev/null || true
+# bundle libutf8proc: its soname differs across distributions (so.2 on
+# ubuntu, so.3 on debian 13), so depending on the system package is fragile
+UTF8PROC_LIB=$(ldd "$LIBDIR/niatemu-bin" 2>/dev/null | sed -n 's/.*=> \(libutf8proc[^ ]*\).*/\1/p' | head -1)
+if [ -z "$UTF8PROC_LIB" ]; then
+    UTF8PROC_LIB=$(ldd "$LIBDIR/niatemu-bin" 2>/dev/null | sed -n 's/.*=> \([^ ]*libutf8proc[^ ]*\).*/\1/p' | head -1)
+fi
+[ -n "$UTF8PROC_LIB" ] && cp -L "$UTF8PROC_LIB" "$LIBDIR/" 2>/dev/null || true
 
 cat > "$PREFIX/bin/niatemu" <<EOF2
 #!/bin/sh

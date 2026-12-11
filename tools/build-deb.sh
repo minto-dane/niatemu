@@ -36,7 +36,7 @@ Priority: optional
 Architecture: amd64
 Installed-Size: $INSTALLED_SIZE
 Maintainer: niatemu contributors
-Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libutf8proc2 | libutf8proc3, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3
 Description: low-memory security-hardened terminal emulator
  A C17 GUI terminal for Linux and FreeBSD: pixman CPU rendering with
  HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
