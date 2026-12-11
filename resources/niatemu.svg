@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#262a38"/>
+      <stop offset="1" stop-color="#14161d"/>
+    </linearGradient>
+    <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b1e29"/>
+      <stop offset="1" stop-color="#101218"/>
+    </linearGradient>
+  </defs>
+  <!-- outer shell -->
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="url(#bg)"/>
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="none" stroke="#3a4056" stroke-width="2"/>
+  <!-- screen bezel -->
+  <rect x="34" y="42" width="188" height="172" rx="14" fill="url(#bezel)" stroke="#2e3345" stroke-width="1.5"/>
+  <!-- title bar strip hint -->
+  <rect x="34" y="42" width="188" height="26" rx="14" fill="#262a3a"/>
+  <rect x="34" y="56" width="188" height="12" fill="#262a3a"/>
+  <circle cx="52" cy="55" r="4" fill="#5c8ac8"/>
+  <!-- prompt chevron -->
+  <path d="M 62 108 L 98 132 L 62 156" fill="none" stroke="#5c8ac8" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- cursor underscore -->
+  <rect x="112" y="146" width="46" height="14" rx="4" fill="#7ee2a8"/>
+  <!-- subtle scanline accents -->
+  <rect x="62" y="178" width="120" height="4" rx="2" fill="#2a2f42"/>
+  <rect x="62" y="190" width="84" height="4" rx="2" fill="#262b3c"/>
+</svg>

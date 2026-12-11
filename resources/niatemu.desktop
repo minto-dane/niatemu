@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=niatemu
+Comment=Low-memory secure terminal emulator
+Exec=niatemu
+Icon=niatemu
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;emulator;shell;
+StartupNotify=true

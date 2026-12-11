@@ -4,7 +4,21 @@ A small C17 terminal emulator project for Linux and FreeBSD, with a pure termina
 
 Current status: active development slice. The core includes alternate screen, scrollback, xterm-style modes, modifyOtherKeys/XTFMTKEYS key encoding, mouse/focus/bracketed-paste protocol state, true color, configurable tab stops, grapheme-cluster storage, East Asian width configuration, bounded OSC 8 hyperlink metadata, and a shaped pixman/fcft renderer. The UI supports configuration-file theme/font settings, visual bell, scrollback search/selection/clipboard, IME preedit display, and confirmed ctrl-click hyperlinks. This is not yet a complete xterm-compatible terminal.
 
-## Build
+## Install
+
+```sh
+./install.sh
+```
+
+This installs distribution build dependencies (apt/dnf/pacman), builds the
+vendored SDL3/fcft once into `.deps/`, compiles a release binary, and
+installs everything into `~/.local`: the binary with its bundled libraries,
+the application icon, and the desktop entry — so niatemu appears in your
+application launcher. No root is needed for the install itself. Verified on
+Debian 13 and Ubuntu 22.04+; set `NIATEMU_PREFIX` to change the install
+location, `NIATEMU_SKIP_DEPS=1` to skip the dependency installer.
+
+## Build manually
 
 ```sh
 tools/build-deps.sh
@@ -13,6 +27,12 @@ meson setup build
 meson compile -C build
 meson test -C build --print-errorlogs
 ```
+
+Build dependencies on Debian/Ubuntu: `clang cmake meson ninja-build
+pkg-config wget libfreetype-dev libfontconfig-dev libpixman-1-dev
+libharfbuzz-dev libutf8proc-dev libx11-dev libxext-dev libxcursor-dev
+libxi-dev libxrandr-dev libxss-dev libxkbcommon-dev libwayland-dev
+libegl1-mesa-dev libibus-1.0-dev libdbus-1-dev`.
 
 Linux builds enable a seccomp sandbox before untrusted terminal input is accepted. For low-level debugging only, `NIATEMU_DISABLE_SANDBOX=1` disables that protection. See `docs/security.md` for scope and limits.
 

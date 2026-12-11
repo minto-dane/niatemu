@@ -18,6 +18,12 @@ if ! grep -q Wayland_CreateWindowFramebuffer "$SRC/SDL3-3.4.22/src/video/wayland
     # contribution.
     patch -p1 -d "$SRC/SDL3-3.4.22" < "$ROOT/patches/sdl-wayland-shm-framebuffer.patch"
 fi
+# a build dir configured against a different source tree (e.g. moved
+# checkouts) poisons cmake permanently; drop it so re-runs are idempotent
+if [ -f "$DEPS/sdl3-build/CMakeCache.txt" ] && \
+   ! grep -q "CMAKE_HOME_DIRECTORY:INTERNAL=$SRC/SDL3-3.4.22" "$DEPS/sdl3-build/CMakeCache.txt" 2>/dev/null; then
+    rm -rf "$DEPS/sdl3-build"
+fi
 cmake -S "$SRC/SDL3-3.4.22" -B "$DEPS/sdl3-build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$DEPS/sdl3" \
