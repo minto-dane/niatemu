@@ -8,7 +8,12 @@
 
 #define TERM_MAX_PARAMS 16u
 #define TERM_MAX_SUBPARAMS 4u
-#define TERM_STRING_CAPACITY 2048u
+/* escape-sequence payload cap. kitty graphics chunks are conventionally
+ * up to 4096 bytes of base64 per APC sequence (kitty icat uses exactly
+ * 4096), so a smaller cap silently corrupts real-world image transfers;
+ * 8192 leaves headroom for keys and larger senders. this buffer is inline
+ * in the terminal object — the cost is a fixed 8 KiB per terminal. */
+#define TERM_STRING_CAPACITY 8192u
 #define TERM_TITLE_CAPACITY 256u
 #define TERM_OUTPUT_CAPACITY 4096u
 #define TERM_COMPOSED_BASE 0x110000u

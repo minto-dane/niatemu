@@ -1146,6 +1146,8 @@ typedef enum SettingsEntryId {
 typedef struct SettingsOverlay {
     bool active;
     unsigned selected;
+    int expanded; /* entry index whose choice list is open, or -1 */
+    unsigned expanded_hover;
 } SettingsOverlay;
 
 static const char *const SETTINGS_LABELS[SETTINGS_COUNT] = {
@@ -1207,6 +1209,137 @@ static void settings_format_value(const UiConfig *config, unsigned entry, char *
     default:
         output[0] = '\0';
         break;
+    }
+}
+
+/* Enumerated-choice model for expandable entries (Haiku-style popup lists):
+   entries with a finite small choice set expand in place; numeric entries
+   return 0 choices and stay cycle-based. */
+static unsigned settings_entry_choice_count(unsigned entry)
+{
+    switch ((SettingsEntryId)entry) {
+    case SETTINGS_LIGATURES:
+    case SETTINGS_SHELL_INTEGRATION:
+    case SETTINGS_COPY_ON_SELECT:
+    case SETTINGS_BELL:
+    case SETTINGS_OSC52:
+        return 2u;
+    case SETTINGS_THEME:
+        return (unsigned)UI_THEMES_COUNT;
+    case SETTINGS_CONTRAST:
+        return 4u;
+    default:
+        return 0u;
+    }
+}
+
+static void settings_entry_choice_label(unsigned entry, unsigned choice, char *output, size_t capacity)
+{
+    switch ((SettingsEntryId)entry) {
+    case SETTINGS_LIGATURES:
+    case SETTINGS_SHELL_INTEGRATION:
+    case SETTINGS_COPY_ON_SELECT:
+    case SETTINGS_OSC52:
+        snprintf(output, capacity, "%s", choice == 0 ? "disabled" : "enabled");
+        break;
+    case SETTINGS_BELL:
+        snprintf(output, capacity, "%s", choice == 0 ? "none" : "visual");
+        break;
+    case SETTINGS_THEME:
+        snprintf(output, capacity, "%s", choice < UI_THEMES_COUNT ? UI_THEMES[choice].name : "?");
+        break;
+    case SETTINGS_CONTRAST: {
+        static const char *const labels[] = {"1.0", "2.1", "4.5", "7.0"};
+        snprintf(output, capacity, "%s", choice < 4u ? labels[choice] : "?");
+        break;
+    }
+    default:
+        output[0] = '\0';
+        break;
+    }
+}
+
+/* returns true when the renderer must be recreated */
+static bool settings_apply_choice(UiConfig *config, unsigned entry, unsigned choice)
+{
+    switch ((SettingsEntryId)entry) {
+    case SETTINGS_LIGATURES:
+        config->ligatures = choice != 0;
+        return true;
+    case SETTINGS_SHELL_INTEGRATION:
+        config->shell_integration = choice != 0;
+        return false;
+    case SETTINGS_COPY_ON_SELECT:
+        config->copy_on_select = choice != 0;
+        return false;
+    case SETTINGS_BELL:
+        config->bell_mode = choice != 0 ? UI_BELL_VISUAL : UI_BELL_NONE;
+        return false;
+    case SETTINGS_OSC52:
+        config->osc52_mode = choice != 0 ? UI_OSC52_ENABLED : UI_OSC52_DISABLED;
+        return false;
+    case SETTINGS_THEME:
+        if (choice < UI_THEMES_COUNT) ui_config_apply_theme(config, UI_THEMES[choice].name);
+        return true;
+    case SETTINGS_CONTRAST: {
+        static const unsigned steps[] = {10u, 21u, 45u, 70u};
+        if (choice < 4u) config->minimum_contrast_x10 = steps[choice];
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+/* which choice index currently matches the config (for highlight) */
+static int settings_entry_current_choice(const UiConfig *config, unsigned entry)
+{
+    switch ((SettingsEntryId)entry) {
+    case SETTINGS_LIGATURES: return config->ligatures ? 1 : 0;
+    case SETTINGS_SHELL_INTEGRATION: return config->shell_integration ? 1 : 0;
+    case SETTINGS_COPY_ON_SELECT: return config->copy_on_select ? 1 : 0;
+    case SETTINGS_BELL: return config->bell_mode == UI_BELL_VISUAL ? 1 : 0;
+    case SETTINGS_OSC52: return config->osc52_mode == UI_OSC52_ENABLED ? 1 : 0;
+    case SETTINGS_CONTRAST: {
+        static const unsigned steps[] = {10u, 21u, 45u, 70u};
+        for (unsigned i = 0; i < 4u; i++) if (config->minimum_contrast_x10 == steps[i]) return (int)i;
+        return -1;
+    }
+    case SETTINGS_THEME:
+        for (size_t ti = 0; ti < UI_THEMES_COUNT; ti++) {
+            if (memcmp(config->background, UI_THEMES[ti].background, 3) == 0 &&
+                memcmp(config->foreground, UI_THEMES[ti].foreground, 3) == 0) return (int)ti;
+        }
+        return -1;
+    default:
+        return -1;
+    }
+}
+
+/* theme-adaptive panel colors: the settings/menu surfaces derive from the
+   active theme instead of fixed dark greys, so light themes get light
+   panels and dark themes get dark panels with matching contrast */
+static void ui_themed_panel_colors(const UiConfig *config,
+                                   uint8_t *pr, uint8_t *pg, uint8_t *pb,
+                                   uint8_t *tr, uint8_t *tg, uint8_t *tb)
+{
+    unsigned lum = (unsigned)config->background[0] * 299u +
+                   (unsigned)config->background[1] * 587u +
+                   (unsigned)config->background[2] * 114u;
+    bool light_theme = lum > 128000u;
+    for (int c = 0; c < 3; c++) {
+        int base = config->background[c];
+        int adjusted = light_theme ? base - 14 : base + 14;
+        if (adjusted < 0) adjusted = 0;
+        if (adjusted > 255) adjusted = 255;
+        uint8_t v = (uint8_t)adjusted;
+        if (c == 0) *pr = v;
+        else if (c == 1) *pg = v;
+        else *pb = v;
+        int t = config->foreground[c];
+        if (c == 0) *tr = (uint8_t)t;
+        else if (c == 1) *tg = (uint8_t)t;
+        else *tb = (uint8_t)t;
     }
 }
 
@@ -3136,9 +3269,16 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                  red, green, blue, progress_state == 3 ? 150 : 255);
     }
     if (bell_flash) {
-        term_renderer_blend_rect(renderer, 0, 0,
-                                 term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
-                                 255, 255, 255, 60);
+        /* subtle edge flash: a fullscreen white washout for a routine empty-
+         * line backspace is disproportionately hostile; a thin bright frame
+         * stays noticeable without punishing the eyes */
+        int fw = term_renderer_pixel_width(renderer);
+        int fh = term_renderer_pixel_height(renderer);
+        int bt = 3;
+        term_renderer_blend_rect(renderer, 0, 0, fw, bt, 190, 200, 235, 130);
+        term_renderer_blend_rect(renderer, 0, fh - bt, fw, bt, 190, 200, 235, 130);
+        term_renderer_blend_rect(renderer, 0, 0, bt, fh, 190, 200, 235, 130);
+        term_renderer_blend_rect(renderer, fw - bt, 0, bt, fh, 190, 200, 235, 130);
     }
     if (sessions[active_index].ui.close_confirm.active) {
         const char *label = tr("close terminal?");
@@ -3326,10 +3466,13 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         int menu_y = (term_renderer_pixel_height(renderer) - total_height) / 2;
         if (menu_x < 0) menu_x = 0;
         if (menu_y < 0) menu_y = 0;
+        /* theme-adaptive surface colors */
+        uint8_t pr, pg, pb, tr_, tg, tb;
+        ui_themed_panel_colors(ui_config, &pr, &pg, &pb, &tr_, &tg, &tb);
         term_renderer_draw_shadow_box(renderer, menu_x, menu_y, menu_width, total_height, 12);
         term_renderer_fill_rounded_rect(renderer, menu_x, menu_y, menu_width, total_height, 12,
-                                        UI_PANEL_COLOR, 255);
-        term_renderer_draw_text(renderer, menu_x + 18, menu_y + 10, tr("Settings"), 240, 242, 248);
+                                        pr, pg, pb, 255);
+        term_renderer_draw_text(renderer, menu_x + 18, menu_y + 10, tr("Settings"), tr_, tg, tb);
         term_renderer_draw_text(renderer, menu_x + menu_width - 200, menu_y + 10,
                                 tr("arrows + enter, esc closes"), UI_TEXT_SECONDARY);
         term_renderer_blend_rect(renderer, menu_x + 14, menu_y + header_height - 6, menu_width - 28, 1,
@@ -3344,7 +3487,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             }
             int text_y = row_y + (row_height - cell_height) / 2;
             term_renderer_draw_text(renderer, menu_x + 20, text_y, tr(SETTINGS_LABELS[index]),
-                                    selected ? 255 : 210, selected ? 255 : 214, selected ? 255 : 222);
+                                    selected ? 255 : tr_, selected ? 255 : tg, selected ? 255 : tb);
             char raw_value[64];
             settings_format_value(ui_config, index, raw_value, sizeof(raw_value));
             const char *value = tr(raw_value);
@@ -3356,6 +3499,51 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             else { vr = 196; vg = 200; vb = 210; }
             term_renderer_draw_text(renderer, menu_x + menu_width - value_width - 20, text_y, value,
                                     vr, vg, vb);
+            /* expandable entries carry a disclosure marker */
+            if (settings_entry_choice_count(index) != 0) {
+                bool open = settings->expanded == (int)index;
+                term_renderer_draw_text(renderer, menu_x + 6, text_y, open ? "\xe2\x96\xbe" : "\xe2\x96\xb8",
+                                        selected ? 240 : 148, selected ? 244 : 154, selected ? 250 : 170);
+            }
+        }
+        /* expanded choice list: Haiku-style popup anchored at the entry row */
+        if (settings->expanded >= 0 && settings->expanded < (int)SETTINGS_COUNT &&
+            settings_entry_choice_count((unsigned)settings->expanded) != 0) {
+            unsigned choice_count = settings_entry_choice_count((unsigned)settings->expanded);
+            int list_row_h = 24;
+            int list_w = 200;
+            int list_h = (int)choice_count * list_row_h + 8;
+            int anchor_y = menu_y + header_height + settings->expanded * row_height;
+            int list_x = menu_x + menu_width - list_w - 24;
+            int list_y = anchor_y + row_height;
+            if (list_y + list_h > menu_y + total_height - 6) list_y = anchor_y - list_h - 2;
+            if (list_y < menu_y + 4) list_y = menu_y + 4;
+            term_renderer_draw_shadow_box(renderer, list_x, list_y, list_w, list_h, 8);
+            term_renderer_fill_rounded_rect(renderer, list_x, list_y, list_w, list_h, 8,
+                                            pr + 10 < 255 ? (uint8_t)(pr + 10) : 255,
+                                            pg + 10 < 255 ? (uint8_t)(pg + 10) : 255,
+                                            pb + 10 < 255 ? (uint8_t)(pb + 10) : 255, 255);
+            int current = settings_entry_current_choice(ui_config, (unsigned)settings->expanded);
+            for (unsigned ci = 0; ci < choice_count; ci++) {
+                int item_y = list_y + 4 + (int)ci * list_row_h;
+                bool hovered = settings->expanded_hover == ci;
+                bool is_current = (int)ci == current;
+                if (hovered) {
+                    term_renderer_fill_rounded_rect(renderer, list_x + 4, item_y,
+                                                    list_w - 8, list_row_h - 2, 5, UI_ACCENT_COLOR, 255);
+                }
+                char choice_label[64];
+                settings_entry_choice_label((unsigned)settings->expanded, ci, choice_label, sizeof(choice_label));
+                int text_y2 = item_y + (list_row_h - cell_height) / 2;
+                term_renderer_draw_text(renderer, list_x + 14, text_y2, tr(choice_label),
+                                        hovered ? 255 : tr_, hovered ? 255 : tg, hovered ? 255 : tb);
+                if (is_current) {
+                    int mark_w = 4 * cell_width / 2;
+                    term_renderer_draw_text(renderer, list_x + list_w - 30, text_y2, "\xe2\x97\x8f",
+                                            hovered ? 255 : 120, hovered ? 255 : 168, hovered ? 255 : 220);
+                    (void)mark_w;
+                }
+            }
         }
     }
     return present_frame(presenter, renderer);
@@ -3702,6 +3890,8 @@ int niatemu_platform_run(int argc, char **argv)
         return 1;
     }
 
+    SDL_SetAppMetadata("niatemu", NIATEMU_VERSION, "ai.devin.niatemu");
+    SDL_SetHint(SDL_HINT_APP_ID, "niatemu");
     SDL_Window *window = SDL_CreateWindow(
         "niatemu",
         term_renderer_pixel_width(renderer),
@@ -4019,6 +4209,7 @@ int niatemu_platform_run(int argc, char **argv)
     bool dirty = true;
     uint32_t mouse_buttons = 0;
     bool blink_visible = true;
+    uint64_t last_text_input_ms = 0;
     SessionUiState ui = sessions[0].ui;
     ContextMenu context_menu = {0};
     SettingsOverlay settings_overlay = {0};
@@ -4206,12 +4397,23 @@ int niatemu_platform_run(int argc, char **argv)
                 break;
             }
             if (event.type == blink_event_type && blink_event_type != 0) {
-                blink_visible = !blink_visible;
+                /* standard terminal behavior: the cursor stays solidly
+                 * visible while the user is typing — blinking must not hide
+                 * the position the user is actively editing. resume blink
+                 * only after a pause. */
+                if (SDL_GetTicks() - last_text_input_ms > 700u) {
+                    blink_visible = !blink_visible;
+                } else if (!blink_visible) {
+                    blink_visible = true;
+                } else {
+                    dirty = false;
+                }
                 term_renderer_set_blink_visible(renderer, blink_visible);
                 dirty = true;
             } else if (event.type == SDL_EVENT_QUIT) {
                 running = false;
             } else if (event.type == SDL_EVENT_TEXT_INPUT) {
+                last_text_input_ms = SDL_GetTicks();
                 if (search.active) {
                     size_t input_length = strlen(event.text.text);
                     if (search.query_length + input_length < sizeof(search.query)) {
@@ -4268,6 +4470,7 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                 }
             } else if (event.type == SDL_EVENT_KEY_DOWN) {
+                last_text_input_ms = SDL_GetTicks();
                 ime_key_suppresses_text = false;
                 if (hamburger_menu.active && event.key.key == SDLK_ESCAPE) {
                     hamburger_menu.active = false;
@@ -4280,8 +4483,14 @@ int niatemu_platform_run(int argc, char **argv)
                     int direction = event.key.key == SDLK_UP ? -1 : 1;
                     if (event.key.key == SDLK_RETURN) {
                         if (hamburger_menu.hover >= 0 && HAMBURGER_ITEMS[hamburger_menu.hover].label != NULL) {
-                            (void)context_menu_push_action(&ui_config, HAMBURGER_ITEMS[hamburger_menu.hover].action);
-                            hamburger_menu.active = false;
+                            UiAction chosen = HAMBURGER_ITEMS[hamburger_menu.hover].action;
+                            (void)context_menu_push_action(&ui_config, chosen);
+                            /* zoom actions keep the menu open so they can be
+                             * repeated without reopening it every step */
+                            bool repeatable = chosen == UI_ACTION_FONT_ZOOM_IN ||
+                                              chosen == UI_ACTION_FONT_ZOOM_OUT ||
+                                              chosen == UI_ACTION_FONT_ZOOM_RESET;
+                            if (!repeatable) hamburger_menu.active = false;
                         }
                     } else {
                         int start = hamburger_menu.hover;
@@ -4309,20 +4518,50 @@ int niatemu_platform_run(int argc, char **argv)
                 uint16_t page = term_rows(terminal) > 1 ? (uint16_t)(term_rows(terminal) - 1) : 1;
                 if (settings_overlay.active) {
                     bool settings_handled = true;
+                    bool expanded_now = settings_overlay.expanded >= 0 &&
+                                        settings_entry_choice_count((unsigned)settings_overlay.expanded) != 0;
                     if (event.key.key == SDLK_ESCAPE) {
-                        settings_overlay.active = false;
-                    } else if (event.key.key == SDLK_UP) {
-                        settings_overlay.selected = (settings_overlay.selected + SETTINGS_COUNT - 1u) % SETTINGS_COUNT;
-                    } else if (event.key.key == SDLK_DOWN) {
-                        settings_overlay.selected = (settings_overlay.selected + 1u) % SETTINGS_COUNT;
-                    } else if (event.key.key == SDLK_LEFT || event.key.key == SDLK_RIGHT ||
-                               event.key.key == SDLK_RETURN || event.key.key == SDLK_SPACE) {
-                        bool forward = event.key.key != SDLK_LEFT;
-                        if (settings_cycle_entry(&ui_config, settings_overlay.selected, forward)) {
+                        if (expanded_now) {
+                            settings_overlay.expanded = -1;
+                        } else {
+                            settings_overlay.active = false;
+                        }
+                    } else if (expanded_now && event.key.key == SDLK_UP) {
+                        unsigned count = settings_entry_choice_count((unsigned)settings_overlay.expanded);
+                        settings_overlay.expanded_hover = (settings_overlay.expanded_hover + count - 1u) % count;
+                    } else if (expanded_now && event.key.key == SDLK_DOWN) {
+                        unsigned count = settings_entry_choice_count((unsigned)settings_overlay.expanded);
+                        settings_overlay.expanded_hover = (settings_overlay.expanded_hover + 1u) % count;
+                    } else if (expanded_now && (event.key.key == SDLK_RETURN || event.key.key == SDLK_SPACE)) {
+                        if (settings_apply_choice(&ui_config, (unsigned)settings_overlay.expanded,
+                                                  settings_overlay.expanded_hover)) {
                             apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
                                             &content_columns, &content_rows, ui_config.font_size);
                             g_pad_x = ui_config.window_padding_x;
                             g_pad_y = ui_config.window_padding_y;
+                        }
+                        settings_overlay.expanded = -1;
+                    } else if (!expanded_now && event.key.key == SDLK_UP) {
+                        settings_overlay.selected = (settings_overlay.selected + SETTINGS_COUNT - 1u) % SETTINGS_COUNT;
+                    } else if (!expanded_now && event.key.key == SDLK_DOWN) {
+                        settings_overlay.selected = (settings_overlay.selected + 1u) % SETTINGS_COUNT;
+                    } else if (!expanded_now && (event.key.key == SDLK_LEFT || event.key.key == SDLK_RIGHT ||
+                               event.key.key == SDLK_RETURN || event.key.key == SDLK_SPACE)) {
+                        unsigned choice_count = settings_entry_choice_count(settings_overlay.selected);
+                        bool wants_expand = event.key.key == SDLK_RETURN || event.key.key == SDLK_SPACE;
+                        if (choice_count != 0 && wants_expand) {
+                            /* enumerable entries expand a choice list in place */
+                            settings_overlay.expanded = (int)settings_overlay.selected;
+                            int cur = settings_entry_current_choice(&ui_config, settings_overlay.selected);
+                            settings_overlay.expanded_hover = cur >= 0 ? (unsigned)cur : 0u;
+                        } else {
+                            bool forward = event.key.key != SDLK_LEFT;
+                            if (settings_cycle_entry(&ui_config, settings_overlay.selected, forward)) {
+                                apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                                &content_columns, &content_rows, ui_config.font_size);
+                                g_pad_x = ui_config.window_padding_x;
+                                g_pad_y = ui_config.window_padding_y;
+                            }
                         }
                     } else {
                         settings_handled = false;
@@ -4716,7 +4955,7 @@ int niatemu_platform_run(int argc, char **argv)
                     unsigned new_size = ui_config.font_size;
                     if (key_action == UI_ACTION_FONT_ZOOM_IN) new_size++;
                     else if (key_action == UI_ACTION_FONT_ZOOM_OUT) new_size--;
-                    else new_size = 12;
+                    else new_size = 14;
                     if (!apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs, &content_columns, &content_rows, new_size)) {
                         fprintf(stderr, "failed to change terminal font size\n");
                     }
@@ -4960,6 +5199,80 @@ int niatemu_platform_run(int argc, char **argv)
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 unsigned mode = mouse_reporting_modes(terminal);
                 bool shift_override = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
+                if (settings_overlay.active && event.button.button == SDL_BUTTON_LEFT) {
+                    /* settings overlay mouse support: rows select/expand,
+                     * choice items apply, outside clicks dismiss */
+                    int mw = 420;
+                    int rh = 26;
+                    int hh = 40;
+                    int th = hh + (int)SETTINGS_COUNT * rh + 10;
+                    if (mw > term_renderer_pixel_width(renderer)) mw = term_renderer_pixel_width(renderer);
+                    int mx = (term_renderer_pixel_width(renderer) - mw) / 2;
+                    int my = (term_renderer_pixel_height(renderer) - th) / 2;
+                    if (mx < 0) mx = 0;
+                    if (my < 0) my = 0;
+                    int cx = (int)event.button.x;
+                    int cy = (int)event.button.y;
+                    bool consumed = true;
+                    bool expanded_now = settings_overlay.expanded >= 0 &&
+                                        settings_entry_choice_count((unsigned)settings_overlay.expanded) != 0;
+                    if (expanded_now) {
+                        unsigned cc = settings_entry_choice_count((unsigned)settings_overlay.expanded);
+                        int lrh = 24;
+                        int lw = 200;
+                        int lh = (int)cc * lrh + 8;
+                        int ay = my + hh + settings_overlay.expanded * rh;
+                        int lx = mx + mw - lw - 24;
+                        int ly = ay + rh;
+                        if (ly + lh > my + th - 6) ly = ay - lh - 2;
+                        if (ly < my + 4) ly = my + 4;
+                        if (cx >= lx && cx < lx + lw && cy >= ly && cy < ly + lh) {
+                            unsigned item = (unsigned)(cy - ly - 4) / (unsigned)lrh;
+                            if (item < cc) {
+                                if (settings_apply_choice(&ui_config, (unsigned)settings_overlay.expanded, item)) {
+                                    apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                                    &content_columns, &content_rows, ui_config.font_size);
+                                    g_pad_x = ui_config.window_padding_x;
+                                    g_pad_y = ui_config.window_padding_y;
+                                }
+                                settings_overlay.expanded = -1;
+                            }
+                        } else if (cx >= mx && cx < mx + mw && cy >= my + hh && cy < my + th) {
+                            unsigned row = (unsigned)(cy - my - hh) / (unsigned)rh;
+                            if (row < SETTINGS_COUNT) {
+                                settings_overlay.selected = row;
+                                settings_overlay.expanded = -1;
+                            }
+                        } else {
+                            settings_overlay.expanded = -1;
+                        }
+                    } else if (cx >= mx && cx < mx + mw && cy >= my + hh && cy < my + th) {
+                        unsigned row = (unsigned)(cy - my - hh) / (unsigned)rh;
+                        if (row < SETTINGS_COUNT) {
+                            settings_overlay.selected = row;
+                            unsigned cc2 = settings_entry_choice_count(row);
+                            if (cc2 != 0) {
+                                settings_overlay.expanded = (int)row;
+                                int cur = settings_entry_current_choice(&ui_config, row);
+                                settings_overlay.expanded_hover = cur >= 0 ? (unsigned)cur : 0u;
+                            } else if (settings_cycle_entry(&ui_config, row, true)) {
+                                apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                                &content_columns, &content_rows, ui_config.font_size);
+                                g_pad_x = ui_config.window_padding_x;
+                                g_pad_y = ui_config.window_padding_y;
+                            }
+                        }
+                    } else if (cx < mx || cx >= mx + mw || cy < my || cy >= my + th) {
+                        settings_overlay.active = false;
+                    } else {
+                        consumed = true;
+                    }
+                    if (consumed) {
+                        dirty = true;
+                        have_event = SDL_PollEvent(&event);
+                        continue;
+                    }
+                }
                 if (context_menu.active) {
                     int hit = context_menu_hit(&context_menu, term_renderer_cell_width(renderer),
                                                term_renderer_cell_height(renderer),
@@ -4970,6 +5283,10 @@ int niatemu_platform_run(int argc, char **argv)
                     if (event.button.button == SDL_BUTTON_LEFT && hit >= 0 &&
                         HAMBURGER_ITEMS[hit].label != NULL) {
                         UiAction menu_action = HAMBURGER_ITEMS[hit].action;
+                        bool repeatable = menu_action == UI_ACTION_FONT_ZOOM_IN ||
+                                          menu_action == UI_ACTION_FONT_ZOOM_OUT ||
+                                          menu_action == UI_ACTION_FONT_ZOOM_RESET;
+                        if (repeatable) context_menu.active = true;
                         if (!context_menu_push_action(&ui_config, menu_action)) {
                             /* no keybinding exists for this action: execute it
                              * directly instead of dropping the menu click */
@@ -5035,6 +5352,10 @@ int niatemu_platform_run(int argc, char **argv)
                     if (event.button.button == SDL_BUTTON_LEFT && hit >= 0 &&
                         HAMBURGER_ITEMS[hit].label != NULL) {
                         UiAction menu_action = HAMBURGER_ITEMS[hit].action;
+                        bool repeatable = menu_action == UI_ACTION_FONT_ZOOM_IN ||
+                                          menu_action == UI_ACTION_FONT_ZOOM_OUT ||
+                                          menu_action == UI_ACTION_FONT_ZOOM_RESET;
+                        if (repeatable) context_menu.active = true;
                         if (!context_menu_push_action(&ui_config, menu_action)) {
                             /* no keybinding exists for this action: execute it
                              * directly instead of dropping the menu click */
@@ -5412,6 +5733,21 @@ int niatemu_platform_run(int argc, char **argv)
                 }
             } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
                 int ticks = event.wheel.integer_y != 0 ? event.wheel.integer_y : (int)event.wheel.y;
+                if ((SDL_GetModState() & SDL_KMOD_CTRL) != 0 && !hamburger_menu.active && !context_menu.active) {
+                    /* ctrl+scroll zooms, as in browsers and other terminals */
+                    unsigned zoom_size = ui_config.font_size;
+                    if (ticks > 0) zoom_size++;
+                    else if (ticks < 0 && zoom_size > 1) zoom_size--;
+                    if (zoom_size != ui_config.font_size) {
+                        if (!apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                             &content_columns, &content_rows, zoom_size)) {
+                            fprintf(stderr, "failed to change terminal font size\n");
+                        }
+                        dirty = true;
+                    }
+                    have_event = SDL_PollEvent(&event);
+                    continue;
+                }
                 if (hamburger_menu.active || context_menu.active) {
                     unsigned *scroll = hamburger_menu.active ? &hamburger_menu.scroll : &context_menu.scroll;
                     if (ticks < 0) {
