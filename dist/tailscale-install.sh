@@ -40,11 +40,10 @@ case "$ID ${ID_LIKE:-}" in
         $SUDO apt-get install -y niatemu
         ;;
     *)
-        cat <<MSG
-niatemu: no binary package channel for '$ID' yet.
-Build from source instead:
-    git clone https://github.com/minto-dane/niatemu.git
-    cd niatemu && ./install.sh
+        cat >&2 <<MSG
+niatemu: '$ID' is not an APT-based distribution.
+Supported one-line install targets: Debian 13, Ubuntu (amd64).
+For other distributions, build from source: https://github.com/minto-dane/niatemu
 MSG
         exit 1
         ;;
