@@ -3478,6 +3478,20 @@ static void wake_sdl_event_loop(void *userdata)
 
 int niatemu_platform_run(int argc, char **argv)
 {
+    for (int argi = 1; argi < argc; argi++) {
+        if (strcmp(argv[argi], "--version") == 0) {
+            (void)printf("niatemu 0.1.0\n");
+            return 0;
+        }
+        if (strcmp(argv[argi], "--help") == 0) {
+            (void)printf("usage: niatemu [shell-command]\n"
+                         "  niatemu is a low-memory security-hardened terminal emulator.\n"
+                         "  configuration: ~/.config/niatemu/config.ini (see README)\n"
+                         "  --version   print version and exit\n"
+                         "  --help      print this text and exit\n");
+            return 0;
+        }
+    }
     FontBroker font_broker;
     font_broker_init(&font_broker);
     bool font_broker_available = font_broker_start(&font_broker);

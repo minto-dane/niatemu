@@ -12,3 +12,4 @@ verification/coq/*.vok
 # analyzer/cache artifacts
 .frama-c/
 *.plist
+niatemu_*.deb

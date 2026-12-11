@@ -13,7 +13,7 @@ install_build_deps() {
         PKGS="build-essential clang cmake meson ninja-build pkg-config wget \
               libfreetype-dev libfontconfig-dev libpixman-1-dev libharfbuzz-dev \
               libutf8proc-dev libx11-dev libxext-dev libxcursor-dev libxi-dev \
-              libxrandr-dev libxss-dev libxkbcommon-dev libwayland-dev \
+              libxrandr-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev \
               libegl1-mesa-dev libibus-1.0-dev libdbus-1-dev"
         if [ "$(id -u)" = 0 ]; then
             apt-get update -qq && apt-get install -y $PKGS
@@ -57,14 +57,23 @@ for pc in "$ROOT"/.deps/fcft-shaped/lib*/pkgconfig "$ROOT"/.deps/fcft-shaped/lib
 done
 
 echo "==> building niatemu"
-meson setup build-release --buildtype=release -Dwerror=false --reconfigure 2>/dev/null || meson setup build-release --buildtype=release -Dwerror=false
+# pick the newest available clang; fall back to cc (gcc accepts c17 too,
+# and -Dwerror=false keeps distro-specific warnings non-fatal)
+if [ -z "${CC:-}" ]; then
+    for candidate in clang-23 clang-21 clang-20 clang-19 clang-18 clang-17 clang-16 clang-15 clang cc; do
+        if command -v "$candidate" >/dev/null 2>&1; then CC="$candidate"; break; fi
+    done
+fi
+if [ ! -d build-release ]; then
+    CC="$CC" meson setup build-release --buildtype=release -Dwerror=false
+fi
 meson compile -C build-release
 
 echo "==> installing into $PREFIX"
 LIBDIR="$PREFIX/lib/niatemu"
 mkdir -p "$LIBDIR" "$PREFIX/bin" "$PREFIX/share/icons/hicolor/256x256/apps" \
          "$PREFIX/share/applications"
-cp build-release/niatemu "$LIBDIR/niatemu-bin"
+rm -f "$LIBDIR/niatemu-bin" 2>/dev/null; cp build-release/niatemu "$LIBDIR/niatemu-bin"
 # bundle the exact shared libraries the build linked against
 cp -L "$ROOT"/.deps/sdl3/lib/libSDL3.so* "$LIBDIR/" 2>/dev/null || true
 cp -L "$ROOT"/.deps/fcft-shaped/lib/x86_64-linux-gnu/libfcft.so* "$LIBDIR/" 2>/dev/null || \
