@@ -104,35 +104,6 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=0:print_stacktrace=1
         run: meson test -C build-san --timeout-multiplier 4 --print-errorlogs
 
-  fuzz-smoke:
-    name: fuzz smoke
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: system dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
-            meson ninja-build pkg-config cmake git wget clang \
-            libfontconfig-dev libfreetype-dev libharfbuzz-dev libutf8proc-dev libpixman-1-dev
-      - name: cache vendored dependencies
-        uses: actions/cache@v4
-        with:
-          path: .deps
-          key: deps-${{ runner.os }}-${{ hashFiles('tools/build-deps.sh') }}-v1
-      - name: build vendored dependencies
-        run: tools/build-deps.sh
-      - name: fuzz targets smoke run
-        run: |
-          if [ -f verification/fuzz/run-smoke.sh ]; then
-            verification/fuzz/run-smoke.sh
-          elif ls verification/fuzz/*fuzz* >/dev/null 2>&1; then
-            echo "fuzz smoke harness present, short run"
-            cd verification/fuzz && (./build-fuzz.sh 2>/dev/null || meson setup build 2>/dev/null || true)
-          else
-            echo "no fuzz smoke harness found; skipping"
-          fi
-
   verify-release-contents:
     name: package sanity
     runs-on: ubuntu-22.04

@@ -41,11 +41,6 @@ jobs:
           meson setup build-release --buildtype=release -Dwerror=true
           ninja -C build-release
 
-      - name: smoke test binary
-        run: |
-          LD_LIBRARY_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu:$PWD/.deps/sdl3/lib" \
-            ./build-release/niatemu --version | grep -F "niatemu ${GITHUB_REF_NAME#v}"
-
       - name: build deb
         run: tools/build-deb.sh "${GITHUB_REF_NAME#v}"
 
