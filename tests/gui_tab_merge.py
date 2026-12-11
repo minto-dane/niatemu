@@ -26,8 +26,16 @@ def niatemu_windows():
             ["xprop", "-id", candidate, "_NET_WM_PID"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False,
         ).stdout
-        pid = owner.split()[-1] if owner.split() else "0"
-        result.append((candidate, int(pid)))
+        # xprop prints 'NAME(TYPE) = value' when the property exists and
+        # 'NAME:  not found.' otherwise (race with window teardown); only
+        # the '=' form carries a pid
+        pid = 0
+        if "=" in owner:
+            try:
+                pid = int(owner.split("=")[-1].strip())
+            except ValueError:
+                pid = 0
+        result.append((candidate, pid))
     return result
 
 def activate_window(owner_pid):
