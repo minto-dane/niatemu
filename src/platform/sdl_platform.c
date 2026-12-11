@@ -3263,10 +3263,21 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     {
         int plus_x = term_renderer_pixel_width(renderer) -
                      (int)(HAMBURGER_BUTTON_CELLS + PLUS_BUTTON_CELLS) * cell_width;
+        int plus_w = (int)PLUS_BUTTON_CELLS * cell_width;
         term_renderer_fill_rounded_rect(renderer, plus_x + 3, tab_row_y + 2,
-                                        (int)PLUS_BUTTON_CELLS * cell_width - 6, cell_height - 2, 5,
-                                        34, 38, 48, 255);
-        term_renderer_draw_text(renderer, plus_x + cell_width, tab_row_y + 1, "+", 200, 204, 214);
+                                        plus_w - 6, cell_height - 2, 5,
+                                        44, 50, 66, 255);
+        /* resolution-independent plus icon: two bars scaled to cell metrics,
+           bright enough to read at a glance */
+        int bar_len = cell_height * 3 / 5;
+        int bar_thick = cell_height / 8;
+        if (bar_thick < 2) bar_thick = 2;
+        int cx = plus_x + plus_w / 2;
+        int cy = tab_row_y + cell_height / 2;
+        term_renderer_blend_rect(renderer, cx - bar_len / 2, cy - bar_thick / 2,
+                                 bar_len, bar_thick, 210, 215, 228, 255);
+        term_renderer_blend_rect(renderer, cx - bar_thick / 2, cy - bar_len / 2,
+                                 bar_thick, bar_len, 210, 215, 228, 255);
     }
     /* Hamburger button at the right end of the top tab strip. */
     int button_x = term_renderer_pixel_width(renderer) - (int)HAMBURGER_BUTTON_CELLS * cell_width;
