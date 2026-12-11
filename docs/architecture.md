@@ -31,6 +31,6 @@ Frama-C/CBMC and semantic tests target `src/core`. SDL/font/OS adapters are test
 
 Persistent history intentionally uses a file descriptor opened before sandbox entry rather than relaxing filesystem syscalls after startup. This preserves the sandbox boundary while providing durable scrollback history.
 
-Tabs are session objects rather than renderer-specific state. The SDL loop routes input to the active session while a single PTY hub reader feeds all active terminal cores. This keeps terminal semantics independent per tab and forms the required workspace layer for later split panes and session restore.
+Tabs are session objects rather than renderer-specific state. The SDL loop routes input to the active session while a single PTY hub reader feeds all active terminal cores. This keeps terminal semantics independent per tab; split panes, session restore, and cross-window tab moves are built on this workspace layer.
 
 The broker is a deliberate privilege boundary: the sandboxed UI cannot execute new programs, while the pre-sandbox broker can only spawn the originally configured shell at a requested terminal size, or — for tab moves — re-spawn that shell while passing the existing PTY master fd (SCM_RIGHTS) and an in-memory session snapshot. It does not accept arbitrary command lines, paths, environment variables, or file-descriptor requests beyond those fixed channels.

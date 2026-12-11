@@ -30,6 +30,7 @@
 #include <sys/un.h>
 #include <errno.h>
 #include <stdint.h>
+#include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
@@ -3513,6 +3514,14 @@ int niatemu_platform_run(int argc, char **argv)
             return 0;
         }
     }
+#if defined(__linux__)
+    /* memory footprint: glibc otherwise spawns up to 8*ncores per-thread
+     * arenas, each retaining freed heap instead of returning it (observed
+     * as bounded ~1.2 MiB RSS steps that never come back). cap arenas so
+     * retention stays bounded and periodic malloc_trim() below can
+     * actually return memory to the kernel. */
+    mallopt(M_ARENA_MAX, 2);
+#endif
     FontBroker font_broker;
     font_broker_init(&font_broker);
     bool font_broker_available = font_broker_start(&font_broker);
@@ -4006,6 +4015,7 @@ int niatemu_platform_run(int argc, char **argv)
     sync_all_tab_layouts(tabs, sessions, content_columns, content_rows);
 
     bool running = true;
+    uint64_t last_heap_trim_ms = SDL_GetTicks();
     bool dirty = true;
     uint32_t mouse_buttons = 0;
     bool blink_visible = true;
@@ -4176,6 +4186,19 @@ int niatemu_platform_run(int argc, char **argv)
                 dirty = true;
             }
         }
+#if defined(__linux__)
+        /* idle-time heap trim: when the UI is about to block in
+         * SDL_WaitEvent the process is quiescent, so returning free heap
+         * pages to the kernel here never costs interactive performance.
+         * without this glibc keeps the memory as RSS indefinitely. */
+        if (!dirty) {
+            uint64_t trim_now = SDL_GetTicks();
+            if (trim_now - last_heap_trim_ms > 60000u) {
+                malloc_trim(0);
+                last_heap_trim_ms = trim_now;
+            }
+        }
+#endif
         SDL_Event event;
         bool have_event = dirty ? SDL_PollEvent(&event) : SDL_WaitEvent(&event);
         do {
