@@ -33,7 +33,7 @@ case "$ID ${ID_LIKE:-}" in
         echo ">> registering niatemu APT repository"
         curl -fsSL https://minto-dane.github.io/niatemu/niatemu-archive-key.asc \
             | $SUDO gpg --dearmor -o /usr/share/keyrings/niatemu-archive-keyring.gpg
-        echo "deb [signed-by=/usr/share/keyrings/niatemu-archive-keyring.gpg] https://minto-dane.github.io/niatemu/ stable main" \
+        echo "deb [arch=amd64 signed-by=/usr/share/keyrings/niatemu-archive-keyring.gpg] https://minto-dane.github.io/niatemu/ stable main" \
             | $SUDO tee /etc/apt/sources.list.d/niatemu.list >/dev/null
         echo ">> installing niatemu"
         $SUDO apt-get update -qq

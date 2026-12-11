@@ -45,7 +45,7 @@ def type_command(window, command):
 
 temporary = tempfile.TemporaryDirectory(prefix="niatemu-selectconfig-")
 config = Path(temporary.name) / "config.ini"
-config.write_text("copy_on_select=enabled\n")
+config.write_text("copy_on_select=enabled\nfont_size=12\n")
 env = os.environ.copy()
 env["NIATEMU_CONFIG"] = str(config)
 process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)

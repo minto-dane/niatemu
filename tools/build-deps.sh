@@ -17,6 +17,9 @@ if ! grep -q Wayland_CreateWindowFramebuffer "$SRC/SDL3-3.4.22/src/video/wayland
     # GL driver stack. local packaging infrastructure, not an upstream
     # contribution.
     patch -p1 -d "$SRC/SDL3-3.4.22" < "$ROOT/patches/sdl-wayland-shm-framebuffer.patch"
+    # never let libdecor use its GTK plugin: the GTK stack costs tens of
+    # megabytes and performs runtime file IO that crashes under seccomp
+    patch -p1 -d "$SRC/SDL3-3.4.22" < "$ROOT/patches/sdl-libdecor-no-gtk.patch"
 fi
 # a build dir configured against a different source tree (e.g. moved
 # checkouts) poisons cmake permanently; drop it so re-runs are idempotent

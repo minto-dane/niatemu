@@ -17,9 +17,19 @@ mkdir -p "$STAGE/opt/niatemu" "$STAGE/usr/bin" \
          "$STAGE/DEBIAN"
 
 cp "$SRC_PREFIX"/lib/niatemu/* "$STAGE/opt/niatemu/"
+# libdecor loads its GTK plugin by preference when present: the GTK stack
+# costs tens of megabytes of RSS and performs runtime file IO that crashes
+# under the seccomp sandbox. Point libdecor at a directory containing only
+# the cairo plugin (a symlink, resolved against the target system's own
+# plugin so ABI always matches) so decorations stay cheap and sandbox-safe.
+mkdir -p "$STAGE/opt/niatemu/libdecor-plugins"
+ln -s /usr/lib/x86_64-linux-gnu/libdecor/plugins-1/libdecor-cairo.so \
+    "$STAGE/opt/niatemu/libdecor-plugins/libdecor-cairo.so"
 cat > "$STAGE/usr/bin/niatemu" <<'EOF2'
 #!/bin/sh
-exec env LD_LIBRARY_PATH="/opt/niatemu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" /opt/niatemu/niatemu-bin "$@"
+exec env LD_LIBRARY_PATH="/opt/niatemu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    LIBDECOR_PLUGIN_DIR=/opt/niatemu/libdecor-plugins \
+    /opt/niatemu/niatemu-bin "$@"
 EOF2
 chmod 755 "$STAGE/usr/bin/niatemu" "$STAGE/opt/niatemu/niatemu-bin"
 cp "$SRC_PREFIX/share/icons/hicolor/256x256/apps/niatemu.png" \

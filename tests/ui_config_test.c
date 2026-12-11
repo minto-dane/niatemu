@@ -41,7 +41,7 @@ int main(void)
     CHECK(fclose(file) == 0);
     ui_config_defaults(&config);
     CHECK(!ui_config_load_file(&config, invalid_path));
-    CHECK(config.font_size == 12);
+    CHECK(config.font_size == 14);
     CHECK(config.scrollback_lines == 1000);
     CHECK(config.osc52_mode == UI_OSC52_DISABLED);
 

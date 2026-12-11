@@ -1,0 +1,18 @@
+--- a/src/video/wayland/SDL_waylandvideo.c
++++ b/src/video/wayland/SDL_waylandvideo.c
+@@ -1452,7 +1452,14 @@
+         return true; // Already loaded!
+     }
+     if (should_use_libdecor(data, ignore_xdg)) {
+-        if (SDL_CanUseGtk()) {
++        if (false) {
++            /* niatemu local patch: never initialize libdecor on the main
++             * thread. The GTK plugin pulls in the entire GTK stack (tens of
++             * megabytes, defeating the low-memory design) and performs file
++             * IO at runtime, which crashes outright under a seccomp sandbox
++             * that blocks open(). The worker-thread path makes libdecor use
++             * its cairo plugin instead. SDL_CanUseGtk() is intentionally
++             * ignored here. */
+             LibdecorNew(data);
+         } else {
+             // Intentionally initialize libdecor in a non-main thread
