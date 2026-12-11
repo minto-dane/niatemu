@@ -15,17 +15,34 @@ The UI localizes to Japanese automatically under a `ja` locale.
 
 ## Install
 
-```sh
+### Debian 13 / Ubuntu — APT repository (recommended)
+
+```
+curl -fsSL https://minto-dane.github.io/niatemu/niatemu-archive-key.asc \
+  | sudo gpg --dearmor -o /usr/share/keyrings/niatemu-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/niatemu-archive-keyring.gpg] https://minto-dane.github.io/niatemu/ stable main" \
+  | sudo tee /etc/apt/sources.list.d/niatemu.list
+sudo apt update && sudo apt install niatemu
+```
+
+Updates then arrive through `apt upgrade` like any other package.
+
+### Debian 13 / Ubuntu — direct .deb download
+
+Download `niatemu_*_amd64.deb` from the
+[latest release](https://github.com/minto-dane/niatemu/releases/latest), then
+`sudo apt install ./niatemu_*_amd64.deb`.
+
+### Any Linux — from source
+
+```
 ./install.sh
 ```
 
-This installs distribution build dependencies (apt/dnf/pacman), builds the
-vendored SDL3/fcft once into `.deps/`, compiles a release binary, and
-installs everything into `~/.local`: the binary with its bundled libraries,
-the application icon, and the desktop entry — so niatemu appears in your
-application launcher. No root is needed for the install itself. Verified on
-Debian 13 and Ubuntu 22.04+; set `NIATEMU_PREFIX` to change the install
-location, `NIATEMU_SKIP_DEPS=1` to skip the dependency installer.
+Builds the vendored dependencies once, compiles with the best available
+compiler, and installs into `~/.local` (override with `NIATEMU_PREFIX`) with
+the application icon and desktop entry — no root required. Set
+`NIATEMU_SKIP_DEPS=1` to skip the distro package bootstrap.
 
 ## Build manually
 
