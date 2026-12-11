@@ -4276,7 +4276,10 @@ void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t l
     if (chunk_offset > length) chunk_offset = length;
     size_t chunk_length = length - chunk_offset;
 
-#define TERM_IMAGE_CHUNK_CAP (1024u * 1024u)
+/* accumulation must accept everything the final payload validation does:
+   a smaller cap here silently discarded chunked transfers between 1MB and
+   the payload limit while the single-shot path accepted them */
+#define TERM_IMAGE_CHUNK_CAP (TERM_STRING_CAPACITY * 512u)
     if (terminal->image_chunk_active) {
         if (chunk_length > TERM_IMAGE_CHUNK_CAP - terminal->image_chunk_length) {
             free(terminal->image_chunk_buffer);

@@ -226,8 +226,10 @@ static void platform_handle_image_event(TermTerminal *terminal, int cell_width, 
         }
         return;
     }
+    /* the core already bounds payloads at 4MB base64; the GUI must accept
+       everything the core accepts or large images silently vanish */
     size_t payload_capacity = term_image_payload_length(terminal) + 1u;
-    if (payload_capacity == 1u || payload_capacity > 1024u * 1024u + 1u) return;
+    if (payload_capacity == 1u || payload_capacity > 4u * 1024u * 1024u + 1u) return;
     char *payload = malloc(payload_capacity);
     if (payload == NULL) return;
     size_t payload_length = term_image_copy_payload(terminal, payload, payload_capacity);
@@ -236,9 +238,12 @@ static void platform_handle_image_event(TermTerminal *terminal, int cell_width, 
     uint8_t *png_buffer = NULL;
     size_t png_length = 0;
     if (payload_length != 0 && direct) {
-        png_buffer = malloc(768u * 1024u);
+        /* exact worst-case decoded size for this payload: 3 bytes per 4
+           base64 characters — no fixed cap, no wasted memory */
+        size_t decode_capacity = (payload_length / 4u + 1u) * 3u;
+        png_buffer = malloc(decode_capacity);
         if (png_buffer != NULL) {
-            png_length = image_base64_decode(payload, payload_length, png_buffer, 768u * 1024u);
+            png_length = image_base64_decode(payload, payload_length, png_buffer, decode_capacity);
         }
     } else if (payload_length != 0) {
         /* kitty file medium (t=f) is not honored: the path is attacker-controlled
