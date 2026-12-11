@@ -8,3 +8,7 @@ verification/coq/*.vo
 verification/coq/*.glob
 verification/coq/*.vos
 verification/coq/*.vok
+
+# analyzer/cache artifacts
+.frama-c/
+*.plist
