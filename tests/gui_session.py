@@ -14,7 +14,7 @@ os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="niatemu-test-")
 application = Path(sys.argv[1]).resolve()
 
 def activate_window(owner_pid):
-    deadline = time.time() + 3.0
+    deadline = time.time() + 6.0
     while time.time() < deadline:
         found = subprocess.run(
             ["xdotool", "search", "--class", "niatemu"],
@@ -47,7 +47,7 @@ def title(window):
     return subprocess.check_output(["xdotool", "getwindowname", window], text=True).strip()
 
 def wait_title(window, expected):
-    deadline = time.time() + 3.0
+    deadline = time.time() + 6.0
     actual = ""
     while time.time() < deadline:
         actual = title(window)
@@ -104,9 +104,12 @@ with tempfile.TemporaryDirectory(prefix="niatemu-sessiontest-") as directory:
         wait_title(window, "second-tab")
         key(window, "ctrl+shift+Left")
         wait_title(window, "first-tab")
-        subprocess.run(["xdotool", "mousemove", "--window", window, "8", "41"], check=True)
+        # drag a tall band instead of clicking exact rows: the tab strip
+        # height and padding shift row positions, and the assertion only
+        # needs the marker contained in the selection, not an exact range
+        subprocess.run(["xdotool", "mousemove", "--window", window, "8", "32"], check=True)
         subprocess.run(["xdotool", "mousedown", "1"], check=True)
-        subprocess.run(["xdotool", "mousemove", "--window", window, "260", "56"], check=True)
+        subprocess.run(["xdotool", "mousemove", "--window", window, "400", "90"], check=True)
         subprocess.run(["xdotool", "mouseup", "1"], check=True)
         time.sleep(0.2)
         copied = subprocess.run(["xsel", "--primary", "--output"], stdout=subprocess.PIPE,

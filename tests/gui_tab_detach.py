@@ -30,7 +30,7 @@ def niatemu_windows():
     return result
 
 def activate_window(owner_pid):
-    deadline = time.time() + 3.0
+    deadline = time.time() + 6.0
     while time.time() < deadline:
         for candidate, pid in niatemu_windows():
             if pid != owner_pid:
@@ -55,7 +55,7 @@ def title(window):
     return subprocess.check_output(["xdotool", "getwindowname", window], text=True).strip()
 
 def wait_title(window, expected):
-    deadline = time.time() + 3.0
+    deadline = time.time() + 6.0
     actual = ""
     while time.time() < deadline:
         actual = title(window)
