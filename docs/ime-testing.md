@@ -31,8 +31,12 @@ in the X11 desktop. The recipe:
    use.
 7. SDL on wayland needs a renderer to map a surface: surfaces that never
    commit a buffer are never mapped and never receive keyboard focus.
-   The GL-enabled SDL build (.deps/sdl3-gl, llvmpipe) is needed because
-   the nogl build's software renderer cannot present on wayland.
+   Presentation uses the wl_shm window framebuffer (local SDL patch
+   patches/sdl-wayland-shm-framebuffer.patch) — no GL stack is needed and
+   memory matches the X11 cost. japanese conversion re-verified on this
+   path: typing nihongo shows にほんご/日本語/日本語字幕 candidates.
+8. weston locks its desktop after idle time (green-circle unlock screen).
+   For unattended testing start it with `--idle-time=0`.
 
 Verification evidence: typing `nihongo` produced live preedit
 に→にほ→にほんご rendered inline in niatemu with the mozc candidate
