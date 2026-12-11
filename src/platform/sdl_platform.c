@@ -3575,6 +3575,13 @@ int niatemu_platform_run(int argc, char **argv)
     }
 
     (void)SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
+    /* opt in to application-rendered IME UI: without this hint SDL's ibus
+       integration never forwards preedit (composition) or candidate events
+       to the application — it only advertises IBUS_CAP_FOCUS — so on the
+       dominant Linux IME stack (ibus) inline preedit would silently never
+       appear. niatemu renders both composition text and the candidate list
+       itself, so it requests both capabilities. */
+    (void)SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition,candidates");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         posix_pty_close(&pty);
