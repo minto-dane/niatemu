@@ -2009,6 +2009,10 @@ static void terminal_session_close(TerminalSession *session, PtyHub *hub)
     session->terminal = NULL;
 }
 
+/* pixel height of the tab strip, recomputed per frame; hit tests read the
+   same value so layout and clicks always agree */
+static int g_strip_height_px = 0;
+
 static void active_pane_mouse_origin(TermRenderer *renderer,
                                      TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
                                      TerminalTab tabs[PTY_HUB_MAX_SESSIONS], unsigned active_index,
@@ -2020,7 +2024,7 @@ static void active_pane_mouse_origin(TermRenderer *renderer,
                          content_columns, content_rows, &rect)) {
         *origin_x = (float)((int)rect.column * term_renderer_cell_width(renderer)) + (float)g_pad_x;
         *origin_y = (float)((int)rect.row * term_renderer_cell_height(renderer)) + (float)g_pad_y +
-                    (float)term_renderer_cell_height(renderer);
+                    (float)(g_strip_height_px != 0 ? g_strip_height_px : term_renderer_cell_height(renderer));
     } else {
         *origin_x = 0.0f;
         *origin_y = 0.0f;
@@ -2683,8 +2687,8 @@ static void sync_session_presentation(Presenter *presenter, SDL_Window *window,
     term_cursor_color_rgb(terminal, cursor);
     term_renderer_set_color_state(renderer, foreground, background, cursor, (const uint8_t (*)[3])palette);
     if (columns * (uint16_t)term_renderer_cell_width(renderer) != (uint16_t)term_renderer_pixel_width(renderer) ||
-        (uint16_t)(rows + 1u) * (uint16_t)term_renderer_cell_height(renderer) != (uint16_t)term_renderer_pixel_height(renderer)) {
-        if (term_renderer_resize(renderer, columns, (uint16_t)(rows + 1u)) && !presenter->use_window_surface) {
+        (uint16_t)(rows + 2u) * (uint16_t)term_renderer_cell_height(renderer) != (uint16_t)term_renderer_pixel_height(renderer)) {
+        if (term_renderer_resize(renderer, columns, (uint16_t)(rows + 2u)) && !presenter->use_window_surface) {
             SDL_DestroyTexture(presenter->texture);
             presenter->texture = presenter_create_texture(presenter, renderer);
         }
@@ -3151,7 +3155,12 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     int cell_height = term_renderer_cell_height(renderer);
     /* The tab strip occupies the top pixel row band of one cell height;
        all terminal content is shifted down by it. */
-    int strip_h = cell_height;
+    /* the strip is taller than one text cell: browser-class click targets
+     * need more than a single 17px line, and the pill visuals need vertical
+     * padding to not look cramped. keep one definition — every hit test and
+     * layout consumer derives from the renderer query below. */
+    int strip_h = cell_height + cell_height / 2;
+    g_strip_height_px = strip_h;
     TermTerminal *active_terminal = sessions[active_index].terminal;
     uint8_t background[3];
     term_default_color_rgb(active_terminal, false, background);
@@ -3601,7 +3610,7 @@ static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRender
         }
     }
     if (current_columns == 0) return false;
-    TermRenderer *replacement = term_renderer_new_configured(current_columns, (uint16_t)(current_rows + 1u), &renderer_config);
+    TermRenderer *replacement = term_renderer_new_configured(current_columns, (uint16_t)(current_rows + 2u), &renderer_config);
     if (replacement == NULL) {
         ui_config->font_size = old_size;
         return false;
@@ -3618,12 +3627,15 @@ static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRender
     if (usable_w < 1) usable_w = 1;
     if (usable_h < 1) usable_h = 1;
     uint16_t columns = (uint16_t)(usable_w / term_renderer_cell_width(replacement));
-    uint16_t total_rows = (uint16_t)(usable_h / term_renderer_cell_height(replacement));
-    uint16_t rows = total_rows > 1 ? (uint16_t)(total_rows - 1u) : 1;
+    int cell_h_px = term_renderer_cell_height(replacement);
+    int strip_px = cell_h_px + cell_h_px / 2;
+    int content_h = usable_h - strip_px;
+    if (content_h < cell_h_px) content_h = cell_h_px;
+    uint16_t rows = (uint16_t)(content_h / cell_h_px);
     if (columns < 4) columns = 4;
     if (columns > MAX_COLUMNS) columns = MAX_COLUMNS;
     if (rows >= MAX_ROWS) rows = (uint16_t)(MAX_ROWS - 1u);
-    if (!term_renderer_resize(replacement, columns, (uint16_t)(rows + 1u))) {
+    if (!term_renderer_resize(replacement, columns, (uint16_t)(rows + 2u))) {
         term_renderer_free(replacement);
         ui_config->font_size = old_size;
         return false;
@@ -3815,7 +3827,7 @@ int niatemu_platform_run(int argc, char **argv)
 
     TermRendererConfig renderer_config;
     renderer_config_from_ui(&ui_config, &renderer_config);
-    TermRenderer *renderer = term_renderer_new_configured(cfg_initial_columns, (uint16_t)(cfg_initial_rows + 1u), &renderer_config);
+    TermRenderer *renderer = term_renderer_new_configured(cfg_initial_columns, (uint16_t)(cfg_initial_rows + 2u), &renderer_config);
     if (renderer == NULL) {
         fprintf(stderr, "failed to create renderer\n");
         term_free(terminal);
@@ -4213,6 +4225,8 @@ int niatemu_platform_run(int argc, char **argv)
     SessionUiState ui = sessions[0].ui;
     ContextMenu context_menu = {0};
     SettingsOverlay settings_overlay = {0};
+    settings_overlay.expanded = -1;
+    settings_overlay.expanded_hover = 0;
     HamburgerMenu hamburger_menu = {0};
     bool window_focused = true;
     int divider_drag_node = -1;
@@ -5427,7 +5441,7 @@ int niatemu_platform_run(int argc, char **argv)
                 float mouse_y = event.button.y;
                 bool focus_click = false;
                 if ((event.button.button == SDL_BUTTON_LEFT || event.button.button == SDL_BUTTON_MIDDLE) &&
-                    mouse_y < (float)mouse_cell_h) {
+                    mouse_y < (float)g_strip_height_px) {
                     unsigned bar_column = (unsigned)(mouse_x / (float)mouse_cell_w);
                     unsigned total_cells = (unsigned)(term_renderer_pixel_width(renderer) / mouse_cell_w);
                     if (event.button.button == SDL_BUTTON_LEFT &&
@@ -5484,10 +5498,10 @@ int niatemu_platform_run(int argc, char **argv)
                     focus_click = true;
                 skip_tab_switch:;
                 }
-                if (event.button.button == SDL_BUTTON_LEFT && mouse_y >= (float)mouse_cell_h) {
+                if (event.button.button == SDL_BUTTON_LEFT && mouse_y >= (float)g_strip_height_px) {
                     unsigned clicked_tab = active_tab_index(sessions, active_index);
                     uint16_t cell_column = (uint16_t)(mouse_x / (float)mouse_cell_w);
-                    uint16_t cell_row = (uint16_t)((mouse_y - (float)mouse_cell_h) / (float)mouse_cell_h);
+                    uint16_t cell_row = (uint16_t)((mouse_y - (float)g_strip_height_px) / (float)mouse_cell_h);
                     if (cell_column >= content_columns) cell_column = (uint16_t)(content_columns - 1u);
                     if (cell_row >= content_rows) cell_row = (uint16_t)(content_rows - 1u);
                     SplitLayoutRect hit_rect = {0};
@@ -5518,10 +5532,10 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                 }
                 if (!focus_click && event.button.button == SDL_BUTTON_LEFT &&
-                    mouse_y >= (float)mouse_cell_h) {
+                    mouse_y >= (float)g_strip_height_px) {
                     unsigned drag_tab = active_tab_index(sessions, active_index);
                     float padded_x = mouse_x - (float)g_pad_x;
-                    float padded_y = mouse_y - (float)g_pad_y - (float)mouse_cell_h;
+                    float padded_y = mouse_y - (float)g_pad_y - (float)g_strip_height_px;
                     if (padded_x < 0.0f || padded_y < 0.0f) { focus_click = true; }
                     uint16_t hit_column = (uint16_t)(padded_x / (float)mouse_cell_w);
                     uint16_t hit_row = (uint16_t)(padded_y / (float)mouse_cell_h);
@@ -5621,7 +5635,7 @@ int niatemu_platform_run(int argc, char **argv)
                     int hover_cell_h = term_renderer_cell_height(renderer);
                     int hover_cell_w = term_renderer_cell_width(renderer);
                     int new_hover = -1;
-                    if (event.motion.y < (float)hover_cell_h) {
+                    if (event.motion.y < (float)g_strip_height_px) {
                         unsigned bar_column = (unsigned)(event.motion.x / (float)hover_cell_w);
                         int raw = tab_bar_hit(sessions, tabs, bar_column);
                         new_hover = raw >= 0 ? raw % (int)PTY_HUB_MAX_SESSIONS : -1;
@@ -5826,8 +5840,11 @@ int niatemu_platform_run(int argc, char **argv)
                     if (usable_w < 1) usable_w = 1;
                     if (usable_h < 1) usable_h = 1;
                     uint16_t columns = (uint16_t)(usable_w / term_renderer_cell_width(renderer));
-                    uint16_t total_rows = (uint16_t)(usable_h / term_renderer_cell_height(renderer));
-                    uint16_t rows = total_rows > 1 ? (uint16_t)(total_rows - 1u) : 1;
+                    int cell_h_px2 = term_renderer_cell_height(renderer);
+                    int strip_px2 = cell_h_px2 + cell_h_px2 / 2;
+                    int content_h2 = usable_h - strip_px2;
+                    if (content_h2 < cell_h_px2) content_h2 = cell_h_px2;
+                    uint16_t rows = (uint16_t)(content_h2 / cell_h_px2);
                     if (columns < 4) columns = 4;
                     if (rows < 1) rows = 1;
                     if (columns > MAX_COLUMNS) columns = MAX_COLUMNS;
@@ -5835,7 +5852,7 @@ int niatemu_platform_run(int argc, char **argv)
                     content_columns = columns;
                     content_rows = rows;
                     sync_all_tab_layouts(tabs, sessions, columns, rows);
-                    if (term_renderer_resize(renderer, columns, (uint16_t)(rows + 1u))) {
+                    if (term_renderer_resize(renderer, columns, (uint16_t)(rows + 2u))) {
                         selection.active = false;
                         selection.dragging = false;
                         if (!presenter.use_window_surface) {
@@ -5963,6 +5980,7 @@ int niatemu_platform_run(int argc, char **argv)
             tabs[active_tab_index(sessions, active_index)].layout.pane_count == 1u) {
             uint16_t columns = term_columns(terminal);
             uint16_t rows = term_rows(terminal);
+            uint16_t old_content_rows = content_rows;
             content_columns = columns;
             content_rows = rows;
             if (columns * (uint16_t)term_renderer_cell_width(renderer) != (uint16_t)term_renderer_pixel_width(renderer) ||
@@ -5973,7 +5991,18 @@ int niatemu_platform_run(int argc, char **argv)
                 }
             }
             posix_pty_resize(&pty, columns, rows);
-            SDL_SetWindowSize(window, term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer));
+            /* when only the column count changed (e.g. DECCOLM 80/132) keep the
+               window height exactly as the user has it — snapping it to the
+               cell grid would move the window on every mode flip */
+            if (rows == old_content_rows) {
+                int cur_win_h = 0;
+                int cur_win_w = 0;
+                SDL_GetWindowSize(window, &cur_win_w, &cur_win_h);
+                (void)cur_win_w;
+                SDL_SetWindowSize(window, term_renderer_pixel_width(renderer), cur_win_h);
+            } else {
+                SDL_SetWindowSize(window, term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer));
+            }
             selection.active = false;
             selection.dragging = false;
             dirty = true;

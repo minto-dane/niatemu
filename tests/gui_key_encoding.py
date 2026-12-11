@@ -400,15 +400,19 @@ def run_blink_case(application: Path) -> None:
         )
         try:
             window = activate_window(process.pid)
+            # blink period is 1s (500ms per phase); `import` capture latency is
+            # variable and can be close to that, so fixed 600ms spacing can land
+            # every shot in the same phase. take more shots with irregular
+            # spacing and only require that the window is not static.
             screenshots = []
-            for index in range(3):
+            for index in range(6):
                 screenshot = root / f"window-{index}.png"
                 subprocess.run(["import", "-window", window, str(screenshot)],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
                 screenshots.append(screenshot.read_bytes())
-                time.sleep(0.6)
-            if screenshots[0] == screenshots[1] == screenshots[2]:
-                raise AssertionError("blink rendering: three timed screenshots were identical")
+                time.sleep(0.23 if index % 2 == 0 else 0.41)
+            if len(set(screenshots)) < 2:
+                raise AssertionError("blink rendering: all timed screenshots were identical")
         finally:
             process.terminate()
             try:
