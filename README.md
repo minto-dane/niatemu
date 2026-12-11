@@ -77,7 +77,7 @@ The GUI requires SDL3, fcft 3.1 or newer, pixman, FreeType, fontconfig, HarfBuzz
 The GUI reads a strict key/value file from `$XDG_CONFIG_HOME/niatemu/config.ini` or `~/.config/niatemu/config.ini`; set `NIATEMU_CONFIG` to choose an explicit path. Unknown keys are ignored, but malformed known keys reject the whole file atomically and retain defaults.
 
 ```ini
-font_size=12
+font_size=14
 foreground=#dddddd
 background=#000000
 color1=#cc0000
