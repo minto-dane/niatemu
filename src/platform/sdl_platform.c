@@ -3618,7 +3618,21 @@ int niatemu_platform_run(int argc, char **argv)
     Presenter presenter = {.window = window};
     presenter.use_window_surface = getenv("NIATEMU_WINDOW_SURFACE") != NULL && SDL_GetWindowSurface(window) != NULL;
     if (!presenter.use_window_surface) {
-        presenter.renderer = SDL_CreateRenderer(window, NULL);
+        /* renderer selection: the software renderer presents through the
+           window-system framebuffer path (XShm on X11) at a fraction of the
+           memory cost of a GL renderer — niatemu renders into a pixman CPU
+           framebuffer anyway, so GPU acceleration adds nothing. on wayland
+           there is no framebuffer path in SDL3 (the wayland backend only
+           supports EGL presentation), so the default GL renderer is the
+           only option there. */
+        const char *video_driver = SDL_GetCurrentVideoDriver();
+        bool wayland = video_driver != NULL && strcmp(video_driver, "wayland") == 0;
+        if (!wayland) {
+            presenter.renderer = SDL_CreateRenderer(window, "software");
+        }
+        if (presenter.renderer == NULL) {
+            presenter.renderer = SDL_CreateRenderer(window, NULL);
+        }
         presenter.texture = presenter_create_texture(&presenter, renderer);
     }
     if (!presenter.use_window_surface && (presenter.renderer == NULL || presenter.texture == NULL)) {
