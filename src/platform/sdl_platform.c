@@ -2740,11 +2740,10 @@ static void draw_pane_frame(TermRenderer *renderer, TermTerminal *terminal, uint
         term_renderer_draw_preedit(renderer, cursor_pixel_x, cursor_pixel_y, ime->text);
     }
     if (search != NULL && search->active) {
-        char line[320];
-        int length = snprintf(line, sizeof(line), "%s", search->query);
-        if (length > 0) {
-            draw_prompt_bar(renderer, origin_x + 8, prompt_y, prompt_width, "search", line, cell_height);
-        }
+        /* the bar must render even with an empty query: the empty state is
+           where the user starts typing, and hiding the input field there
+           makes the overlay look broken */
+        draw_prompt_bar(renderer, origin_x + 8, prompt_y, prompt_width, "search", search->query, cell_height);
     }
     if (ime != NULL && scroll_offset == 0) {
         for (size_t i = 0; i < ime->candidate_count; i++) {
@@ -3626,10 +3625,13 @@ int niatemu_platform_run(int argc, char **argv)
            supports EGL presentation), so the default GL renderer is the
            only option there. */
         const char *video_driver = SDL_GetCurrentVideoDriver();
-        bool wayland = video_driver != NULL && strcmp(video_driver, "wayland") == 0;
-        if (!wayland) {
-            presenter.renderer = SDL_CreateRenderer(window, "software");
-        }
+        (void)video_driver;
+        /* try the software renderer first on every driver: with the wl_shm
+           window framebuffer support in our SDL build it presents without any
+           GL driver stack even on wayland. fall back to the SDL default
+           (GL) when the software path is unavailable, e.g. a compositor or
+           SDL build without the shm framebuffer. */
+        presenter.renderer = SDL_CreateRenderer(window, "software");
         if (presenter.renderer == NULL) {
             presenter.renderer = SDL_CreateRenderer(window, NULL);
         }

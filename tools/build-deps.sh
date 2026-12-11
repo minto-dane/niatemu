@@ -12,6 +12,12 @@ if [ ! -d "$SRC/SDL3-3.4.22" ]; then
     mkdir -p "$SRC/SDL3-3.4.22"
     tar -xzf "$SRC/SDL3-3.4.22.tar.gz" -C "$SRC/SDL3-3.4.22" --strip-components=1
 fi
+if ! grep -q Wayland_CreateWindowFramebuffer "$SRC/SDL3-3.4.22/src/video/wayland/SDL_waylandvideo.c" 2>/dev/null; then
+    # wl_shm window framebuffer: software presentation on wayland without any
+    # GL driver stack. local packaging infrastructure, not an upstream
+    # contribution.
+    patch -p1 -d "$SRC/SDL3-3.4.22" < "$ROOT/patches/sdl-wayland-shm-framebuffer.patch"
+fi
 cmake -S "$SRC/SDL3-3.4.22" -B "$DEPS/sdl3-build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$DEPS/sdl3" \
