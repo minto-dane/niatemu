@@ -16,7 +16,7 @@ static void default_keybinding(UiConfig *config, unsigned index, uint32_t key, U
 void ui_config_defaults(UiConfig *config)
 {
     *config = (UiConfig){
-        .font_size = 12,
+        .font_size = 14,
         .minimum_contrast_x10 = 10,
         .window_columns = 80,
         .window_rows = 24,

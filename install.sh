@@ -13,7 +13,7 @@ install_build_deps() {
         PKGS="build-essential clang cmake meson ninja-build pkg-config wget git \
               libfreetype-dev libfontconfig-dev libpixman-1-dev libharfbuzz-dev \
               libutf8proc-dev libx11-dev libxext-dev libxcursor-dev libxi-dev \
-              libxrandr-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev \
+              libxrandr-dev libxss-dev libxtst-dev libxkbcommon-dev libdecor-0-dev libwayland-dev \
               libegl1-mesa-dev libibus-1.0-dev libdbus-1-dev"
         if [ "$(id -u)" = 0 ]; then
             apt-get update -qq && apt-get install -y $PKGS

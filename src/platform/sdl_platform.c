@@ -1344,6 +1344,7 @@ static const HamburgerItem HAMBURGER_ITEMS[] = {
 
 #define HAMBURGER_COUNT (sizeof(HAMBURGER_ITEMS) / sizeof(HAMBURGER_ITEMS[0]))
 #define HAMBURGER_BUTTON_CELLS 4u
+#define PLUS_BUTTON_CELLS 3u
 
 static void hamburger_format_key(const UiConfig *config, UiAction action, char *output, size_t capacity)
 {
@@ -3202,7 +3203,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         term_renderer_blend_rect(renderer, 0, strip_y, strip_w, strip_h, 38, 42, 56, 255);
         term_renderer_blend_rect(renderer, 0, strip_y + strip_h - 1, strip_w, 1, 64, 72, 96, 255);
         unsigned strip_cells = (unsigned)(strip_w / cell_width);
-        unsigned avail_cells = strip_cells > HAMBURGER_BUTTON_CELLS ? strip_cells - HAMBURGER_BUTTON_CELLS : 1u;
+        unsigned avail_cells = strip_cells > HAMBURGER_BUTTON_CELLS + PLUS_BUTTON_CELLS ? strip_cells - HAMBURGER_BUTTON_CELLS - PLUS_BUTTON_CELLS : 1u;
         g_tab_title_cap = compute_tab_title_cap(tabs, avail_cells);
         g_tab_avail_cells = avail_cells;
         unsigned active_tab = active_tab_index(sessions, active_index);
@@ -3257,8 +3258,17 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             cell_x += item_cells;
         }
     }
-    /* Hamburger button at the right end of the top tab strip. */
+    /* New-tab '+' button just left of the hamburger button. */
     int tab_row_y = 0;
+    {
+        int plus_x = term_renderer_pixel_width(renderer) -
+                     (int)(HAMBURGER_BUTTON_CELLS + PLUS_BUTTON_CELLS) * cell_width;
+        term_renderer_fill_rounded_rect(renderer, plus_x + 3, tab_row_y + 2,
+                                        (int)PLUS_BUTTON_CELLS * cell_width - 6, cell_height - 2, 5,
+                                        34, 38, 48, 255);
+        term_renderer_draw_text(renderer, plus_x + cell_width, tab_row_y + 1, "+", 200, 204, 214);
+    }
+    /* Hamburger button at the right end of the top tab strip. */
     int button_x = term_renderer_pixel_width(renderer) - (int)HAMBURGER_BUTTON_CELLS * cell_width;
     bool button_hot = hamburger != NULL && hamburger->active;
     term_renderer_fill_rounded_rect(renderer, button_x + 3, tab_row_y + 2,
@@ -3978,6 +3988,7 @@ int niatemu_platform_run(int argc, char **argv)
     }
     int pending_switch = -1;
     bool pending_close = false;
+    bool pending_new_tab = false;
     bool close_after_switch = false;
     uint16_t content_columns = cfg_initial_columns;
     uint16_t content_rows = cfg_initial_rows;
@@ -5073,6 +5084,15 @@ int niatemu_platform_run(int argc, char **argv)
                         have_event = SDL_PollEvent(&event);
                         continue;
                     }
+                    if (event.button.button == SDL_BUTTON_LEFT &&
+                        bar_column + HAMBURGER_BUTTON_CELLS + PLUS_BUTTON_CELLS >= total_cells) {
+                        if (!context_menu_push_action(&ui_config, UI_ACTION_NEW_TAB)) {
+                            pending_new_tab = true;
+                        }
+                        dirty = true;
+                        have_event = SDL_PollEvent(&event);
+                        continue;
+                    }
                     int raw_hit = tab_bar_hit(sessions, tabs, bar_column);
                     bool close_button_hit = raw_hit >= (int)PTY_HUB_MAX_SESSIONS;
                     int hit_pane = close_button_hit ? raw_hit - (int)PTY_HUB_MAX_SESSIONS : raw_hit;
@@ -5122,10 +5142,15 @@ int niatemu_platform_run(int argc, char **argv)
                         pending_switch = hit_pane;
                         focus_click = true;
                         dirty = true;
-                    } else if (hit_pane >= 0) {
-                        mouse_x -= (float)((int)hit_rect.column * mouse_cell_w);
-                        mouse_y -= (float)((int)hit_rect.row * mouse_cell_h) + (float)mouse_cell_h;
                     }
+                    /* NOTE: do not pre-subtract the pane offset here. All
+                     * downstream consumers (selection, scrollbar, divider,
+                     * hyperlink) compute pane-relative coordinates by
+                     * subtracting active_pane_mouse_origin(), which already
+                     * includes the tab strip height and pane origin. Mutating
+                     * mouse_x/mouse_y here double-subtracted the strip height,
+                     * shifting press coordinates one row up vs release
+                     * coordinates — a single click then spanned a full row. */
                 }
                 if (!focus_click && event.button.button == SDL_BUTTON_LEFT) {
                     int pane_height = 0;
@@ -5633,6 +5658,28 @@ int niatemu_platform_run(int argc, char **argv)
         }
 
         sessions[active_index].ui = ui;
+        if (pending_new_tab) {
+            pending_new_tab = false;
+            if (!session_broker_available) {
+                fprintf(stderr, "session broker unavailable; cannot create tab\n");
+            } else {
+                TermConfig tab_config = config;
+                tab_config.columns = content_columns;
+                tab_config.rows = content_rows;
+                char inherited_directory[1024];
+                const char *directory = sessions[active_index].fallback_working_directory;
+                if (term_working_directory_copy(terminal, inherited_directory, sizeof(inherited_directory)) != 0) {
+                    directory = inherited_directory;
+                }
+                unsigned slot = 0;
+                if (create_new_tab_session(sessions, tabs, &tab_config, &ui_config,
+                                           &session_broker, &pty_hub, directory, NULL, &slot)) {
+                    pending_switch = (int)slot;
+                } else {
+                    fprintf(stderr, "maximum tab count reached or spawn failed\n");
+                }
+            }
+        }
         if (pending_close) {
             unsigned active_count = 0;
             for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
