@@ -248,7 +248,18 @@ TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, cons
         return NULL;
     }
 
+    /* Cell width must come from a half-width ASCII advance, not max_advance:
+       CJK-primary fonts (selected by fontconfig under ja/zh/ko locales) report
+       a full-width max_advance, which would double the cell width and break
+       every layout metric. Measure 'M' and fall back to half of max_advance
+       when even that looks full-width. */
     renderer->cell_width = renderer->font->max_advance.x > 0 ? renderer->font->max_advance.x : 8;
+    const struct fcft_glyph *em = fcft_rasterize_char_utf32(renderer->font, 'M', FCFT_SUBPIXEL_DEFAULT);
+    if (em != NULL && em->advance.x > 0) {
+        renderer->cell_width = em->advance.x;
+    } else if (renderer->font->max_advance.x > 16) {
+        renderer->cell_width = renderer->font->max_advance.x / 2;
+    }
     renderer->cell_height = renderer->font->height > 0 ? renderer->font->height : 16;
     renderer->baseline = renderer->font->ascent;
     warm_font_fallback(renderer);

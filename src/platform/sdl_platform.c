@@ -16,6 +16,7 @@
 #include "platform/split_layout.h"
 #include "platform/sandbox.h"
 #include "platform/ui_config.h"
+#include "platform/ui_strings.h"
 #include "platform/workspace.h"
 #include "platform/url_broker.h"
 
@@ -1336,7 +1337,6 @@ static const HamburgerItem HAMBURGER_ITEMS[] = {
     { "Copy Last Command Output", UI_ACTION_COPY_LAST_COMMAND_OUTPUT },
     { "Search", UI_ACTION_SEARCH_TOGGLE },
     { NULL, UI_ACTION_NONE },
-    { "Fullscreen", UI_ACTION_FULLSCREEN_TOGGLE },
     { "Font Zoom In", UI_ACTION_FONT_ZOOM_IN },
     { "Font Zoom Out", UI_ACTION_FONT_ZOOM_OUT },
     { "Font Zoom Reset", UI_ACTION_FONT_ZOOM_RESET },
@@ -1424,6 +1424,60 @@ static void hamburger_geometry(int cell_height, int window_width,
 
 /* content-aware panel width: measure the longest label plus its keybinding
    hint so labels are not needlessly truncated in reasonably sized windows */
+/* Display-column width of a UTF-8 string (wide characters count as two
+   columns). Byte counts are wrong for CJK UI text: every truncation and
+   width estimate for translated labels must go through this. */
+static unsigned ui_text_columns(const char *text)
+{
+    unsigned columns = 0;
+    TermUtf8Decoder decoder;
+    term_utf8_reset(&decoder);
+    for (const unsigned char *p = (const unsigned char *)text; *p != 0; p++) {
+        uint32_t scalar = 0;
+        TermUtf8Result result = term_utf8_feed(&decoder, *p, &scalar);
+        if (result == TERM_UTF8_SCALAR) {
+            int width = term_unicode_width(scalar);
+            columns += width > 0 ? (unsigned)width : 1u;
+        } else if (result == TERM_UTF8_INVALID) {
+            columns += 1u;
+        }
+    }
+    return columns;
+}
+
+/* Truncate a UTF-8 string to at most max_cols display columns, cutting only
+   at character boundaries. Returns the byte length to keep. */
+static size_t ui_utf8_truncate_columns(const char *text, unsigned max_cols)
+{
+    unsigned columns = 0;
+    size_t byte = 0;
+    while (text[byte] != '\0') {
+        unsigned char lead = (unsigned char)text[byte];
+        size_t length = 1;
+        if (lead >= 0xf0u) length = 4;
+        else if (lead >= 0xe0u) length = 3;
+        else if (lead >= 0xc0u) length = 2;
+        uint32_t scalar = 0;
+        TermUtf8Decoder decoder;
+        term_utf8_reset(&decoder);
+        TermUtf8Result result = TERM_UTF8_INCOMPLETE;
+        for (size_t index = 0; index < length && text[byte + index] != '\0'; index++) {
+            result = term_utf8_feed(&decoder, (uint8_t)text[byte + index], &scalar);
+            if (result == TERM_UTF8_SCALAR) break;
+            if (result == TERM_UTF8_INVALID) break;
+        }
+        int width = 1;
+        if (result == TERM_UTF8_SCALAR) {
+            int measured = term_unicode_width(scalar);
+            width = measured > 0 ? measured : 1;
+        }
+        if (columns + (unsigned)width > max_cols) break;
+        columns += (unsigned)width;
+        byte += length;
+    }
+    return byte;
+}
+
 static int action_menu_natural_width(const UiConfig *config, int cell_width)
 {
     int widest = 0;
@@ -1432,7 +1486,7 @@ static int action_menu_natural_width(const UiConfig *config, int cell_width)
         char keyhint[32];
         hamburger_format_key(config, HAMBURGER_ITEMS[index].action, keyhint, sizeof(keyhint));
         int hint_width = keyhint[0] != '\0' ? (int)strlen(keyhint) * cell_width : 0;
-        int label_width = (int)strlen(HAMBURGER_ITEMS[index].label) * cell_width;
+        int label_width = (int)ui_text_columns(tr(HAMBURGER_ITEMS[index].label)) * cell_width;
         int total = label_width + hint_width + 2 * HAMBURGER_ITEM_HPADDING + 26;
         if (total > widest) widest = total;
     }
@@ -2760,7 +2814,7 @@ static void draw_pane_frame(TermRenderer *renderer, TermTerminal *terminal, uint
         /* the bar must render even with an empty query: the empty state is
            where the user starts typing, and hiding the input field there
            makes the overlay look broken */
-        draw_prompt_bar(renderer, origin_x + 8, prompt_y, prompt_width, "search", search->query, cell_height);
+        draw_prompt_bar(renderer, origin_x + 8, prompt_y, prompt_width, tr("search"), search->query, cell_height);
     }
     if (ime != NULL && scroll_offset == 0) {
         for (size_t i = 0; i < ime->candidate_count; i++) {
@@ -2778,14 +2832,14 @@ static void draw_pane_frame(TermRenderer *renderer, TermTerminal *terminal, uint
         char line[320];
         int length = snprintf(line, sizeof(line), "%s  [y/N]", hyperlink_prompt->uri);
         if (length > 0) {
-            draw_prompt_bar(renderer, origin_x + 8, prompt_y, prompt_width, "open link", line, cell_height);
+            draw_prompt_bar(renderer, origin_x + 8, prompt_y, prompt_width, tr("open link"), line, cell_height);
         }
     }
     if (paste_prompt != NULL && paste_prompt->active) {
         char line[128];
         int length = snprintf(line, sizeof(line), "%u lines  [y/N]", paste_prompt->lines);
         if (length > 0) {
-            draw_prompt_bar(renderer, origin_x + 8, prompt_y, prompt_width, "paste", line, cell_height);
+            draw_prompt_bar(renderer, origin_x + 8, prompt_y, prompt_width, tr("paste"), line, cell_height);
         }
     }
     if (url_hints != NULL && url_hints->active) {
@@ -2862,17 +2916,18 @@ static void draw_action_menu(TermRenderer *renderer, const UiConfig *ui_config,
         char keyhint[32];
         hamburger_format_key(ui_config, HAMBURGER_ITEMS[index].action, keyhint, sizeof(keyhint));
         int hint_width = keyhint[0] != '\0' ? (int)strlen(keyhint) * cell_width : 0;
-        int glyph_advance = cell_width;
         int available = menu_width - 2 * HAMBURGER_ITEM_HPADDING - hint_width - 18;
-        char label[48];
-        (void)snprintf(label, sizeof(label), "%s", HAMBURGER_ITEMS[index].label);
-        if ((int)strlen(label) * glyph_advance > available) {
-            int max_chars = available / glyph_advance - 1;
-            if (max_chars < 4) max_chars = 4;
-            if ((int)strlen(label) > max_chars) {
-                label[max_chars] = '\0';
+        char label[96];
+        (void)snprintf(label, sizeof(label), "%s", tr(HAMBURGER_ITEMS[index].label));
+        unsigned label_cols = ui_text_columns(label);
+        if ((int)label_cols * cell_width > available) {
+            int max_cols = available / cell_width - 2;
+            if (max_cols < 4) max_cols = 4;
+            if ((int)label_cols > max_cols) {
+                size_t keep = ui_utf8_truncate_columns(label, (unsigned)max_cols);
+                label[keep] = '\0';
                 size_t len = strlen(label);
-                memcpy(label + len - 1, "\xe2\x80\xa6", 4);
+                if (len + 4 < sizeof(label)) memcpy(label + len, "\xe2\x80\xa6", 4);
             }
         }
         term_renderer_draw_text(renderer, text_x, text_y, label,
@@ -3092,8 +3147,8 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                  255, 255, 255, 60);
     }
     if (sessions[active_index].ui.close_confirm.active) {
-        const char *label = "close terminal?";
-        const char *line = "a process is still running  [y/N]";
+        const char *label = tr("close terminal?");
+        const char *line = tr("a process is still running  [y/N]");
         int content_width = ((int)strlen(label) + 1 + (int)strlen(line)) * cell_width;
         int panel_width = content_width + 28;
         int panel_height = cell_height + 12;
@@ -3152,7 +3207,8 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     {
         int strip_y = 0;
         int strip_w = term_renderer_pixel_width(renderer);
-        term_renderer_blend_rect(renderer, 0, strip_y, strip_w, strip_h, 24, 26, 35, 255);
+        term_renderer_blend_rect(renderer, 0, strip_y, strip_w, strip_h, 38, 42, 56, 255);
+        term_renderer_blend_rect(renderer, 0, strip_y + strip_h - 1, strip_w, 1, 64, 72, 96, 255);
         unsigned strip_cells = (unsigned)(strip_w / cell_width);
         unsigned avail_cells = strip_cells > HAMBURGER_BUTTON_CELLS ? strip_cells - HAMBURGER_BUTTON_CELLS : 1u;
         g_tab_title_cap = compute_tab_title_cap(tabs, avail_cells);
@@ -3259,9 +3315,9 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         term_renderer_draw_shadow_box(renderer, menu_x, menu_y, menu_width, total_height, 12);
         term_renderer_fill_rounded_rect(renderer, menu_x, menu_y, menu_width, total_height, 12,
                                         UI_PANEL_COLOR, 255);
-        term_renderer_draw_text(renderer, menu_x + 18, menu_y + 10, "Settings", 240, 242, 248);
+        term_renderer_draw_text(renderer, menu_x + 18, menu_y + 10, tr("Settings"), 240, 242, 248);
         term_renderer_draw_text(renderer, menu_x + menu_width - 200, menu_y + 10,
-                                "arrows + enter, esc closes", UI_TEXT_SECONDARY);
+                                tr("arrows + enter, esc closes"), UI_TEXT_SECONDARY);
         term_renderer_blend_rect(renderer, menu_x + 14, menu_y + header_height - 6, menu_width - 28, 1,
                                  UI_SEPARATOR_COLOR, 255);
         for (unsigned index = 0; index < SETTINGS_COUNT; index++) {
@@ -3273,10 +3329,11 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                                 UI_ACCENT_COLOR, 255);
             }
             int text_y = row_y + (row_height - cell_height) / 2;
-            term_renderer_draw_text(renderer, menu_x + 20, text_y, SETTINGS_LABELS[index],
+            term_renderer_draw_text(renderer, menu_x + 20, text_y, tr(SETTINGS_LABELS[index]),
                                     selected ? 255 : 210, selected ? 255 : 214, selected ? 255 : 222);
-            char value[64];
-            settings_format_value(ui_config, index, value, sizeof(value));
+            char raw_value[64];
+            settings_format_value(ui_config, index, raw_value, sizeof(raw_value));
+            const char *value = tr(raw_value);
             int value_width = (int)strlen(value) * cell_width;
             uint8_t vr, vg, vb;
             if (selected) { vr = 230; vg = 235; vb = 245; }

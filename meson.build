@@ -196,6 +196,7 @@ m_dep = cc.find_library('m', required: false)
     'src/platform/session_broker.c',
   'src/platform/split_layout.c',
     'src/platform/ui_config.c',
+    'src/platform/ui_strings.c',
     'src/platform/url_broker.c',
     'src/platform/file_broker.c',
     'src/platform/workspace.c',
@@ -229,6 +230,7 @@ m_dep = cc.find_library('m', required: false)
   ui_config_test = executable('ui-config-test',
     'tests/ui_config_test.c',
     'src/platform/ui_config.c',
+    'src/platform/ui_strings.c',
     include_directories: core_inc,
   )
   test('UI config atomic parsing', ui_config_test)
