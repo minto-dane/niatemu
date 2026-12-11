@@ -2566,6 +2566,21 @@ static void control_server_publish_tabs(ControlServer *server,
 /* browser-style adaptive tab width: the per-tab title cap shrinks when many
    tabs compete for the strip so every tab stays visible and clickable */
 static unsigned g_tab_title_cap = 20u;
+/* cell budget for the tab strip (window width minus hamburger), recomputed
+   every draw pass. hit-testing reads the same value so layout and clicks
+   never disagree, and both clamp the final tab into the budget — the
+   adaptive cap estimation undershoots irregular widths, which otherwise
+   lets the last tab's close button slide under the hamburger button. */
+static unsigned g_tab_avail_cells = 1u;
+
+static unsigned clamp_tab_item_cells(unsigned cell_x, unsigned item_cells)
+{
+    if (cell_x >= g_tab_avail_cells) return 0;
+    if (cell_x + item_cells > g_tab_avail_cells) {
+        return g_tab_avail_cells - cell_x;
+    }
+    return item_cells;
+}
 
 static unsigned compute_tab_title_cap(const TerminalTab tabs[PTY_HUB_MAX_SESSIONS], unsigned available_cells)
 {
@@ -2647,6 +2662,8 @@ static int tab_bar_hit(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
                                      title[0] != '\0' ? title : "shell");
         if (length <= 0) continue;
         size_t item_length = (size_t)length < sizeof(item) ? (size_t)length : sizeof(item) - 1u;
+        item_length = clamp_tab_item_cells(x, (unsigned)item_length);
+        if (item_length == 0) break;
         if (cell_column >= x && cell_column < x + item_length) {
             bool on_close = (size_t)(cell_column - x) + 2u >= item_length;
             return on_close ? pane + (int)PTY_HUB_MAX_SESSIONS : pane;
@@ -3139,6 +3156,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         unsigned strip_cells = (unsigned)(strip_w / cell_width);
         unsigned avail_cells = strip_cells > HAMBURGER_BUTTON_CELLS ? strip_cells - HAMBURGER_BUTTON_CELLS : 1u;
         g_tab_title_cap = compute_tab_title_cap(tabs, avail_cells);
+        g_tab_avail_cells = avail_cells;
         unsigned active_tab = active_tab_index(sessions, active_index);
         unsigned cell_x = 0;
         for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
@@ -3157,6 +3175,8 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                          title[0] != '\0' ? title : "shell");
             if (length <= 0) continue;
             unsigned item_cells = (unsigned)length < sizeof(item) ? (unsigned)length : (unsigned)sizeof(item) - 1u;
+            item_cells = clamp_tab_item_cells(cell_x, item_cells);
+            if (item_cells == 0) break;
             int px = (int)cell_x * cell_width;
             int pw = (int)item_cells * cell_width;
             bool is_active = index == active_tab;
