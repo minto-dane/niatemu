@@ -1,0 +1,46 @@
+#!/bin/sh
+# niatemu one-line installer:  curl -fsSL https://minto-dane.github.io/niatemu/install.sh | sh
+# Detects the distro, registers the signed APT repository on Debian/Ubuntu,
+# and installs niatemu through the system package manager.
+set -eu
+
+fatal() { echo "niatemu installer: $*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || fatal "missing required tool: $1"; }
+
+[ "$(uname -s)" = Linux ] || fatal "only Linux is supported by this installer (FreeBSD: build from source)"
+[ "$(uname -m)" = x86_64 ] || fatal "only x86_64 binaries are published; build from source for other architectures"
+
+need curl
+
+if [ -f /etc/os-release ]; then . /etc/os-release; else fatal "cannot identify distribution"; fi
+
+SUDO=""
+if [ "$(id -u)" -ne 0 ]; then
+    command -v sudo >/dev/null 2>&1 || fatal "run as root or install sudo"
+    SUDO=sudo
+fi
+
+case "$ID $ID_LIKE" in
+    *debian*|*ubuntu*)
+        need gpg
+        echo ">> registering niatemu APT repository"
+        curl -fsSL https://minto-dane.github.io/niatemu/niatemu-archive-key.asc \
+            | $SUDO gpg --dearmor -o /usr/share/keyrings/niatemu-archive-keyring.gpg
+        echo "deb [signed-by=/usr/share/keyrings/niatemu-archive-keyring.gpg] https://minto-dane.github.io/niatemu/ stable main" \
+            | $SUDO tee /etc/apt/sources.list.d/niatemu.list >/dev/null
+        echo ">> installing niatemu"
+        $SUDO apt-get update -qq
+        $SUDO apt-get install -y niatemu
+        ;;
+    *)
+        cat <<MSG
+niatemu: no binary package channel for '$ID' yet.
+Build from source instead:
+    git clone https://github.com/minto-dane/niatemu.git
+    cd niatemu && ./install.sh
+MSG
+        exit 1
+        ;;
+esac
+
+echo ">> done: run 'niatemu' or find it in your application launcher"

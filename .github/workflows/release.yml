@@ -1,0 +1,91 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            meson ninja-build pkg-config cmake git wget curl clang \
+            libfontconfig-dev libfreetype-dev libharfbuzz-dev libutf8proc-dev \
+            libpixman-1-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxtst-dev libxss-dev libgl1-mesa-dev libegl1-mesa-dev \
+            libdbus-1-dev dpkg-dev apt-utils gpg
+
+      - name: cache vendored dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('tools/build-deps.sh') }}-v1
+
+      - name: build vendored dependencies
+        run: tools/build-deps.sh
+
+      - name: build release binary
+        env:
+          CC: clang
+        run: |
+          export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
+          meson setup build-release --buildtype=release -Dwerror=true
+          ninja -C build-release
+
+      - name: smoke test binary
+        run: |
+          LD_LIBRARY_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu:$PWD/.deps/sdl3/lib" \
+            ./build-release/niatemu --version | grep -F "niatemu ${GITHUB_REF_NAME#v}"
+
+      - name: build deb
+        run: tools/build-deb.sh "${GITHUB_REF_NAME#v}"
+
+      - name: test deb in debian 13 container
+        run: |
+          DEB=$(ls niatemu_*_amd64.deb | head -1)
+          docker run --rm -v "$PWD:/src:ro" debian:trixie sh -c "
+            apt-get update -qq >/dev/null 2>&1
+            apt-get install -y /src/$DEB >/dev/null 2>&1
+            niatemu --version | grep -F 'niatemu ${GITHUB_REF_NAME#v}'
+          "
+
+      - name: create github release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: niatemu_*_amd64.deb
+          generate_release_notes: true
+
+      - name: update apt repository
+        env:
+          NIATEMU_APT_KEY: ${{ secrets.NIATEMU_APT_KEY }}
+        run: |
+          if [ -z "$NIATEMU_APT_KEY" ]; then
+            echo "::warning::NIATEMU_APT_KEY secret not set; skipping apt repository update"
+            echo "::warning::paste the armored private key once in repo Settings > Secrets > Actions"
+            exit 0
+          fi
+          export GNUPGHOME=$(mktemp -d)
+          chmod 700 "$GNUPGHOME"
+          echo "$NIATEMU_APT_KEY" | gpg --batch --import
+          WORK=$(mktemp -d)
+          git clone --depth 1 --branch gh-pages \
+            "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "$WORK/pages" 2>/dev/null || mkdir -p "$WORK/pages"
+          mkdir -p "$WORK/newdebs"
+          cp niatemu_*_amd64.deb "$WORK/newdebs/"
+          cp "$WORK/pages"/pool/main/n/niatemu/*.deb "$WORK/newdebs/" 2>/dev/null || true
+          tools/build-apt-repo.sh "$WORK"/newdebs/*.deb "$WORK/out" "$GNUPGHOME"
+          cd "$WORK/out"
+          git init -q . && git checkout -q --orphan gh-pages
+          git add -A
+          git -c user.email=release@niatemu -c user.name='niatemu release' commit -qm "apt repository: add ${GITHUB_REF_NAME}"
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git push -q -f origin gh-pages

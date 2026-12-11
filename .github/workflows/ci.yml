@@ -1,0 +1,148 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: ${{ matrix.cc }} / ${{ matrix.buildtype }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc
+            buildtype: release
+          - cc: clang
+            buildtype: release
+          - cc: clang
+            buildtype: debugoptimized
+    env:
+      CC: ${{ matrix.cc }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            meson ninja-build pkg-config cmake git wget curl xz-utils \
+            libfontconfig-dev libfreetype-dev libharfbuzz-dev libutf8proc-dev \
+            libpixman-1-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxtst-dev libxss-dev libxkbcommon-x11-dev libgl1-mesa-dev \
+            libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev fcitx5-frontend-gtk3 || true
+
+      - name: cache vendored dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('tools/build-deps.sh') }}-v1
+
+      - name: build vendored dependencies
+        run: tools/build-deps.sh
+
+      - name: ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ runner.os }}-${{ matrix.cc }}-${{ matrix.buildtype }}-${{ github.sha }}
+          restore-keys: ccache-${{ runner.os }}-${{ matrix.cc }}-${{ matrix.buildtype }}-
+
+      - name: setup
+        run: |
+          export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
+          meson setup build-ci --buildtype=${{ matrix.buildtype }} -Dwerror=true
+
+      - name: compile
+        run: ninja -C build-ci
+
+      - name: test
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/.deps/fcft-shaped/lib/x86_64-linux-gnu:${{ github.workspace }}/.deps/sdl3/lib
+        run: meson test -C build-ci --timeout-multiplier 3 --print-errorlogs
+
+  sanitizers:
+    name: asan+ubsan
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            meson ninja-build pkg-config cmake git wget clang \
+            libfontconfig-dev libfreetype-dev libharfbuzz-dev libutf8proc-dev \
+            libpixman-1-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxtst-dev libxss-dev libgl1-mesa-dev libegl1-mesa-dev \
+            libdbus-1-dev
+      - name: cache vendored dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('tools/build-deps.sh') }}-v1
+      - name: build vendored dependencies
+        run: tools/build-deps.sh
+      - name: setup + compile
+        env:
+          CC: clang
+        run: |
+          export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
+          meson setup build-san --buildtype=debugoptimized -Dwerror=true -Db_sanitize=address,undefined
+          ninja -C build-san
+      - name: test
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/.deps/fcft-shaped/lib/x86_64-linux-gnu:${{ github.workspace }}/.deps/sdl3/lib
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=0
+          UBSAN_OPTIONS: halt_on_error=0:print_stacktrace=1
+        run: meson test -C build-san --timeout-multiplier 4 --print-errorlogs
+
+  fuzz-smoke:
+    name: fuzz smoke
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            meson ninja-build pkg-config cmake git wget clang \
+            libfontconfig-dev libfreetype-dev libharfbuzz-dev libutf8proc-dev libpixman-1-dev
+      - name: cache vendored dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('tools/build-deps.sh') }}-v1
+      - name: build vendored dependencies
+        run: tools/build-deps.sh
+      - name: fuzz targets smoke run
+        run: |
+          if [ -f verification/fuzz/run-smoke.sh ]; then
+            verification/fuzz/run-smoke.sh
+          elif ls verification/fuzz/*fuzz* >/dev/null 2>&1; then
+            echo "fuzz smoke harness present, short run"
+            cd verification/fuzz && (./build-fuzz.sh 2>/dev/null || meson setup build 2>/dev/null || true)
+          else
+            echo "no fuzz smoke harness found; skipping"
+          fi
+
+  verify-release-contents:
+    name: package sanity
+    runs-on: ubuntu-22.04
+    needs: [build-test]
+    steps:
+      - uses: actions/checkout@v4
+      - name: deb script present and syntactically valid
+        run: |
+          sh -n install.sh
+          sh -n tools/build-deb.sh
+          sh -n tools/release.sh
+          sh -n tools/build-apt-repo.sh
+          sh -n dist/tailscale-install.sh

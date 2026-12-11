@@ -15,7 +15,17 @@ The UI localizes to Japanese automatically under a `ja` locale.
 
 ## Install
 
-### Debian 13 / Ubuntu — APT repository (recommended)
+### One line (Debian 13 / Ubuntu)
+
+```sh
+curl -fsSL https://minto-dane.github.io/niatemu/install.sh | sh
+```
+
+Registers the signed APT repository and installs niatemu through the system
+package manager — updates then arrive through `apt upgrade` like any other
+package.
+
+### Manual APT repository setup
 
 ```
 curl -fsSL https://minto-dane.github.io/niatemu/niatemu-archive-key.asc \
@@ -25,9 +35,7 @@ echo "deb [signed-by=/usr/share/keyrings/niatemu-archive-keyring.gpg] https://mi
 sudo apt update && sudo apt install niatemu
 ```
 
-Updates then arrive through `apt upgrade` like any other package.
-
-### Debian 13 / Ubuntu — direct .deb download
+### Direct .deb download
 
 Download `niatemu_*_amd64.deb` from the
 [latest release](https://github.com/minto-dane/niatemu/releases/latest), then
