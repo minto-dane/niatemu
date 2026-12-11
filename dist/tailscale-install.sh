@@ -10,8 +10,6 @@ need() { command -v "$1" >/dev/null 2>&1 || fatal "missing required tool: $1"; }
 [ "$(uname -s)" = Linux ] || fatal "only Linux is supported by this installer (FreeBSD: build from source)"
 [ "$(uname -m)" = x86_64 ] || fatal "only x86_64 binaries are published; build from source for other architectures"
 
-need curl
-
 if [ -f /etc/os-release ]; then . /etc/os-release; else fatal "cannot identify distribution"; fi
 
 SUDO=""
@@ -20,7 +18,16 @@ if [ "$(id -u)" -ne 0 ]; then
     SUDO=sudo
 fi
 
-case "$ID $ID_LIKE" in
+# bootstrap curl/gpg on minimal images that lack them
+if ! command -v curl >/dev/null 2>&1 || ! command -v gpg >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then
+        $SUDO apt-get update -qq || true
+        $SUDO apt-get install -y -qq curl gpg >/dev/null
+    fi
+fi
+need curl
+
+case "$ID ${ID_LIKE:-}" in
     *debian*|*ubuntu*)
         need gpg
         echo ">> registering niatemu APT repository"
