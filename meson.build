@@ -497,7 +497,7 @@ if java_prog.found() and fs.is_file(meson.project_source_root() / '.deps/tla/tla
 endif
 
 weston_prog = find_program('weston', required: false)
-if weston_prog.found()
+if weston_prog.found() and sdl3.found() and fcft.found() and pixman.found()
   wayland_env = environment()
   wayland_env.set('NIATEMU_TERM_BIN', niatemu_term_exe.full_path())
   test('Wayland runtime smoke',

@@ -382,7 +382,7 @@ static uint32_t reflow_measure(TermReflowRow *rows, uint16_t count, uint16_t col
             row++;
         } while (continues && row < count);
         uint32_t positions = length == 0 ? 0 : reflow_unit_positions(rows, first, row, columns);
-        uint32_t output_rows = positions == 0 ? 1u : (positions + columns - 1u) / columns;
+        uint32_t output_rows = positions == 0 || columns == 0 ? 1u : (positions + columns - 1u) / columns;
         for (uint16_t i = first; i < row; i++) {
             rows[i].unit_output_row = output_row;
         }
@@ -458,8 +458,6 @@ static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint1
     uint32_t remaining_rows = total_output_rows - dropped_rows;
     uint32_t scrollback_rows = remaining_rows > rows ? remaining_rows - rows : 0;
     if (scrollback_rows > terminal->scrollback_limit) scrollback_rows = terminal->scrollback_limit;
-    uint32_t visible_rows = remaining_rows - scrollback_rows;
-    if (visible_rows > rows) visible_rows = rows;
     /* top-anchor visible content: when the stream does not fill the screen,
      * rows keep their existing positions instead of shifting to the bottom
      * (matches xterm/kitty/foot behavior when the window grows). */
@@ -506,7 +504,7 @@ static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint1
             row++;
         } while (continues && row < input_count);
         uint32_t positions = length == 0 ? 0 : reflow_unit_positions(input, first, row, columns);
-        uint32_t output_rows = positions == 0 ? 1u : (positions + columns - 1u) / columns;
+        uint32_t output_rows = positions == 0 || columns == 0 ? 1u : (positions + columns - 1u) / columns;
         uint32_t unit_output_row = input[first].unit_output_row;
         uint16_t input_row = first;
         uint16_t input_column = 0;

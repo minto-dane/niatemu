@@ -269,10 +269,20 @@ static void broker_loop(int socket, const char *shell)
                            socket name so it can be excluded */
                         if (strcmp(entry->d_name, request.working_directory) == 0) continue;
                         char path[256];
+                        if (strlen(directory) + 1u + strlen(entry->d_name) >= sizeof(path)) continue;
                         snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
                         int connection = connect_control_socket(path);
                         if (connection < 0) continue;
-                        (void)write(connection, "Q\n", 2);
+                        ssize_t written = 0;
+                        while (written < 2) {
+                            ssize_t w = write(connection, "Q\n" + written, (size_t)(2 - written));
+                            if (w <= 0) break;
+                            written += w;
+                        }
+                        if (written < 2) {
+                            close(connection);
+                            continue;
+                        }
                         struct pollfd ready = {.fd = connection, .events = POLLIN, .revents = 0};
                         char state[1024];
                         ssize_t got = -1;
@@ -661,9 +671,13 @@ unsigned session_broker_enumerate_windows(SessionBroker *broker, const char *sel
         char *tab = strchr(cursor, '\t');
         if (tab != NULL) {
             *tab = '\0';
-            snprintf(sockets[count], 256, "%s", cursor);
-            snprintf(labels[count], 96, "%s", tab + 1);
-            count++;
+            size_t socket_length = strlen(cursor);
+            size_t label_length = strlen(tab + 1);
+            if (socket_length < 256 && label_length < 96) {
+                memcpy(sockets[count], cursor, socket_length + 1u);
+                memcpy(labels[count], tab + 1, label_length + 1u);
+                count++;
+            }
         }
         cursor = newline + 1;
     }
