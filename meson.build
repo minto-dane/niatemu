@@ -1,5 +1,5 @@
 project('niatemu', 'c',
-  version: '0.1.9',
+  version: '0.1.10',
   default_options: [
     'c_std=c17',
     'warning_level=3',
@@ -460,6 +460,12 @@ m_dep = cc.find_library('m', required: false)
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_image_protocol.py', niatemu_term_exe.full_path()],
       timeout: 30,
+      is_parallel: false,
+    )
+    test('real GUI large chunked image',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_image_large.py', niatemu_term_exe.full_path()],
+      timeout: 60,
       is_parallel: false,
     )
     test('real GUI multiple windows',
