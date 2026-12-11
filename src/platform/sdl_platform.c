@@ -1323,14 +1323,11 @@ typedef struct HamburgerMenu {
 static const HamburgerItem HAMBURGER_ITEMS[] = {
     { "New Tab", UI_ACTION_NEW_TAB },
     { "New Window", UI_ACTION_NEW_WINDOW },
-    { "Move Tab to New Window", UI_ACTION_TAB_DETACH },
-    { "Move Tab to Other Window", UI_ACTION_TAB_MERGE },
     { "Close Tab", UI_ACTION_CLOSE_TAB },
     { NULL, UI_ACTION_NONE },
     { "Split Right", UI_ACTION_SPLIT_RIGHT },
     { "Split Down", UI_ACTION_SPLIT_DOWN },
     { "Zoom Pane", UI_ACTION_ZOOM_TOGGLE },
-    { "Focus Next Pane", UI_ACTION_FOCUS_NEXT_PANE },
     { NULL, UI_ACTION_NONE },
     { "Copy", UI_ACTION_COPY },
     { "Paste", UI_ACTION_PASTE },
@@ -1340,14 +1337,9 @@ static const HamburgerItem HAMBURGER_ITEMS[] = {
     { "Font Zoom In", UI_ACTION_FONT_ZOOM_IN },
     { "Font Zoom Out", UI_ACTION_FONT_ZOOM_OUT },
     { "Font Zoom Reset", UI_ACTION_FONT_ZOOM_RESET },
-    { "Theme Toggle", UI_ACTION_THEME_TOGGLE },
-    { "Cycle Minimum Contrast", UI_ACTION_CONTRAST_CYCLE },
-    { "Next Profile", UI_ACTION_PROFILE_NEXT },
     { NULL, UI_ACTION_NONE },
     { "Settings", UI_ACTION_SETTINGS_TOGGLE },
-    { "Save Workspace", UI_ACTION_SAVE_WORKSPACE },
     { "Export Scrollback", UI_ACTION_EXPORT_SCROLLBACK },
-    { "Quake Hide/Show", UI_ACTION_QUAKE_TOGGLE },
 };
 
 #define HAMBURGER_COUNT (sizeof(HAMBURGER_ITEMS) / sizeof(HAMBURGER_ITEMS[0]))
