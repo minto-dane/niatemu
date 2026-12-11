@@ -3593,6 +3593,29 @@ static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRender
                             UiConfig *ui_config, TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
                             TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
                             uint16_t *content_columns, uint16_t *content_rows,
+                            unsigned new_size);
+
+/* menu zoom must not depend on keybindings: a config file with any custom
+   keybind= line replaces the default binding set, which would otherwise make
+   menu zoom clicks dead. execute the size change directly. */
+static void menu_apply_zoom(SDL_Window *window, Presenter *presenter, TermRenderer **renderer_slot,
+                            UiConfig *ui_config, TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                            TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
+                            uint16_t *content_columns, uint16_t *content_rows,
+                            UiAction action)
+{
+    unsigned new_size = ui_config->font_size;
+    if (action == UI_ACTION_FONT_ZOOM_IN) new_size++;
+    else if (action == UI_ACTION_FONT_ZOOM_OUT) new_size--;
+    else new_size = 14;
+    (void)apply_font_size(window, presenter, renderer_slot, ui_config, sessions, tabs,
+                          content_columns, content_rows, new_size);
+}
+
+static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRenderer **renderer_slot,
+                            UiConfig *ui_config, TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                            TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
+                            uint16_t *content_columns, uint16_t *content_rows,
                             unsigned new_size)
 {
     if (new_size < 6u || new_size > 48u || *renderer_slot == NULL) return false;
@@ -4498,7 +4521,14 @@ int niatemu_platform_run(int argc, char **argv)
                     if (event.key.key == SDLK_RETURN) {
                         if (hamburger_menu.hover >= 0 && HAMBURGER_ITEMS[hamburger_menu.hover].label != NULL) {
                             UiAction chosen = HAMBURGER_ITEMS[hamburger_menu.hover].action;
-                            (void)context_menu_push_action(&ui_config, chosen);
+                            if (chosen == UI_ACTION_FONT_ZOOM_IN || chosen == UI_ACTION_FONT_ZOOM_OUT ||
+                                chosen == UI_ACTION_FONT_ZOOM_RESET) {
+                                menu_apply_zoom(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                                &content_columns, &content_rows, chosen);
+                                dirty = true;
+                            } else {
+                                (void)context_menu_push_action(&ui_config, chosen);
+                            }
                             /* zoom actions keep the menu open so they can be
                              * repeated without reopening it every step */
                             bool repeatable = chosen == UI_ACTION_FONT_ZOOM_IN ||
@@ -4590,6 +4620,11 @@ int niatemu_platform_run(int argc, char **argv)
                 bool alt = (event.key.mod & SDL_KMOD_ALT) != 0;
                 UiAction key_action = ui_config_action_for_key(&ui_config,
                     normalized_binding_key(event.key.key), ctrl, shift, alt);
+                if (getenv("NIATEMU_DEBUG_KEYS") != NULL) {
+                    fprintf(stderr, "key=%u mod=%u ctrl=%d shift=%d alt=%d action=%d\n",
+                            (unsigned)event.key.key, (unsigned)event.key.mod,
+                            (int)ctrl, (int)shift, (int)alt, (int)key_action);
+                }
                 if ((term_modes(terminal) & TERM_MODE_SCROLL_ON_KEYPRESS) != 0 && scroll_offset != 0) {
                     scroll_offset = 0;
                     dirty = true;
@@ -5301,7 +5336,12 @@ int niatemu_platform_run(int argc, char **argv)
                                           menu_action == UI_ACTION_FONT_ZOOM_OUT ||
                                           menu_action == UI_ACTION_FONT_ZOOM_RESET;
                         if (repeatable) context_menu.active = true;
-                        if (!context_menu_push_action(&ui_config, menu_action)) {
+                        if (menu_action == UI_ACTION_FONT_ZOOM_IN || menu_action == UI_ACTION_FONT_ZOOM_OUT ||
+                            menu_action == UI_ACTION_FONT_ZOOM_RESET) {
+                            menu_apply_zoom(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                            &content_columns, &content_rows, menu_action);
+                            dirty = true;
+                        } else if (!context_menu_push_action(&ui_config, menu_action)) {
                             /* no keybinding exists for this action: execute it
                              * directly instead of dropping the menu click */
                             if (menu_action == UI_ACTION_SETTINGS_TOGGLE) {
@@ -5369,8 +5409,13 @@ int niatemu_platform_run(int argc, char **argv)
                         bool repeatable = menu_action == UI_ACTION_FONT_ZOOM_IN ||
                                           menu_action == UI_ACTION_FONT_ZOOM_OUT ||
                                           menu_action == UI_ACTION_FONT_ZOOM_RESET;
-                        if (repeatable) context_menu.active = true;
-                        if (!context_menu_push_action(&ui_config, menu_action)) {
+                        if (repeatable) hamburger_menu.active = true;
+                        if (menu_action == UI_ACTION_FONT_ZOOM_IN || menu_action == UI_ACTION_FONT_ZOOM_OUT ||
+                            menu_action == UI_ACTION_FONT_ZOOM_RESET) {
+                            menu_apply_zoom(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                            &content_columns, &content_rows, menu_action);
+                            dirty = true;
+                        } else if (!context_menu_push_action(&ui_config, menu_action)) {
                             /* no keybinding exists for this action: execute it
                              * directly instead of dropping the menu click */
                             if (menu_action == UI_ACTION_SETTINGS_TOGGLE) {
@@ -5632,7 +5677,6 @@ int niatemu_platform_run(int argc, char **argv)
                 mouse_buttons &= ~(1u << event.button.button);
             } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
                 {
-                    int hover_cell_h = term_renderer_cell_height(renderer);
                     int hover_cell_w = term_renderer_cell_width(renderer);
                     int new_hover = -1;
                     if (event.motion.y < (float)g_strip_height_px) {
