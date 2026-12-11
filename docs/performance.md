@@ -136,3 +136,9 @@ input. Current status, all passing under ASan/UBSan:
 - GPU rendering is a deliberate non-goal: CPU pixman rendering is what
   keeps memory an order of magnitude below GPU terminals and removes the
   entire GL driver attack surface.
+- Text is rasterized with the fontconfig subpixel order: systems with
+  LCD subpixel rendering enabled (rgba=rgb/bgr) get per-channel coverage
+  compositing, systems without it keep the grayscale fast path. Both
+  modes composite glyph masks directly into the framebuffer with no
+  per-glyph allocation; output matches the generic pixman compositor
+  within one rounding step per channel.

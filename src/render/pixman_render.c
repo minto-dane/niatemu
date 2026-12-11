@@ -352,10 +352,10 @@ static void warm_font_fallback(TermRenderer *renderer)
         'a', 0x00e9, 0x3042, 0x6f22, 0x1f600,
     };
     for (size_t i = 0; i < sizeof(scalars) / sizeof(scalars[0]); i++) {
-        (void)fcft_rasterize_char_utf32(renderer->font, scalars[i], FCFT_SUBPIXEL_NONE);
+        (void)fcft_rasterize_char_utf32(renderer->font, scalars[i], FCFT_SUBPIXEL_DEFAULT);
     }
     static const uint32_t emoji_cluster[] = {0x1f469, 0x200d, 0x1f4bb};
-    (void)fcft_rasterize_grapheme_utf32(renderer->font, 3, emoji_cluster, FCFT_SUBPIXEL_NONE);
+    (void)fcft_rasterize_grapheme_utf32(renderer->font, 3, emoji_cluster, FCFT_SUBPIXEL_DEFAULT);
 }
 
 static void fill_cell(TermRenderer *renderer, int x, int y, int width, int height, pixman_color_t color)
@@ -455,11 +455,62 @@ static void composite_glyph_direct(TermRenderer *renderer, uint8_t fr, uint8_t f
                 unsigned or_ = (old >> 16u) & 0xffu;
                 unsigned og = (old >> 8u) & 0xffu;
                 unsigned ob = old & 0xffu;
-                unsigned nr = (fr * a + or_ * inv) / 255u;
-                unsigned ng = (fg_channel * a + og * inv) / 255u;
-                unsigned nb = (fb * a + ob * inv) / 255u;
-                unsigned na = a + (oa * inv) / 255u;
+                unsigned tr = fr * a + or_ * inv + 128u;
+                unsigned tg = fg_channel * a + og * inv + 128u;
+                unsigned tb = fb * a + ob * inv + 128u;
+                unsigned ta = a * 255u + oa * inv + 128u;
+                unsigned nr = (tr + (tr >> 8u)) >> 8u;
+                unsigned ng = (tg + (tg >> 8u)) >> 8u;
+                unsigned nb = (tb + (tb >> 8u)) >> 8u;
+                unsigned na = (ta + (ta >> 8u)) >> 8u;
                 pixel[column] = ((uint32_t)na << 24u) | ((uint32_t)nr << 16u) |
+                                ((uint32_t)ng << 8u) | (uint32_t)nb;
+            }
+        }
+    }
+}
+
+/* LCD subpixel variant of the direct compositor: the mask carries per-channel
+   coverage in its r/g/b bytes (fcft marks it component-alpha). blending each
+   channel with its own coverage is mathematically the same operation
+   PIXMAN_OP_OVER performs with a component-alpha mask. the terminal surface
+   is opaque, so the destination alpha stays at maximum. */
+static void composite_glyph_direct_lcd(TermRenderer *renderer, uint8_t fr, uint8_t fg_channel, uint8_t fb,
+                                       pixman_image_t *mask, int dx, int dy)
+{
+    uint32_t *bits = (uint32_t *)pixman_image_get_data(mask);
+    int stride = pixman_image_get_stride(mask) / 4;
+    int width = pixman_image_get_width(mask);
+    int height = pixman_image_get_height(mask);
+    int src_x = 0;
+    int src_y = 0;
+    if (dx < 0) { src_x = -dx; width += dx; dx = 0; }
+    if (dy < 0) { src_y = -dy; height += dy; dy = 0; }
+    if (dx + width > renderer->width) width = renderer->width - dx;
+    if (dy + height > renderer->height) height = renderer->height - dy;
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    for (int row = 0; row < height; row++) {
+        const uint32_t *coverage = bits + (size_t)(src_y + row) * (size_t)stride + (size_t)src_x;
+        uint32_t *pixel = renderer->pixels + (size_t)(dy + row) * (size_t)renderer->width + (size_t)dx;
+        for (int column = 0; column < width; column++) {
+            uint32_t cov = coverage[column];
+            if (cov != 0) {
+                unsigned cr = (cov >> 16u) & 0xffu;
+                unsigned cg = (cov >> 8u) & 0xffu;
+                unsigned cb = cov & 0xffu;
+                uint32_t old = pixel[column];
+                unsigned or_ = (old >> 16u) & 0xffu;
+                unsigned og = (old >> 8u) & 0xffu;
+                unsigned ob = old & 0xffu;
+                unsigned tr = fr * cr + or_ * (255u - cr) + 128u;
+                unsigned tg = fg_channel * cg + og * (255u - cg) + 128u;
+                unsigned tb = fb * cb + ob * (255u - cb) + 128u;
+                unsigned nr = (tr + (tr >> 8u)) >> 8u;
+                unsigned ng = (tg + (tg >> 8u)) >> 8u;
+                unsigned nb = (tb + (tb >> 8u)) >> 8u;
+                pixel[column] = 0xff000000u | ((uint32_t)nr << 16u) |
                                 ((uint32_t)ng << 8u) | (uint32_t)nb;
             }
         }
@@ -488,12 +539,21 @@ static void composite_glyph(TermRenderer *renderer, pixman_color_t foreground,
     }
     int dest_x = x + renderer->origin_x + glyph->x;
     int dest_y = y + renderer->origin_y + renderer->baseline - glyph->y;
-    if (pixman_image_get_format(glyph->pix) == PIXMAN_a8) {
+    pixman_format_code_t mask_format = pixman_image_get_format(glyph->pix);
+    if (mask_format == PIXMAN_a8) {
         composite_glyph_direct(renderer,
                                (uint8_t)(foreground.red / 257u),
                                (uint8_t)(foreground.green / 257u),
                                (uint8_t)(foreground.blue / 257u),
                                glyph->pix, dest_x, dest_y);
+        return;
+    }
+    if (mask_format == PIXMAN_x8r8g8b8 && pixman_image_get_component_alpha(glyph->pix)) {
+        composite_glyph_direct_lcd(renderer,
+                                   (uint8_t)(foreground.red / 257u),
+                                   (uint8_t)(foreground.green / 257u),
+                                   (uint8_t)(foreground.blue / 257u),
+                                   glyph->pix, dest_x, dest_y);
         return;
     }
     pixman_image_t *fg = pixman_image_create_solid_fill(&foreground);
@@ -526,12 +586,12 @@ static void draw_cell_text(TermRenderer *renderer, const TermTerminal *terminal,
     struct fcft_font *font = font_for_attrs(renderer, cell->attrs);
     if (scalar_count == 1) {
         composite_glyph(renderer, foreground,
-                        fcft_rasterize_char_utf32(font, scalars[0], FCFT_SUBPIXEL_NONE), x, y);
+                        fcft_rasterize_char_utf32(font, scalars[0], FCFT_SUBPIXEL_DEFAULT), x, y);
         return;
     }
 
     const struct fcft_grapheme *grapheme = fcft_rasterize_grapheme_utf32(
-        font, scalar_count, scalars, FCFT_SUBPIXEL_NONE);
+        font, scalar_count, scalars, FCFT_SUBPIXEL_DEFAULT);
     if (grapheme != NULL && grapheme->count != 0) {
         int pen_x = x;
         for (size_t i = 0; i < grapheme->count; i++) {
@@ -550,12 +610,12 @@ static void draw_cell_text(TermRenderer *renderer, const TermTerminal *terminal,
     }
 
     composite_glyph(renderer, foreground,
-                    fcft_rasterize_char_utf32(font, scalars[0], FCFT_SUBPIXEL_NONE), x, y);
+                    fcft_rasterize_char_utf32(font, scalars[0], FCFT_SUBPIXEL_DEFAULT), x, y);
     for (size_t i = 1; i < scalar_count; i++) {
         if (term_unicode_width(scalars[i]) != 0) {
             continue;
         }
-        const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(font, scalars[i], FCFT_SUBPIXEL_NONE);
+        const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(font, scalars[i], FCFT_SUBPIXEL_DEFAULT);
         int combining_x = x + (glyph != NULL && glyph->x >= 0 ? renderer->cell_width : 0);
         composite_glyph(renderer, foreground, glyph, combining_x, y);
     }
@@ -609,7 +669,7 @@ static void draw_ascii_text_run(TermRenderer *renderer, const TermTerminal *term
         run = renderer->run_cache[slot].run;
         cached = true;
     } else {
-        run = fcft_rasterize_text_run_utf32(font, count, scalars, FCFT_SUBPIXEL_NONE);
+        run = fcft_rasterize_text_run_utf32(font, count, scalars, FCFT_SUBPIXEL_DEFAULT);
         if (run == NULL) {
             for (size_t index = 0; index < count; index++) {
                 int x = (int)(first_column + (uint16_t)index) * renderer->cell_width;
@@ -755,7 +815,7 @@ void term_renderer_draw_text(TermRenderer *renderer, int x, int y, const char *t
     if (count == 0) return;
     pixman_color_t foreground = rgb_color(red, green, blue);
     int pen_x = x;
-    struct fcft_text_run *run = fcft_rasterize_text_run_utf32(renderer->font, count, scalars, FCFT_SUBPIXEL_NONE);
+    struct fcft_text_run *run = fcft_rasterize_text_run_utf32(renderer->font, count, scalars, FCFT_SUBPIXEL_DEFAULT);
     if (run != NULL) {
         for (size_t i = 0; i < run->count; i++) {
             const struct fcft_glyph *glyph = run->glyphs[i];
@@ -765,7 +825,7 @@ void term_renderer_draw_text(TermRenderer *renderer, int x, int y, const char *t
         fcft_text_run_destroy(run);
     } else {
         for (size_t i = 0; i < count; i++) {
-            const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(renderer->font, scalars[i], FCFT_SUBPIXEL_NONE);
+            const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(renderer->font, scalars[i], FCFT_SUBPIXEL_DEFAULT);
             composite_glyph(renderer, foreground, glyph, pen_x, y);
             pen_x += glyph != NULL && glyph->advance.x > 0 ? glyph->advance.x : renderer->cell_width;
         }
@@ -793,7 +853,7 @@ void term_renderer_draw_preedit(TermRenderer *renderer, int x, int y, const char
         return;
     }
 
-    struct fcft_text_run *run = fcft_rasterize_text_run_utf32(renderer->font, count, scalars, FCFT_SUBPIXEL_NONE);
+    struct fcft_text_run *run = fcft_rasterize_text_run_utf32(renderer->font, count, scalars, FCFT_SUBPIXEL_DEFAULT);
     pixman_color_t foreground = rgb_color(0xff, 0xff, 0xff);
     pixman_color_t background = rgb_color(0x30, 0x40, 0x68);
     int advance_total = 0;
@@ -815,7 +875,7 @@ void term_renderer_draw_preedit(TermRenderer *renderer, int x, int y, const char
         fcft_text_run_destroy(run);
     } else {
         for (size_t i = 0; i < count; i++) {
-            const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(renderer->font, scalars[i], FCFT_SUBPIXEL_NONE);
+            const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(renderer->font, scalars[i], FCFT_SUBPIXEL_DEFAULT);
             composite_glyph(renderer, foreground, glyph, pen_x, y);
             pen_x += glyph != NULL && glyph->advance.x > 0 ? glyph->advance.x : renderer->cell_width;
         }
