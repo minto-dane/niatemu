@@ -15,7 +15,7 @@ The dependency setup script also downloads and hash-checks `tla2tools.jar`. CBMC
 
 ## Behavior-level checks currently enabled
 
-- `termcore behavior`: public terminal behavior including printable text, line wrapping, CSI/SGR behavior, scrollback order, alternate screen state and mode-1046 alternate-screen permission behavior, exact mouse encodings, output-queue overflow signaling, untrusted OSC consumption, resize clamping, bottom-preserving vertical resize, horizontal logical-line reflow across scrollback and the visible screen, wide UTF-8 cells, invalid UTF-8 replacement, grapheme references, and absolute scrollback-line extraction, rendition/origin/charset cursor save-restore, locking/single-shift charset behavior, real-GUI extended keypad/special-key encoding, XTSAVE/XTRESTORE/DECRQM behavior and mode-66 keypad behavior and real-GUI mode-67 backarrow behavior and KAM/LNM behavior and real-GUI mode-1037 Delete behavior and bell window modes and select-to-clipboard mode and XTMARGINS behavior and read-only Unicode width mode reports and DECRQDE/DECREQTPARM reports and DECTABSR reporting and DECRQCRA checksums and DECSCPP column selection and XTREPORTSGR behavior and palette color stack behavior and OSC 133 prompt marks, desktop notifications and persistent scrollback history, and real-GUI tab creation/switching/close behavior, workspace session save/restore, OSC 7 working-directory handling, and ligature-shaped rendering, and real-GUI vi-mode keyboard selection and color-scheme query behavior and configurable keybinding behavior, URL-hint overlay behavior, Kitty keyboard control/event behavior, and restorable-scrollback selection behavior, fullscreen toggling, and command-output copying and search navigation, left/right-margin wrapping and editing behavior, wrapped-line copy/reverse-wrap behavior, horizontal column shifting, DEC column insert/delete/index operations, protected selective erasure, ED3 scrollback clearing, selective/complete SGR stack push-pop, and rectangular erase/fill/copy/selective-erase/stream/exact-attribute operations, and xterm-byte-compatible DECRQSS state reporting, and bounded safe-scheme OSC 8 hyperlink metadata, and REP repetition including grapheme clusters, and HPA/HPR/VPA/VPR aliases, and bounded strict-base64/UTF-8 OSC 52 write requests, capability-scoped device-attribute responses, text-area/title reporting, and bounded title-stack push/pop/direct-slot behavior, dynamic palette/default-color set/query/reset behavior, and real-GUI dynamic-color pixel verification, and permission-gated DECCOLM core/window/PTY resizing, and reverse-video renderer invalidation, and dynamic cursor-color rendering, and real-GUI alternate-scroll key encoding, and synchronized-output mode state/completion semantics, plus SGR-21/overline/faint rendition behavior and real-GUI blink phase behavior plus private-mode-12 cursor-blink control, with framebuffer-level evidence.
+- `termcore behavior`: public terminal behavior across the full feature surface — text/wrapping/width/graphemes, CSI/SGR/modes, scrollback/reflow/resize, alternate screen, mouse/paste/focus protocols, key encoding (modifyOtherKeys/XTFMTKEYS/kitty keyboard/keypad modes), charset/shift locking, tabs/splits/workspace, search/selection/vi-mode/URL hints, hyperlinks, notifications/prompt marks/command output, margins/rectangles/protected erasure, DECRQSS-family reporting, palette stacks, and tab drag-reorder/detach/merge — exact enumeration lives in the test source.
 - `renderer observable output`: real pixman/fcft rendering. Cached and invalidated rendering must be pixel-identical, a newly written cell must change pixels, and preedit output must change pixels.
 - `sandbox blocks new filesystem access`: a separate process enters the same production Linux seccomp filter used by the GUI, then proves `openat` and `execve` are denied before exiting with a deliberate nonzero witness status.
 - `CBMC UTF-8 semantics and mutant detection`: bounded model checking of the production UTF-8 encode/decode code for the stated scalar roundtrip and output-range properties. The harness intentionally corrupts canonicalization in a temporary copy and requires CBMC to reject that mutant, proving the check can fail.
@@ -31,14 +31,14 @@ Manual GUI evidence on Linux/X11 additionally checked typed shell input/output, 
 
 The current formal verification is foundational, not complete.
 
-- CBMC currently covers only bounded UTF-8 encode/decode properties in `src/core/unicode.c`. It does not cover the parser, terminal grid, allocator use, threads, FFI, SDL, fonts, or PTY lifecycle.
+- CBMC covers bounded UTF-8 encode/decode/reject properties in `src/core/unicode.c` plus parser+grid+resize harnesses (15232 assertions). It does not cover unbounded executions, allocator use beyond harness bounds, threads, FFI, SDL, fonts, or PTY lifecycle.
 - The TLA+ model covers the abstract ordering and bounded-capacity discipline of the PTY stream. It is not a proof of the C memory layout, atomic operations, Linux memory ordering, or thread implementation.
 - Both checks are meaningful because their scripts require mutant detection, but passing them must never be described as proof that the terminal is bug-free.
 
 ## Platform status
 
 - Linux/X11 is the primary low-memory path. SDL framebuffer acceleration is explicitly disabled so the pixman framebuffer is presented through the X11 window framebuffer without loading Mesa/libLLVM.
-- Linux/Wayland starts successfully through SDL using Weston headless smoke coverage. Because SDL does not provide a Wayland software-window framebuffer path, the current Wayland fallback uses SDL's accelerated renderer. On the headless VM this loads the software GL stack and raises RSS substantially; this is measured evidence, not acceptance of that memory cost as final.
+- Linux/Wayland presents through the wl_shm window framebuffer supplied by the local SDL patch (`patches/sdl-wayland-shm-framebuffer.patch`), so no GL driver stack is loaded and memory matches the X11 path (~22.7MB total RSS, ~10MB private dirty, measured in weston). Rendering, keyboard input, and Japanese IME conversion were verified live in a nested weston session; see `docs/ime-testing.md`.
 - FreeBSD has a conditional Capsicum entry point, but FreeBSD build/runtime behavior remains unverified until a real FreeBSD machine or VM is available.
 
 ## Test quality rules
@@ -52,7 +52,7 @@ The current formal verification is foundational, not complete.
 ## Known unverified or incomplete behavior
 
 - Complete xterm/VT compatibility, including every private mode. `modifyOtherKeys` modes, format selection, ignore subparameters, state queries, cursor/function-key modes -1 through 4, and keypad/modifier/special-key extended mode 4 are implemented, but non-extended keypad/modifier/special-key legacy keyboard interactions, XKB edge cases, some rare XKB edge cases remain incomplete.
-- End-to-end behavior with a real ibus/fcitx IME daemon.
+- X11/XIM input-method path (environmentally untestable here; wayland+ibus path is verified).
 - Complex-script shaping correctness beyond smoke-level pixel-change evidence.
 - Selection identity across insert/delete-line operations inside arbitrary scroll regions. Selection now uses logical scrollback/screen positions and survives ordinary scrolling, including scrollback eviction adjustment, but resize still invalidates it and arbitrary scroll-region row motion is not yet tracked.
 - FreeBSD Capsicum behavior and platform-specific PTY semantics.
@@ -66,16 +66,21 @@ GUI integration tests select windows by `_NET_WM_PID` matching the exact spawned
 
 Workspace autosave handles shell-initiated shutdown before tab teardown and does not overwrite that snapshot with empty state during final cleanup. The real GUI test injects EOF through the remote-control channel rather than using a closing-window keyboard chord, avoiding a harness artifact where modifier release events can be lost while the window disappears.
 
-## IME verification status (honest boundary)
+## IME verification status
 
-The IME pipeline (SDL text editing/candidate events, preedit rendering, commit delivery to the PTY) is implemented, but end-to-end daemon verification is currently harness-blocked rather than verified. Root-cause analysis performed, in order:
+End-to-end verified 2026-12-11 on wayland with ibus-mozc in nested weston:
+live conversion preedit rendering, candidate window interaction, and commit
+delivery to the shell were all confirmed with screenshot evidence (typing
+`nihongo` produced inline preedit and the candidates 日本語/日本語字幕/日本語版;
+Enter committed the converted text to the shell). The full recipe is in
+`docs/ime-testing.md`. Verification of this path also exposed and fixed a real
+bug: without `SDL_HINT_IME_IMPLEMENTED_UI`, SDL advertises only IBUS_CAP_FOCUS
+to ibus and preedit events never reach the application.
 
-1. ibus+anthy installed, daemon running with anthy engine, address file present.
-2. SDL connects to dbus successfully before sandbox entry; seccomp allows sendmsg/recvmsg.
-3. SDL3 source inspection: on X11, SDL does not use ibus-over-dbus at all (that path is Wayland-only); X11 input methods go through XIM. ibus was correctly restarted with its XIM server (`--xim`).
-4. Differential control experiment: xterm — the reference XIM client — given the same daemon and the same xdotool-generated keystrokes also produces raw unconverted ASCII, with no preedit.
-
-Since xterm fails identically, the blocker is in the test harness, not in niatemu or SDL: input methods do not process synthetic XTEST key events the way xdotool generates them, so no end-to-end IME verification is possible with synthetic input in this environment. This is explicitly NOT claimed as verified functionality. Manual verification on a real desktop session with a physical keyboard remains open work; the preedit/commit rendering paths are implemented and exercised only through synthetic SDL event injection, not through a live input method daemon.
+Not verified: the X11/XIM path. In this environment ibus's XIM server does
+not process keystrokes even for xterm (the reference XIM client), so the
+blocker is environmental rather than application behavior. The wayland+dbus
+path above is the mainstream Japanese input stack on modern Linux desktops.
 
 ## Binary hardening (2025-12-10)
 

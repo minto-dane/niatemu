@@ -45,7 +45,7 @@ Sources reviewed: [WezTerm features](https://wezterm.org/features.html), [WezTer
 | runtime contrast control | adjustable contrast at runtime appears in wezterm/kitty | implemented: keybindable action plus context menu item cycles minimum contrast 1.0/4.5/7.0 live | done-basic |
 | underline color SGR 58/59 | kitty/wezterm render colored underlines | parse-accurate consumption implemented (no attribute leak); rendering deliberately absent: third color per cell costs +20% memory for near-zero real-world use | intentional non-goal |
 | XTGETTCAP | xterm capability queries used by applications | implemented: TN/colors/RGB with hex-encoded replies, correct failure responses | done-core |
-| IME | expected in modern desktop terminals | SDL IME pipeline implemented, daemon end-to-end unverified | partial |
+| IME | expected in modern desktop terminals | implemented and verified end-to-end with ibus-mozc on wayland (preedit/candidates/commit); X11/XIM path untestable in this environment | done-core |
 | serial ports | rare in modern terminals; present in some embedded-focused ones | serial device transport implemented (`serial_device=/dev/ttyUSB0:baud` in config): broker-mediated open, raw termios, configurable baud, full-duplex verified end-to-end | done-core |
 | remote SSH/multiplexer domains | WezTerm, kitty remote-control ecosystem | opt-in local Unix-socket remote control implemented; SSH intentionally out of scope (runs as shell command like alacritty/foot); workspace persistence covers multiplexer restoration | partial |
 | GPU rendering | Ghostty, kitty, Alacritty, WezTerm | deliberately absent: CPU pixman chosen for memory/security | intentional non-goal initially |

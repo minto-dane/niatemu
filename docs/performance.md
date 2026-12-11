@@ -62,7 +62,7 @@ The wide spread is retained rather than hidden; shared-machine frequency/noise r
 
 ## 2026-12-09 presentation-path memory observation
 
-With `SDL_FRAMEBUFFER_ACCELERATION=0`, the X11 pixman framebuffer path remained at about 15.8 MiB RSS and two threads even when linked against an SDL build that contains OpenGL support. The Wayland fallback cannot use an SDL software window framebuffer because SDL's Wayland backend does not implement one; on this VM it initializes the accelerated renderer and, under headless Weston/software GL, reached about 109 MiB RSS with driver helper threads. This is a platform dependency cost rather than terminal-core allocation, but it is a significant unresolved memory regression for Wayland.
+With `SDL_FRAMEBUFFER_ACCELERATION=0`, the X11 pixman framebuffer path remained at about 15.8 MiB RSS and two threads even when linked against an SDL build that contains OpenGL support. The Wayland cost described below was resolved on 2026-12-10: the local `patches/sdl-wayland-shm-framebuffer.patch` adds a wl_shm window framebuffer to SDL's Wayland backend, so no GL stack is loaded. Measured in nested weston: 22.7 MiB total RSS / 10 MiB private dirty — parity with X11 (22.6 MiB / 7.5 MiB), versus 114 MiB / 38 MiB for the previous llvmpipe GL fallback. Historical note: before the patch, the Wayland fallback initialized the accelerated renderer and reached about 109 MiB RSS with driver helper threads.
 
 ## 2026-12-09 scroll hot-path regression repair
 
@@ -157,3 +157,21 @@ All 10 passed with no crash, hang, or sanitizer error:
 | 2MB garbage in 4x2 terminal | PASS | 0.07s |
 | DCS/sixel torture x200 | PASS | 0.01s |
 | control-character soup x30k | PASS | 0.04s |
+
+## 2026-12-10 large-grid rendering optimization
+
+Profiled the 16K-class redraw path (1920x576 cells) with perf: HarfBuzz
+re-shaped every row on every frame, dominating cost. Caching shaped text
+runs by content hash plus direct glyph alpha blending reduced a full-grid
+redraw from 1.494s to 0.184s (~8x). Steady-state frames are unchanged
+(~6us unchanged-frame cost). Ligature/renderer tests confirm pixel-level
+output is unchanged.
+
+## 2026-12-10 dynamic backing store
+
+Grid memory is allocated at the initial size and grown on resize instead
+of being pre-allocated at maximum size; the maximum rose to 2048x1024
+cells (covers 16K at 1920x576). Small windows keep the ~2MiB core RSS
+while a full 16K grid measures 66MiB — memory proportional to actual use.
+Had the maximum simply been raised under pre-allocation, every window
+would have paid 84MiB+ regardless of size.
