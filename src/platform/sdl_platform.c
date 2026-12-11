@@ -3598,6 +3598,8 @@ static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRender
 /* menu zoom must not depend on keybindings: a config file with any custom
    keybind= line replaces the default binding set, which would otherwise make
    menu zoom clicks dead. execute the size change directly. */
+static unsigned g_initial_font_size = 0;
+
 static void menu_apply_zoom(SDL_Window *window, Presenter *presenter, TermRenderer **renderer_slot,
                             UiConfig *ui_config, TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
                             TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
@@ -3607,7 +3609,7 @@ static void menu_apply_zoom(SDL_Window *window, Presenter *presenter, TermRender
     unsigned new_size = ui_config->font_size;
     if (action == UI_ACTION_FONT_ZOOM_IN) new_size++;
     else if (action == UI_ACTION_FONT_ZOOM_OUT) new_size--;
-    else new_size = 14;
+    else new_size = g_initial_font_size != 0 ? g_initial_font_size : 14;
     (void)apply_font_size(window, presenter, renderer_slot, ui_config, sessions, tabs,
                           content_columns, content_rows, new_size);
 }
@@ -4239,6 +4241,7 @@ int niatemu_platform_run(int argc, char **argv)
     uint16_t content_rows = cfg_initial_rows;
     sync_all_tab_layouts(tabs, sessions, content_columns, content_rows);
 
+    if (g_initial_font_size == 0) g_initial_font_size = ui_config.font_size;
     bool running = true;
     uint64_t last_heap_trim_ms = SDL_GetTicks();
     bool dirty = true;
@@ -5004,7 +5007,7 @@ int niatemu_platform_run(int argc, char **argv)
                     unsigned new_size = ui_config.font_size;
                     if (key_action == UI_ACTION_FONT_ZOOM_IN) new_size++;
                     else if (key_action == UI_ACTION_FONT_ZOOM_OUT) new_size--;
-                    else new_size = 14;
+                    else new_size = g_initial_font_size != 0 ? g_initial_font_size : 14;
                     if (!apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs, &content_columns, &content_rows, new_size)) {
                         fprintf(stderr, "failed to change terminal font size\n");
                     }

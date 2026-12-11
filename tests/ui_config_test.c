@@ -30,10 +30,15 @@ int main(void)
     CHECK(config.scrollback_lines == 4321);
     CHECK(config.bell_mode == UI_BELL_NONE);
     CHECK(config.osc52_mode == UI_OSC52_ENABLED);
-    CHECK(config.keybinding_count == 1);
+    /* merge semantics: the custom binding is added on top of the defaults,
+       not a replacement of the whole table (the old wipe behavior made every
+       default shortcut — and every menu entry dispatching through it — dead
+       for any user with a single keybind= line) */
+    CHECK(config.keybinding_count == 37);
     CHECK(ui_config_action_for_key(&config, 'q', true, false, true) == UI_ACTION_CLOSE_TAB);
     CHECK(ui_config_action_for_key(&config, 'q', true, true, true) == UI_ACTION_NONE);
-    CHECK(ui_config_action_for_key(&config, 'w', true, true, false) == UI_ACTION_NONE);
+    CHECK(ui_config_action_for_key(&config, 'w', true, true, false) == UI_ACTION_CLOSE_TAB);
+    CHECK(ui_config_action_for_key(&config, '=', true, true, false) == UI_ACTION_FONT_ZOOM_IN);
 
     file = fopen(invalid_path, "we");
     CHECK(file != NULL);

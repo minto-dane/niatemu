@@ -460,16 +460,28 @@ bool ui_config_load_file(UiConfig *config, const char *path)
                 memcpy(parsed.pager, value, strlen(value) + 1u);
             }
         } else if (strcmp(key, "keybind") == 0) {
-            static const unsigned first_custom_marker = 36u;
-            if (parsed.keybinding_count == first_custom_marker &&
-                parsed.keybindings[0].action == UI_ACTION_VI_TOGGLE) {
-                parsed.keybinding_count = 0;
-            }
-            valid = parsed.keybinding_count < UI_MAX_KEYBINDINGS;
+            /* merge semantics: a custom binding overrides the default bound to
+               the same key+modifiers and is appended otherwise. wiping the
+               defaults here used to make every menu entry dead — menu actions
+               partially dispatch through the binding table — and stripped
+               users of dozens of shortcuts they never asked to remove. */
+            valid = true;
+            UiKeyBinding binding = {0};
+            valid = parse_keybinding(value, &binding);
             if (valid) {
-                UiKeyBinding binding = {0};
-                valid = parse_keybinding(value, &binding);
-                if (valid) parsed.keybindings[parsed.keybinding_count++] = binding;
+                bool replaced = false;
+                for (unsigned index = 0; index < parsed.keybinding_count; index++) {
+                    if (parsed.keybindings[index].key == binding.key &&
+                        parsed.keybindings[index].modifiers == binding.modifiers) {
+                        parsed.keybindings[index] = binding;
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced) {
+                    valid = parsed.keybinding_count < UI_MAX_KEYBINDINGS;
+                    if (valid) parsed.keybindings[parsed.keybinding_count++] = binding;
+                }
             }
         } else if (strcmp(key, "copy_on_select") == 0) {
             if (strcmp(value, "enabled") == 0) parsed.copy_on_select = true;
