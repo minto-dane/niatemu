@@ -13,3 +13,4 @@ verification/coq/*.vok
 .frama-c/
 *.plist
 niatemu_*.deb
+verification/fuzz/seed_corpus
