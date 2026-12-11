@@ -8,6 +8,8 @@ project('niatemu', 'c',
     'b_ndebug=if-release',
   ],
 )
+add_project_arguments('-DNIATEMU_VERSION="' + meson.project_version() + '"', language: 'c')
+
 
 cc = meson.get_compiler('c')
 

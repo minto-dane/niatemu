@@ -3490,7 +3490,7 @@ int niatemu_platform_run(int argc, char **argv)
 {
     for (int argi = 1; argi < argc; argi++) {
         if (strcmp(argv[argi], "--version") == 0) {
-            (void)printf("niatemu 0.1.0\n");
+            (void)printf("niatemu %s\n", NIATEMU_VERSION);
             return 0;
         }
         if (strcmp(argv[argi], "--help") == 0) {
