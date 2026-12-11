@@ -682,36 +682,41 @@ void term_renderer_fill_rounded_rect(TermRenderer *renderer, int x, int y, int w
     if (radius < 0) radius = 0;
     if (radius * 2 > width) radius = width / 2;
     if (radius * 2 > height) radius = height / 2;
-    unsigned inverse = 255u - alpha;
+    /* Antialiased corners: pixels near the arc boundary are blended by their
+     * coverage, approximated from the signed distance between the pixel
+     * center and the ideal circle edge (half-pixel linear ramp). Without
+     * this the rounded corners showed a hard staircase. */
     for (int row = 0; row < height; row++) {
-        int inset = 0;
-        if (row < radius) {
-            int dy = radius - row;
-            int dy2 = dy * dy;
-            int r2 = radius * radius;
-            while (inset < radius && (radius - inset) * (radius - inset) + dy2 > r2) inset++;
-        } else if (row >= height - radius) {
-            int dy = row - (height - radius) + 1;
-            int dy2 = dy * dy;
-            int r2 = radius * radius;
-            while (inset < radius && (radius - inset) * (radius - inset) + dy2 > r2) inset++;
-        }
         int py = y + row;
         if (py < 0 || py >= renderer->height) continue;
-        int x0 = x + inset;
-        int x1 = x + width - inset;
-        if (x0 < 0) x0 = 0;
-        if (x1 > renderer->width) x1 = renderer->width;
-        if (x0 >= x1) continue;
-        uint32_t *pixel = renderer->pixels + (size_t)py * (size_t)renderer->width + x0;
-        for (int column = x0; column < x1; column++, pixel++) {
+        int x0 = x > 0 ? x : 0;
+        int x1 = x + width < renderer->width ? x + width : renderer->width;
+        for (int column = x0; column < x1; column++) {
+            double coverage = 1.0;
+            /* corner test: nearest corner center coordinates */
+            int cxr = column - x;      /* position within rect, x */
+            int cyr = row;             /* position within rect, y */
+            int corner_x = cxr < radius ? radius : (cxr >= width - radius ? width - radius : -1);
+            int corner_y = cyr < radius ? radius : (cyr >= height - radius ? height - radius : -1);
+            if (corner_x >= 0 && corner_y >= 0) {
+                double dx = (double)corner_x - ((double)cxr + 0.5);
+                double dy = (double)corner_y - ((double)cyr + 0.5);
+                double dist = sqrt(dx * dx + dy * dy);
+                double edge = (double)radius + 0.5 - dist;
+                if (edge <= 0.0) continue;
+                coverage = edge >= 1.0 ? 1.0 : edge;
+            }
+            uint32_t *pixel = renderer->pixels + (size_t)py * (size_t)renderer->width + (size_t)column;
+            unsigned eff_alpha = (unsigned)((double)alpha * coverage + 0.5);
+            if (eff_alpha == 0) continue;
+            unsigned inverse = 255u - eff_alpha;
             uint32_t old = *pixel;
             unsigned old_r = (old >> 16) & 0xffu;
             unsigned old_g = (old >> 8) & 0xffu;
             unsigned old_b = old & 0xffu;
-            unsigned out_r = ((unsigned)red * alpha + old_r * inverse) / 255u;
-            unsigned out_g = ((unsigned)green * alpha + old_g * inverse) / 255u;
-            unsigned out_b = ((unsigned)blue * alpha + old_b * inverse) / 255u;
+            unsigned out_r = ((unsigned)red * eff_alpha + old_r * inverse) / 255u;
+            unsigned out_g = ((unsigned)green * eff_alpha + old_g * inverse) / 255u;
+            unsigned out_b = ((unsigned)blue * eff_alpha + old_b * inverse) / 255u;
             *pixel = 0xff000000u | ((uint32_t)out_r << 16) | ((uint32_t)out_g << 8) | (uint32_t)out_b;
         }
     }
