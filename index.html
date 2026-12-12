@@ -1,0 +1,12 @@
+<!doctype html><meta charset=utf-8><title>niatemu APT repository</title>
+<body style="font-family:sans-serif;max-width:44em;margin:3em auto;line-height:1.6">
+<h1>niatemu APT repository</h1>
+<p>Debian 13 / Ubuntu (amd64). One-time setup:</p>
+<pre style="background:#222;color:#eee;padding:1em;border-radius:6px">curl -fsSL https://minto-dane.github.io/niatemu/niatemu-archive-key.asc \
+  | sudo gpg --dearmor -o /usr/share/keyrings/niatemu-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/niatemu-archive-keyring.gpg] https://minto-dane.github.io/niatemu/ stable main" \
+  | sudo tee /etc/apt/sources.list.d/niatemu.list</pre>
+<p>Then:</p>
+<pre style="background:#222;color:#eee;padding:1em;border-radius:6px">sudo apt update
+sudo apt install niatemu</pre>
+<p>Updates arrive through <code>apt upgrade</code> like any other package.</p>
