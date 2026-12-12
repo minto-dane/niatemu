@@ -3239,14 +3239,14 @@ static void draw_action_menu(TermRenderer *renderer, const UiConfig *ui_config,
         int item_y = menu_y + visible_y;
         if (HAMBURGER_ITEMS[index].label == NULL) {
             int line_y = item_y + HAMBURGER_SEPARATOR_HEIGHT / 2;
-            term_renderer_blend_rect(renderer, menu_x + 12, line_y, menu_width - 24, 1, UI_SEPARATOR_COLOR, 255);
+            term_renderer_blend_rect(renderer, menu_x + 12, line_y, menu_width - 24, 1, CHROME_SEPARATOR, 255);
             continue;
         }
         bool hovered = (int)index == hover;
         if (hovered) {
             term_renderer_fill_rounded_rect(renderer, menu_x + 5, item_y + 1,
                                             menu_width - 10, HAMBURGER_ITEM_HEIGHT - 2, 6,
-                                            UI_ACCENT_COLOR, 255);
+                                            CHROME_ACCENT, 255);
         }
         int text_x = menu_x + 5 + HAMBURGER_ITEM_HPADDING;
         int text_y = item_y + (HAMBURGER_ITEM_HEIGHT - cell_height) / 2;
@@ -3267,22 +3267,29 @@ static void draw_action_menu(TermRenderer *renderer, const UiConfig *ui_config,
                 if (len + 4 < sizeof(label)) memcpy(label + len, "\xe2\x80\xa6", 4);
             }
         }
-        term_renderer_draw_text(renderer, text_x, text_y, label,
-                                hovered ? 255 : 226, hovered ? 255 : 229, hovered ? 255 : 236);
+        if (hovered) {
+            term_renderer_draw_text(renderer, text_x, text_y, label, CHROME_ACCENT_TEXT);
+        } else {
+            term_renderer_draw_text(renderer, text_x, text_y, label, CHROME_TEXT_PRIMARY);
+        }
         if (keyhint[0] != '\0') {
-            term_renderer_draw_text(renderer, menu_x + menu_width - HAMBURGER_ITEM_HPADDING - hint_width - 5,
-                                    text_y, keyhint,
-                                    hovered ? 215 : 148, hovered ? 218 : 154, hovered ? 228 : 170);
+            if (hovered) {
+                term_renderer_draw_text(renderer, menu_x + menu_width - HAMBURGER_ITEM_HPADDING - hint_width - 5,
+                                        text_y, keyhint, CHROME_ACCENT_TEXT);
+            } else {
+                term_renderer_draw_text(renderer, menu_x + menu_width - HAMBURGER_ITEM_HPADDING - hint_width - 5,
+                                        text_y, keyhint, CHROME_TEXT_SECONDARY);
+            }
         }
     }
     if (scroll > 0) {
         term_renderer_draw_text(renderer, menu_x + menu_width - 18, menu_y + 1, "\xe2\x96\xb2",
-                                UI_TEXT_SECONDARY);
+                                CHROME_TEXT_SECONDARY);
     }
     if (menu_more_below(scroll, panel_height)) {
         term_renderer_draw_text(renderer, menu_x + menu_width - 18,
                                 menu_y + panel_height - cell_height - 2, "\xe2\x96\xbc",
-                                UI_TEXT_SECONDARY);
+                                CHROME_TEXT_SECONDARY);
     }
 }
 
@@ -3480,7 +3487,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         if (progress_state != 3) {
             filled = (int)((uint64_t)width * progress_value / 100u);
         }
-        term_renderer_blend_rect(renderer, 0, bar_y, width, bar_height, 40, 42, 52, 200);
+        term_renderer_blend_rect(renderer, 0, bar_y, width, bar_height, CHROME_STRIP_BG, 200);
         term_renderer_blend_rect(renderer, 0, bar_y, filled, bar_height,
                                  red, green, blue, progress_state == 3 ? 150 : 255);
     }
@@ -3491,10 +3498,10 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         int fw = term_renderer_pixel_width(renderer);
         int fh = term_renderer_pixel_height(renderer);
         int bt = 3;
-        term_renderer_blend_rect(renderer, 0, 0, fw, bt, 190, 200, 235, 130);
-        term_renderer_blend_rect(renderer, 0, fh - bt, fw, bt, 190, 200, 235, 130);
-        term_renderer_blend_rect(renderer, 0, 0, bt, fh, 190, 200, 235, 130);
-        term_renderer_blend_rect(renderer, fw - bt, 0, bt, fh, 190, 200, 235, 130);
+        term_renderer_blend_rect(renderer, 0, 0, fw, bt, CHROME_ACCENT, 130);
+        term_renderer_blend_rect(renderer, 0, fh - bt, fw, bt, CHROME_ACCENT, 130);
+        term_renderer_blend_rect(renderer, 0, 0, bt, fh, CHROME_ACCENT, 130);
+        term_renderer_blend_rect(renderer, fw - bt, 0, bt, fh, CHROME_ACCENT, 130);
     }
     if (sessions[active_index].ui.close_confirm.active) {
         const char *label = tr("close terminal?");
@@ -3506,11 +3513,17 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         int panel_x = (term_renderer_pixel_width(renderer) - panel_width) / 2;
         int panel_y = term_renderer_pixel_height(renderer) / 3;
         term_renderer_draw_shadow_box(renderer, panel_x, panel_y, panel_width, panel_height, 8);
-        term_renderer_fill_rounded_rect(renderer, panel_x, panel_y, panel_width, panel_height, 8,
-                                        64, 38, 34, 245);
-        term_renderer_draw_text(renderer, panel_x + 14, panel_y + 6, label, 240, 170, 150);
+        if (g_chrome.light) {
+            term_renderer_fill_rounded_rect(renderer, panel_x, panel_y, panel_width, panel_height, 8,
+                                            252, 228, 224, 245);
+            term_renderer_draw_text(renderer, panel_x + 14, panel_y + 6, label, 168, 42, 32);
+        } else {
+            term_renderer_fill_rounded_rect(renderer, panel_x, panel_y, panel_width, panel_height, 8,
+                                            64, 38, 34, 245);
+            term_renderer_draw_text(renderer, panel_x + 14, panel_y + 6, label, 240, 170, 150);
+        }
         int close_label_width = ((int)strlen(label) + 1) * cell_width;
-        term_renderer_draw_text(renderer, panel_x + 14 + close_label_width, panel_y + 6, line, UI_TEXT_PRIMARY);
+        term_renderer_draw_text(renderer, panel_x + 14 + close_label_width, panel_y + 6, line, CHROME_TEXT_PRIMARY);
     }
     if (g_merge_picker.active) {
         unsigned picker_count = g_merge_picker.count;
@@ -3526,12 +3539,12 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         int panel_y = term_renderer_pixel_height(renderer) / 3;
         term_renderer_draw_shadow_box(renderer, panel_x, panel_y, panel_width, panel_height, 8);
         term_renderer_fill_rounded_rect(renderer, panel_x, panel_y, panel_width, panel_height, 8,
-                                        38, 42, 54, 245);
+                                        CHROME_PANEL_BG, 245);
         for (unsigned index = 0; index < picker_count; index++) {
             char line[128];
             snprintf(line, sizeof(line), "%u  %s", index + 1u, g_merge_picker.labels[index]);
             term_renderer_draw_text(renderer, panel_x + 14, panel_y + 10 + (int)index * cell_height,
-                                    line, UI_TEXT_PRIMARY);
+                                    line, CHROME_TEXT_PRIMARY);
         }
     }
     if (context_menu != NULL && context_menu->active) {
@@ -3693,38 +3706,54 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         term_renderer_draw_shadow_box(renderer, menu_x, menu_y, menu_width, total_height, 12);
         term_renderer_fill_rounded_rect(renderer, menu_x, menu_y, menu_width, total_height, 12,
                                         pr, pg, pb, 255);
-        term_renderer_draw_text(renderer, menu_x + 18, menu_y + 10, tr("Settings"), tr_, tg, tb);
+        term_renderer_draw_text(renderer, menu_x + 18, menu_y + 10, tr("Settings"), CHROME_TEXT_PRIMARY);
         term_renderer_draw_text(renderer, menu_x + menu_width - 200, menu_y + 10,
-                                tr("arrows + enter, esc closes"), UI_TEXT_SECONDARY);
+                                tr("arrows + enter, esc closes"), CHROME_TEXT_SECONDARY);
         term_renderer_blend_rect(renderer, menu_x + 14, menu_y + header_height - 6, menu_width - 28, 1,
-                                 UI_SEPARATOR_COLOR, 255);
+                                 CHROME_SEPARATOR, 255);
         for (unsigned index = 0; index < SETTINGS_COUNT; index++) {
             int row_y = menu_y + header_height + (int)index * row_height;
             bool selected = index == settings->selected;
             if (selected) {
                 term_renderer_fill_rounded_rect(renderer, menu_x + 6, row_y + 1,
                                                 menu_width - 12, row_height - 2, 6,
-                                                UI_ACCENT_COLOR, 255);
+                                                CHROME_ACCENT, 255);
             }
             int text_y = row_y + (row_height - cell_height) / 2;
-            term_renderer_draw_text(renderer, menu_x + 20, text_y, tr(SETTINGS_LABELS[index]),
-                                    selected ? 255 : tr_, selected ? 255 : tg, selected ? 255 : tb);
+            if (selected) {
+                term_renderer_draw_text(renderer, menu_x + 20, text_y, tr(SETTINGS_LABELS[index]),
+                                        CHROME_ACCENT_TEXT);
+            } else {
+                term_renderer_draw_text(renderer, menu_x + 20, text_y, tr(SETTINGS_LABELS[index]),
+                                        CHROME_TEXT_PRIMARY);
+            }
             char raw_value[64];
             settings_format_value(ui_config, index, raw_value, sizeof(raw_value));
             const char *value = tr(raw_value);
             int value_width = (int)strlen(value) * cell_width;
             uint8_t vr, vg, vb;
-            if (selected) { vr = 230; vg = 235; vb = 245; }
-            else if (strcmp(value, "enabled") == 0) { vr = 150; vg = 176; vb = 126; }
-            else if (strcmp(value, "disabled") == 0) { vr = 148; vg = 154; vb = 170; }
-            else { vr = 196; vg = 200; vb = 210; }
+            if (selected) {
+                vr = g_chrome.accent_text[0]; vg = g_chrome.accent_text[1]; vb = g_chrome.accent_text[2];
+            } else if (strcmp(value, "enabled") == 0) {
+                if (g_chrome.light) { vr = 36; vg = 118; vb = 58; }
+                else { vr = 150; vg = 176; vb = 126; }
+            } else if (strcmp(value, "disabled") == 0) {
+                vr = g_chrome.text_secondary[0]; vg = g_chrome.text_secondary[1]; vb = g_chrome.text_secondary[2];
+            } else {
+                vr = g_chrome.text_primary[0]; vg = g_chrome.text_primary[1]; vb = g_chrome.text_primary[2];
+            }
             term_renderer_draw_text(renderer, menu_x + menu_width - value_width - 20, text_y, value,
                                     vr, vg, vb);
             /* expandable entries carry a disclosure marker */
             if (settings_entry_choice_count(index) != 0) {
                 bool open = settings->expanded == (int)index;
-                term_renderer_draw_text(renderer, menu_x + 6, text_y, open ? "\xe2\x96\xbe" : "\xe2\x96\xb8",
-                                        selected ? 240 : 148, selected ? 244 : 154, selected ? 250 : 170);
+                if (selected) {
+                    term_renderer_draw_text(renderer, menu_x + 6, text_y, open ? "\xe2\x96\xbe" : "\xe2\x96\xb8",
+                                            CHROME_ACCENT_TEXT);
+                } else {
+                    term_renderer_draw_text(renderer, menu_x + 6, text_y, open ? "\xe2\x96\xbe" : "\xe2\x96\xb8",
+                                            CHROME_TEXT_SECONDARY);
+                }
             }
         }
         /* expanded choice list: Haiku-style popup anchored at the entry row */
@@ -3751,18 +3780,26 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                 bool is_current = (int)ci == current;
                 if (hovered) {
                     term_renderer_fill_rounded_rect(renderer, list_x + 4, item_y,
-                                                    list_w - 8, list_row_h - 2, 5, UI_ACCENT_COLOR, 255);
+                                                    list_w - 8, list_row_h - 2, 5, CHROME_ACCENT, 255);
                 }
                 char choice_label[64];
                 settings_entry_choice_label((unsigned)settings->expanded, ci, choice_label, sizeof(choice_label));
                 int text_y2 = item_y + (list_row_h - cell_height) / 2;
-                term_renderer_draw_text(renderer, list_x + 14, text_y2, tr(choice_label),
-                                        hovered ? 255 : tr_, hovered ? 255 : tg, hovered ? 255 : tb);
+                if (hovered) {
+                    term_renderer_draw_text(renderer, list_x + 14, text_y2, tr(choice_label),
+                                            CHROME_ACCENT_TEXT);
+                } else {
+                    term_renderer_draw_text(renderer, list_x + 14, text_y2, tr(choice_label),
+                                            CHROME_TEXT_PRIMARY);
+                }
                 if (is_current) {
-                    int mark_w = 4 * cell_width / 2;
-                    term_renderer_draw_text(renderer, list_x + list_w - 30, text_y2, "\xe2\x97\x8f",
-                                            hovered ? 255 : 120, hovered ? 255 : 168, hovered ? 255 : 220);
-                    (void)mark_w;
+                    if (hovered) {
+                        term_renderer_draw_text(renderer, list_x + list_w - 30, text_y2, "\xe2\x97\x8f",
+                                                CHROME_ACCENT_TEXT);
+                    } else {
+                        term_renderer_draw_text(renderer, list_x + list_w - 30, text_y2, "\xe2\x97\x8f",
+                                                CHROME_ACCENT);
+                    }
                 }
             }
         }
