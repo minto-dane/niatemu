@@ -1306,6 +1306,7 @@ static unsigned settings_entry_choice_count(unsigned entry)
     case SETTINGS_SHELL_INTEGRATION:
     case SETTINGS_COPY_ON_SELECT:
     case SETTINGS_BELL:
+        return 2u;
     case SETTINGS_OSC52:
         return 3u;
     case SETTINGS_THEME:
@@ -3564,11 +3565,16 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
          * stays noticeable without punishing the eyes */
         int fw = term_renderer_pixel_width(renderer);
         int fh = term_renderer_pixel_height(renderer);
-        int bt = 3;
-        term_renderer_blend_rect(renderer, 0, 0, fw, bt, CHROME_ACCENT, 130);
-        term_renderer_blend_rect(renderer, 0, fh - bt, fw, bt, CHROME_ACCENT, 130);
-        term_renderer_blend_rect(renderer, 0, 0, bt, fh, CHROME_ACCENT, 130);
-        term_renderer_blend_rect(renderer, fw - bt, 0, bt, fh, CHROME_ACCENT, 130);
+        /* faint full-window wash makes the event unmissable, while the
+           accent frame carries the actual localization — still far below
+           the hostile full-white flash classic terminals use */
+        term_renderer_blend_rect(renderer, 0, 0, fw, fh, CHROME_ACCENT, 36);
+        int bt = term_renderer_cell_height(renderer) / 3;
+        if (bt < 5) bt = 5;
+        term_renderer_blend_rect(renderer, 0, 0, fw, bt, CHROME_ACCENT, 190);
+        term_renderer_blend_rect(renderer, 0, fh - bt, fw, bt, CHROME_ACCENT, 190);
+        term_renderer_blend_rect(renderer, 0, 0, bt, fh, CHROME_ACCENT, 190);
+        term_renderer_blend_rect(renderer, fw - bt, 0, bt, fh, CHROME_ACCENT, 190);
     }
     if (sessions[active_index].ui.close_confirm.active) {
         const char *label = tr("close terminal?");
@@ -3889,9 +3895,29 @@ static Uint32 blink_timer_callback(void *userdata, SDL_TimerID timer_id, Uint32 
     return interval;
 }
 
+/* device-pixel ratio of the window: fonts rasterize at font_size*scale so
+   text stays crisp on high-density displays instead of being upscaled.
+   measured after window creation and re-measured on scale-change events. */
+static float g_font_scale = 1.0f;
+
+static float measure_window_scale(SDL_Window *window)
+{
+    int logical_w = 0;
+    int logical_h = 0;
+    int pixel_w = 0;
+    int pixel_h = 0;
+    SDL_GetWindowSize(window, &logical_w, &logical_h);
+    if (!SDL_GetWindowSizeInPixels(window, &pixel_w, &pixel_h)) return 1.0f;
+    if (logical_w <= 0 || pixel_w <= 0) return 1.0f;
+    float scale = (float)pixel_w / (float)logical_w;
+    if (scale < 0.5f || scale > 4.0f) return 1.0f;
+    return scale;
+}
+
 static void renderer_config_from_ui(const UiConfig *ui_config, TermRendererConfig *renderer_config)
 {
     *renderer_config = (TermRendererConfig){
+        .font_scale = g_font_scale,
         .minimum_contrast_x10 = ui_config->minimum_contrast_x10,
         .padding_x = ui_config->window_padding_x,
         .padding_y = ui_config->window_padding_y,
@@ -4249,7 +4275,7 @@ int niatemu_platform_run(int argc, char **argv)
         "niatemu",
         term_renderer_pixel_width(renderer),
         term_renderer_pixel_height(renderer),
-        SDL_WINDOW_RESIZABLE | (ui_config.quake_mode ? SDL_WINDOW_BORDERLESS : 0));
+        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (ui_config.quake_mode ? SDL_WINDOW_BORDERLESS : 0));
     if (window == NULL) {
         fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
@@ -4570,6 +4596,17 @@ int niatemu_platform_run(int argc, char **argv)
     uint16_t content_rows = cfg_initial_rows;
     sync_all_tab_layouts(tabs, sessions, content_columns, content_rows);
 
+    /* high-density displays: the renderer was built at scale 1 before the
+       window existed (there is no display to measure yet). now that the
+       window is realized, rebuild the font stack at the true pixel ratio so
+       glyphs are rasterized — not upscaled — at device resolution. */
+    float initial_scale = measure_window_scale(window);
+    if (initial_scale != 1.0f) {
+        g_font_scale = initial_scale;
+        (void)apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                              &content_columns, &content_rows, ui_config.font_size);
+    }
+
     if (g_initial_font_size == 0) g_initial_font_size = ui_config.font_size;
     bool running = true;
     uint64_t last_heap_trim_ms = SDL_GetTicks();
@@ -4766,6 +4803,21 @@ int niatemu_platform_run(int argc, char **argv)
             if (!have_event) {
                 break;
             }
+            /* SDL3 reports mouse coordinates in logical window units while
+               every layout metric here is in device pixels; convert once at
+               the dequeue point so all hit-testing stays in pixel space. */
+            if (g_font_scale != 1.0f) {
+                if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                    event.motion.x *= g_font_scale;
+                    event.motion.y *= g_font_scale;
+                } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                    event.button.x *= g_font_scale;
+                    event.button.y *= g_font_scale;
+                } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                    event.wheel.mouse_x *= g_font_scale;
+                    event.wheel.mouse_y *= g_font_scale;
+                }
+            }
             if (event.type == blink_event_type && blink_event_type != 0) {
                 /* standard terminal behavior: the cursor stays solidly
                  * visible while the user is typing — blinking must not hide
@@ -4917,7 +4969,7 @@ int niatemu_platform_run(int argc, char **argv)
                             g_pad_x = ui_config.window_padding_x;
                             g_pad_y = ui_config.window_padding_y;
                         }
-                        settings_overlay.expanded = -1;
+                        /* stays open — escape closes */
                     } else if (!expanded_now && event.key.key == SDLK_UP) {
                         settings_overlay.selected = (settings_overlay.selected + SETTINGS_COUNT - 1u) % SETTINGS_COUNT;
                     } else if (!expanded_now && event.key.key == SDLK_DOWN) {
@@ -5634,13 +5686,27 @@ int niatemu_platform_run(int argc, char **argv)
                                     g_pad_x = ui_config.window_padding_x;
                                     g_pad_y = ui_config.window_padding_y;
                                 }
-                                settings_overlay.expanded = -1;
+                                /* stay open: the user picks several values in a row
+                                 * far more often than they need the list dismissed
+                                 * instantly — escape, the same row, or an outside
+                                 * click closes it instead */
+                                settings_overlay.expanded_hover = item;
                             }
                         } else if (cx >= mx && cx < mx + mw && cy >= my + hh && cy < my + th) {
                             unsigned row = (unsigned)(cy - my - hh) / (unsigned)rh;
                             if (row < SETTINGS_COUNT) {
-                                settings_overlay.selected = row;
-                                settings_overlay.expanded = -1;
+                                if ((int)row == settings_overlay.expanded) {
+                                    settings_overlay.expanded = -1;
+                                } else {
+                                    settings_overlay.selected = row;
+                                    if (settings_entry_choice_count(row) != 0) {
+                                        settings_overlay.expanded = (int)row;
+                                        int cur = settings_entry_current_choice(&ui_config, row);
+                                        settings_overlay.expanded_hover = cur >= 0 ? (unsigned)cur : 0u;
+                                    } else {
+                                        settings_overlay.expanded = -1;
+                                    }
+                                }
                             }
                         } else {
                             settings_overlay.expanded = -1;
@@ -6051,6 +6117,51 @@ int niatemu_platform_run(int argc, char **argv)
                                                          term_renderer_pixel_height(renderer), &ui_config);
                     dirty = true;
                 }
+                if (settings_overlay.active) {
+                    /* hover feedback: the row under the cursor is selected
+                     * before any click, and inside an open choice list the
+                     * item under the cursor is highlighted — otherwise there
+                     * is no way to tell what a click would hit */
+                    int mw = 420;
+                    int rh = 26;
+                    int hh = 40;
+                    int th = hh + (int)SETTINGS_COUNT * rh + 10;
+                    if (mw > term_renderer_pixel_width(renderer)) mw = term_renderer_pixel_width(renderer);
+                    int mx = (term_renderer_pixel_width(renderer) - mw) / 2;
+                    int my = (term_renderer_pixel_height(renderer) - th) / 2;
+                    if (mx < 0) mx = 0;
+                    if (my < 0) my = 0;
+                    int cx = (int)event.motion.x;
+                    int cy = (int)event.motion.y;
+                    bool in_popup = false;
+                    if (settings_overlay.expanded >= 0 &&
+                        settings_entry_choice_count((unsigned)settings_overlay.expanded) != 0) {
+                        unsigned cc = settings_entry_choice_count((unsigned)settings_overlay.expanded);
+                        int lrh = 24;
+                        int lw = 200;
+                        int lh = (int)cc * lrh + 8;
+                        int ay = my + hh + settings_overlay.expanded * rh;
+                        int lx = mx + mw - lw - 24;
+                        int ly = ay + rh;
+                        if (ly + lh > my + th - 6) ly = ay - lh - 2;
+                        if (ly < my + 4) ly = my + 4;
+                        if (cx >= lx && cx < lx + lw && cy >= ly && cy < ly + lh) {
+                            unsigned item = (unsigned)(cy - ly - 4) / (unsigned)lrh;
+                            if (item < cc && item != settings_overlay.expanded_hover) {
+                                settings_overlay.expanded_hover = item;
+                                dirty = true;
+                            }
+                            in_popup = true;
+                        }
+                    }
+                    if (!in_popup && cx >= mx && cx < mx + mw && cy >= my + hh && cy < my + th) {
+                        unsigned row = (unsigned)(cy - my - hh) / (unsigned)rh;
+                        if (row < SETTINGS_COUNT && row != settings_overlay.selected) {
+                            settings_overlay.selected = row;
+                            dirty = true;
+                        }
+                    }
+                }
                 if (context_menu.active) {
                     context_menu.hover = context_menu_hit(&context_menu, term_renderer_cell_width(renderer),
                                                           term_renderer_cell_height(renderer),
@@ -6225,6 +6336,14 @@ int niatemu_platform_run(int argc, char **argv)
             } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
                 window_focused = false;
                 if ((term_modes(terminal) & TERM_MODE_FOCUS_EVENTS) != 0) write_bytes(&pty, "\x1b[O", 3);
+            } else if (event.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED) {
+                float new_scale = measure_window_scale(window);
+                if (new_scale != g_font_scale) {
+                    g_font_scale = new_scale;
+                    (void)apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                          &content_columns, &content_rows, ui_config.font_size);
+                    dirty = true;
+                }
             } else if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
                 int pixel_width = 0;
                 int pixel_height = 0;

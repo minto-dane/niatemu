@@ -11,6 +11,9 @@ typedef struct TermRenderer TermRenderer;
 
 typedef struct TermRendererConfig {
     unsigned font_size;
+    /* device-pixel scale for hidpi: fonts rasterize at font_size*scale so
+     * one logical cell stays crisp instead of upscaled-blurry. 0 means 1. */
+    float font_scale;
     char font_family[128];
     bool ligatures;
     unsigned minimum_contrast_x10;

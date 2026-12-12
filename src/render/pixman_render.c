@@ -229,8 +229,13 @@ TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, cons
     renderer->pad_x = config != NULL ? config->padding_x : 0u;
     renderer->pad_y = config != NULL ? config->padding_y : 0u;
     const char *family = config != NULL && config->font_family[0] != '\0' ? config->font_family : "monospace";
+    float scale = config != NULL ? config->font_scale : 0.0f;
+    if (scale < 0.5f || scale > 4.0f) scale = 1.0f;
+    unsigned raster_size = (unsigned)(font_size * scale + 0.5f);
+    if (raster_size < 6u) raster_size = 6u;
+    if (raster_size > 192u) raster_size = 192u;
     char font_pattern[192];
-    (void)snprintf(font_pattern, sizeof(font_pattern), "%s:size=%u", family, font_size);
+    (void)snprintf(font_pattern, sizeof(font_pattern), "%s:size=%u", family, raster_size);
     const char *names[] = {font_pattern};
     renderer->font = fcft_from_name(1, names, NULL);
     if (renderer->font == NULL) {
