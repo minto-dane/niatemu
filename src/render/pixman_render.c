@@ -60,6 +60,18 @@ struct TermRenderer {
        sizes the difference between a few changed rows and 12-33 MiB of
        per-frame copies is the dominant presentation cost. */
     pixman_region32_t damage;
+    /* vertical extent of glyph ink actually written during the current
+       redraw pass, in terminal row units (post-clip). rows outside the
+       redraw set that receive ink must be pulled into the set and the
+       pass repeated: their memory may have been reclaimed, and blending
+       over it would produce visible corruption. inside the redraw set
+       such blending is exact — every row restarts from OP_SRC fills, so
+       any residue is either overwritten this same pass or blended over
+       content rewritten moments ago, exactly as the pre-reclaim renderer
+       behaved. rendering is idempotent under repetition because fills
+       erase before blending. */
+    int ink_row_min;
+    int ink_row_max;
     /* shaped-run cache: shaping (HarfBuzz) dominates full-screen redraws at
        large grid sizes, but terminal rows are highly repetitive — identical
        text shaped with the same font always yields identical glyph arrays,
@@ -445,6 +457,15 @@ static void warm_font_fallback(TermRenderer *renderer)
     (void)fcft_rasterize_grapheme_utf32(renderer->font, 3, emoji_cluster, FCFT_SUBPIXEL_DEFAULT);
 }
 
+static void ink_track(TermRenderer *renderer, int surface_y, int height)
+{
+    if (height <= 0) return;
+    int top_row = (surface_y - renderer->origin_y) / renderer->cell_height;
+    int bottom_row = (surface_y - renderer->origin_y + height - 1) / renderer->cell_height;
+    if (top_row < renderer->ink_row_min) renderer->ink_row_min = top_row;
+    if (bottom_row > renderer->ink_row_max) renderer->ink_row_max = bottom_row;
+}
+
 static void damage_add(TermRenderer *renderer, int x, int y, int width, int height)
 {
     if (width <= 0 || height <= 0) return;
@@ -539,6 +560,7 @@ static void composite_glyph_direct(TermRenderer *renderer, uint8_t fr, uint8_t f
         return;
     }
     damage_add(renderer, dx, dy, width, height);
+    ink_track(renderer, dy, height);
     for (int row = 0; row < height; row++) {
         const uint8_t *alpha = bits + (size_t)(src_y + row) * (size_t)stride + (size_t)src_x;
         uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)(dy + row) * renderer_target_stride(renderer) + (size_t)dx;
@@ -588,6 +610,7 @@ static void composite_glyph_direct_lcd(TermRenderer *renderer, uint8_t fr, uint8
         return;
     }
     damage_add(renderer, dx, dy, width, height);
+    ink_track(renderer, dy, height);
     for (int row = 0; row < height; row++) {
         const uint32_t *coverage = bits + (size_t)(src_y + row) * (size_t)stride + (size_t)src_x;
         uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)(dy + row) * renderer_target_stride(renderer) + (size_t)dx;
@@ -635,6 +658,7 @@ static void composite_glyph(TermRenderer *renderer, pixman_color_t foreground,
             glyph->width,
             glyph->height);
         damage_add(renderer, dgx, dgy, glyph->width, glyph->height);
+        ink_track(renderer, dgy, glyph->height);
         return;
     }
     int dest_x = x + renderer->origin_x + glyph->x;
@@ -1085,10 +1109,31 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
         changed_rows[row] = !row_is_unchanged(renderer, terminal, row, scroll_offset, cursor_states[row], terminal_columns);
     }
 
+    /* fixpoint expansion: glyph ink may extend beyond its owning row. ink
+       landing inside the redraw set is exactly correct (see ink_track), but
+       ink crossing into a row outside the set would blend over memory that
+       the reclaimer may have zeroed. detect crossings after each pass using
+       the actual post-clip ink extents, pull the affected rows into the set,
+       and repeat. repetition is exact because every redrawn row restarts
+       from OP_SRC fills, erasing all residue from earlier passes before
+       blending again. termination is guaranteed: the row set grows
+       monotonically and is bounded by the viewport. in the common case —
+       fonts whose ink stays within line height — one pass suffices. */
+    bool redraw_rows[1024] = {false};
+    bool expansion_needed;
+    do {
+        renderer->ink_row_min = 0x7fffffff;
+        renderer->ink_row_max = -1;
+        expansion_needed = false;
+        for (uint16_t row = 0; row < terminal_rows; row++) {
+            redraw_rows[row] = redraw_rows[row] ||
+                               changed_rows[row] ||
+                               (row != 0 && changed_rows[row - 1]) ||
+                               (row + 1 < terminal_rows && changed_rows[row + 1]);
+        }
+
     for (uint16_t row = 0; row < terminal_rows; row++) {
-        bool redraw = changed_rows[row] ||
-                      (row != 0 && changed_rows[row - 1]) ||
-                      (row + 1 < terminal_rows && changed_rows[row + 1]);
+        bool redraw = redraw_rows[row];
         if (!redraw) {
             continue;
         }
@@ -1202,6 +1247,19 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
         }
         cache_row(renderer, terminal, row, scroll_offset, cursor_state, terminal_columns);
     }
+
+        /* expansion check: rows that received ink but are outside the redraw
+           set must join it and the pass repeats (see the design note above).
+           rows beyond the viewport do not exist, so clip there. */
+        int ink_lo = renderer->ink_row_min < 0 ? 0 : renderer->ink_row_min;
+        int ink_hi = renderer->ink_row_max >= (int)terminal_rows ? (int)terminal_rows - 1 : renderer->ink_row_max;
+        for (int row = ink_lo; row <= ink_hi; row++) {
+            if (!redraw_rows[row]) {
+                redraw_rows[row] = true;
+                expansion_needed = true;
+            }
+        }
+    } while (expansion_needed);
     renderer->cache_valid = true;
     renderer->cache_scroll_offset = scroll_offset;
     renderer->cache_cursor_style = (uint8_t)cursor_style;
