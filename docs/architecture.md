@@ -19,6 +19,20 @@ The UI is intentionally replaceable. Core code never exposes SDL types, pixman t
 - Output to the child is symmetric: the UI thread enqueues input into a per-session SPSC ring and the hub thread writes it whenever `poll` reports the master fd writable. A child that stops reading therefore cannot freeze the UI or silently lose input — direct non-blocking writes would return partway through a paste and drop the rest. Writes larger than the 256KB queue plus kernel buffer are genuine flow control and may wait; anything smaller returns immediately.
 - Renderer damage tracking uses exact per-row cell snapshots, not hashes. Rows whose cells or cursor state are unchanged are not rasterized again; any overlay invalidates the affected frame conservatively.
 
+## UI chrome design system
+
+All interactive surfaces — tab strip, buttons, menus, settings overlay, prompt
+bars (search, paste/osc52/hyperlink confirmations), notification toasts,
+unicode input, dialogs, badges — share a single theme-adaptive palette
+(`UiChrome` in `sdl_platform.c`). The palette is derived once per frame from
+the configured background/foreground luminance: dark themes get the muted
+dark surfaces, light themes get light surfaces with a deeper accent for
+contrast. No chrome color is hardcoded per-call-site; semantic colors (the
+attention dot, the close-confirm red, the enabled/disabled value colors) are
+fixed per intent but tuned per theme direction. Inactive-pane dimming fades
+toward white on light themes and toward black on dark themes — a black wash
+on a light theme reads as inversion, not de-emphasis.
+
 ## Memory policy
 
 - Storage is bounded by explicit configuration: maximum columns, rows, scrollback lines, parser parameters, and response bytes.
