@@ -1,5 +1,5 @@
 project('niatemu', 'c',
-  version: '0.1.19',
+  version: '0.1.20',
   default_options: [
     'c_std=c17',
     'warning_level=3',
@@ -381,6 +381,12 @@ m_dep = cc.find_library('m', required: false)
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_url_hints.py', niatemu_term_exe.full_path()],
       timeout: 10,
+      is_parallel: false,
+    )
+    test('real GUI plaintext url hints',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_url_hints_plaintext.py', niatemu_term_exe.full_path()],
+      timeout: 15,
       is_parallel: false,
     )
     test('real GUI fullscreen toggle',

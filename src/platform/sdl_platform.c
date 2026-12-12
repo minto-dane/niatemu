@@ -3075,6 +3075,79 @@ static void url_hints_scan(TermTerminal *terminal, uint16_t scroll_offset, UrlHi
             state->count++;
         }
     }
+    /* plaintext URL scan: most programs print bare URLs without OSC8 metadata,
+       and users expect hints to work on any visible URL (kitty/foot behavior).
+       URLs are ASCII, so a scalar scan per row suffices; wide/non-ASCII
+       scalars terminate a candidate. URLs wrapping across rows are not
+       detected — the common single-line case is. */
+    for (uint16_t row = 0; row < rows && state->count < URL_HINT_MAX; row++) {
+        uint16_t column = 0;
+        while (column < columns && state->count < URL_HINT_MAX) {
+            /* match scheme prefix */
+            const char *prefix = NULL;
+            for (int p = 0; p < 2; p++) {
+                const char *want = p == 0 ? "https://" : "http://";
+                size_t plen = strlen(want);
+                bool match = column + plen <= columns;
+                for (size_t k = 0; k < plen && match; k++) {
+                    const TermCell *cell = term_view_cell_at(terminal, row, (uint16_t)(column + k), scroll_offset);
+                    if (cell == NULL || cell->scalar != (TermScalar)want[k]) match = false;
+                }
+                if (match) { prefix = want; break; }
+            }
+            if (prefix == NULL) { column++; continue; }
+            /* extend over URL characters */
+            size_t plen = strlen(prefix);
+            uint16_t end = (uint16_t)(column + plen);
+            while (end < columns) {
+                const TermCell *cell = term_view_cell_at(terminal, row, end, scroll_offset);
+                if (cell == NULL) break;
+                uint32_t s = cell->scalar;
+                bool urlish = (s >= 'a' && s <= 'z') || (s >= 'A' && s <= 'Z') ||
+                              (s >= '0' && s <= '9') ||
+                              s == '-' || s == '.' || s == '_' || s == '~' || s == '/' ||
+                              s == '?' || s == '&' || s == '=' || s == '#' || s == '%' ||
+                              s == '+' || s == ':' || s == '@';
+                if (!urlish) break;
+                end++;
+            }
+            /* trim trailing punctuation that is virtually never part of the
+               intended target when followed by whitespace/end */
+            while (end > column + plen) {
+                const TermCell *cell = term_view_cell_at(terminal, row, (uint16_t)(end - 1), scroll_offset);
+                if (cell == NULL) break;
+                uint32_t s = cell->scalar;
+                if (s != '.' && s != ',' && s != ';' && s != ')' && s != ']' && s != '!') break;
+                end--;
+            }
+            if ((unsigned)(end - column) > plen) {
+                char candidate[512];
+                size_t length = (size_t)(end - column);
+                if (length >= sizeof(candidate)) length = sizeof(candidate) - 1;
+                for (size_t k = 0; k < length; k++) {
+                    const TermCell *cell = term_view_cell_at(terminal, row, (uint16_t)(column + k), scroll_offset);
+                    candidate[k] = (char)(cell != NULL ? cell->scalar & 0x7f : 0x20);
+                }
+                candidate[length] = '\0';
+                bool duplicate = false;
+                for (unsigned index = 0; index < state->count; index++) {
+                    if (strcmp(state->entries[index].uri, candidate) == 0) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (!duplicate) {
+                    UrlHint *hint = &state->entries[state->count];
+                    hint->label = (char)('a' + state->count);
+                    hint->row = row;
+                    hint->column = column;
+                    snprintf(hint->uri, sizeof(hint->uri), "%s", candidate);
+                    state->count++;
+                }
+            }
+            column = end > column ? end : (uint16_t)(column + 1);
+        }
+    }
     if (state->count == 0) state->active = false;
 }
 
