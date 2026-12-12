@@ -2211,6 +2211,21 @@ static void terminal_session_close(TerminalSession *session, PtyHub *hub)
    same value so layout and clicks always agree */
 static int g_strip_height_px = 0;
 
+/* the renderer surface is (rows + 2) cells tall — the +2 reserve covers the
+   tab strip — so row counts derived from the content area alone can exceed
+   the window by up to half a cell at boundary sizes. clamp so the full
+   renderer surface always fits inside the window; the excess row was
+   invisible in the blit path anyway, and the zero-copy bind requires it. */
+static uint16_t clamp_rows_to_window(uint16_t rows, int cell_h_px, int pixel_height)
+{
+    if (cell_h_px <= 0) return rows;
+    int fit = (pixel_height - (int)(2u * g_pad_y)) / cell_h_px - 2;
+    if (fit < 1) fit = 1;
+    if ((int)rows > fit) rows = (uint16_t)fit;
+    return rows;
+}
+
+
 static void active_pane_mouse_origin(TermRenderer *renderer,
                                      TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
                                      TerminalTab tabs[PTY_HUB_MAX_SESSIONS], unsigned active_index,
@@ -4359,6 +4374,7 @@ static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRender
     int content_h = usable_h - strip_px;
     if (content_h < cell_h_px) content_h = cell_h_px;
     uint16_t rows = (uint16_t)(content_h / cell_h_px);
+    rows = clamp_rows_to_window(rows, cell_h_px, pixel_height);
     if (columns < 4) columns = 4;
     if (columns > MAX_COLUMNS) columns = MAX_COLUMNS;
     if (rows >= MAX_ROWS) rows = (uint16_t)(MAX_ROWS - 1u);
@@ -6904,6 +6920,7 @@ int niatemu_platform_run(int argc, char **argv)
                     int content_h2 = usable_h - strip_px2;
                     if (content_h2 < cell_h_px2) content_h2 = cell_h_px2;
                     uint16_t rows = (uint16_t)(content_h2 / cell_h_px2);
+                    rows = clamp_rows_to_window(rows, cell_h_px2, pixel_height);
                     if (columns < 4) columns = 4;
                     if (rows < 1) rows = 1;
                     if (columns > MAX_COLUMNS) columns = MAX_COLUMNS;

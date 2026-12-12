@@ -55,10 +55,12 @@ at the maximum geometry:
 
 The pixman renderer draws directly into the windowing system's presentation
 buffer (the X11 shared-memory segment / wayland wl_shm pool): there is no
-private framebuffer copy and no SDL texture staging copy. Measured effect at
-a 1400x900 window: instance RSS drops from ~47.5 MiB to ~34.6 MiB; at the
-default small window from ~25.3 MiB to ~22.3 MiB (PSS ~11.5 MiB). The escape
-hatch `NIATEMU_TEXTURE_PRESENT=1` restores the texture path.
+private framebuffer copy and no SDL texture staging copy. Row counts are
+clamped so the renderer surface always fits the window, keeping the direct
+binding valid at every window size. Measured effect at a 1400x900 window:
+instance RSS drops from ~47.5 MiB to ~29.7 MiB; at the default small window
+from ~25.3 MiB to ~22.3 MiB (PSS ~11.5 MiB). The escape hatch
+`NIATEMU_TEXTURE_PRESENT=1` restores the texture path.
 
 Scrollback is bounded by configuration (default 1000 lines, ~1.6 MiB at
 80 columns). Images are bounded: at most 16 placements per terminal,
