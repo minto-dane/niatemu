@@ -128,7 +128,14 @@ typedef struct PastePrompt {
     bool active;
     char *text;
     unsigned lines;
+    unsigned hidden;
+    size_t bytes;
 } PastePrompt;
+typedef struct Osc52Prompt {
+    bool active;
+    char *text;
+    uint8_t targets;
+} Osc52Prompt;
 
 typedef struct UnicodeInputState {
     bool active;
@@ -153,6 +160,7 @@ typedef struct SessionUiState {
     HyperlinkPrompt hyperlink_prompt;
     CloseConfirm close_confirm;
     PastePrompt paste_prompt;
+    Osc52Prompt osc52_prompt;
     UrlHintState url_hints;
     UnicodeInputState unicode_input;
 } SessionUiState;
@@ -911,6 +919,25 @@ static void paste_text(TermTerminal *terminal, PosixPty *pty, const char *text)
             (byte < 0x20 && byte != '\t' && byte != '\r' && byte != '\n')) {
             continue;
         }
+        /* strip invisible formatting characters that make pasted text display
+           differently from what it is (trojan-source style spoofing): bidi
+           controls U+202A-U+202E/U+2066-U+2069, zero-width U+200B-U+200F and
+           the BOM/zero-width-no-break U+FEFF — all 3-byte UTF-8 sequences */
+        if (byte == 0xe2 && cursor[1] != '\0' && cursor[2] != '\0') {
+            uint8_t second = (uint8_t)cursor[1];
+            uint8_t third = (uint8_t)cursor[2];
+            bool bidi = (second == 0x80 && third >= 0xaa && third <= 0xae) ||
+                        (second == 0x81 && third >= 0xa6 && third <= 0xa9);
+            bool zero_width = second == 0x80 && third >= 0x8b && third <= 0x8f;
+            if (bidi || zero_width) {
+                cursor += 2;
+                continue;
+            }
+        }
+        if (byte == 0xef && (uint8_t)cursor[1] == 0xbb && (uint8_t)cursor[2] == 0xbf) {
+            cursor += 2;
+            continue;
+        }
         filtered[filtered_length++] = byte;
         if (filtered_length == sizeof(filtered)) {
             write_bytes(pty, filtered, filtered_length);
@@ -936,16 +963,43 @@ static bool paste_text_is_multiline(const char *text)
     return text != NULL && (strchr(text, '\n') != NULL || strchr(text, '\r') != NULL);
 }
 
+static unsigned count_invisible_formatting(const char *text)
+{
+    unsigned count = 0;
+    if (text == NULL) return 0;
+    for (const char *cursor = text; *cursor != '\0'; cursor++) {
+        uint8_t byte = (uint8_t)*cursor;
+        if (byte == 0xe2 && cursor[1] != '\0' && cursor[2] != '\0') {
+            uint8_t second = (uint8_t)cursor[1];
+            uint8_t third = (uint8_t)cursor[2];
+            if ((second == 0x80 && third >= 0xaa && third <= 0xae) ||
+                (second == 0x81 && third >= 0xa6 && third <= 0xa9) ||
+                (second == 0x80 && third >= 0x8b && third <= 0x8f)) count++;
+        }
+        if (byte == 0xef && (uint8_t)cursor[1] == 0xbb && (uint8_t)cursor[2] == 0xbf) count++;
+    }
+    return count;
+}
+/* pastes beyond this size get the same confirmation as multiline pastes:
+   a single line can still carry a malicious payload and the volume itself
+   is worth seeing before it enters the input stream */
+#define PASTE_CONFIRM_BYTES (64u * 1024u)
+
 static void paste_clipboard(TermTerminal *terminal, PosixPty *pty, PastePrompt *prompt, UiPasteMultilineMode mode)
 {
     char *clipboard = SDL_GetClipboardText();
-    if (mode == UI_PASTE_MULTILINE_CONFIRM && paste_text_is_multiline(clipboard)) {
-        if (strlen(clipboard) > 1024u * 1024u) {
+    size_t bytes = clipboard != NULL ? strlen(clipboard) : 0;
+    bool confirm = bytes > PASTE_CONFIRM_BYTES ||
+                   (mode == UI_PASTE_MULTILINE_CONFIRM && paste_text_is_multiline(clipboard));
+    if (confirm) {
+        if (bytes > 1024u * 1024u) {
             SDL_free(clipboard);
             return;
         }
         paste_prompt_clear(prompt);
         prompt->text = clipboard;
+        prompt->bytes = bytes;
+        prompt->hidden = count_invisible_formatting(clipboard);
         prompt->lines = 1;
         for (const char *cursor = clipboard; *cursor != '\0'; cursor++) {
             if (*cursor == '\n' || *cursor == '\r') prompt->lines++;
@@ -1207,7 +1261,8 @@ static void settings_format_value(const UiConfig *config, unsigned entry, char *
         snprintf(output, capacity, "%s", config->bell_mode == UI_BELL_VISUAL ? "visual" : "none");
         break;
     case SETTINGS_OSC52:
-        snprintf(output, capacity, "%s", config->osc52_mode == UI_OSC52_ENABLED ? "enabled" : "disabled");
+        snprintf(output, capacity, "%s", config->osc52_mode == UI_OSC52_ENABLED ? "enabled" :
+                                         config->osc52_mode == UI_OSC52_CONFIRM ? "confirm" : "disabled");
         break;
     case SETTINGS_CONTRAST:
         snprintf(output, capacity, "%.1f", (double)config->minimum_contrast_x10 / 10.0);
@@ -1238,7 +1293,7 @@ static unsigned settings_entry_choice_count(unsigned entry)
     case SETTINGS_COPY_ON_SELECT:
     case SETTINGS_BELL:
     case SETTINGS_OSC52:
-        return 2u;
+        return 3u;
     case SETTINGS_THEME:
         return (unsigned)UI_THEMES_COUNT;
     case SETTINGS_CONTRAST:
@@ -1255,7 +1310,7 @@ static void settings_entry_choice_label(unsigned entry, unsigned choice, char *o
     case SETTINGS_SHELL_INTEGRATION:
     case SETTINGS_COPY_ON_SELECT:
     case SETTINGS_OSC52:
-        snprintf(output, capacity, "%s", choice == 0 ? "disabled" : "enabled");
+        snprintf(output, capacity, "%s", choice == 2 ? "confirm" : choice == 1 ? "enabled" : "disabled");
         break;
     case SETTINGS_BELL:
         snprintf(output, capacity, "%s", choice == 0 ? "none" : "visual");
@@ -1291,7 +1346,7 @@ static bool settings_apply_choice(UiConfig *config, unsigned entry, unsigned cho
         config->bell_mode = choice != 0 ? UI_BELL_VISUAL : UI_BELL_NONE;
         return false;
     case SETTINGS_OSC52:
-        config->osc52_mode = choice != 0 ? UI_OSC52_ENABLED : UI_OSC52_DISABLED;
+        config->osc52_mode = choice == 2 ? UI_OSC52_CONFIRM : choice == 1 ? UI_OSC52_ENABLED : UI_OSC52_DISABLED;
         return false;
     case SETTINGS_THEME:
         if (choice < UI_THEMES_COUNT) ui_config_apply_theme(config, UI_THEMES[choice].name);
@@ -1314,7 +1369,7 @@ static int settings_entry_current_choice(const UiConfig *config, unsigned entry)
     case SETTINGS_SHELL_INTEGRATION: return config->shell_integration ? 1 : 0;
     case SETTINGS_COPY_ON_SELECT: return config->copy_on_select ? 1 : 0;
     case SETTINGS_BELL: return config->bell_mode == UI_BELL_VISUAL ? 1 : 0;
-    case SETTINGS_OSC52: return config->osc52_mode == UI_OSC52_ENABLED ? 1 : 0;
+    case SETTINGS_OSC52: return config->osc52_mode == UI_OSC52_CONFIRM ? 2 : config->osc52_mode == UI_OSC52_ENABLED ? 1 : 0;
     case SETTINGS_CONTRAST: {
         static const unsigned steps[] = {10u, 21u, 45u, 70u};
         for (unsigned i = 0; i < 4u; i++) if (config->minimum_contrast_x10 == steps[i]) return (int)i;
@@ -1395,7 +1450,8 @@ static bool settings_cycle_entry(UiConfig *config, unsigned entry, bool forward)
         config->bell_mode = config->bell_mode == UI_BELL_VISUAL ? UI_BELL_NONE : UI_BELL_VISUAL;
         break;
     case SETTINGS_OSC52:
-        config->osc52_mode = config->osc52_mode == UI_OSC52_ENABLED ? UI_OSC52_DISABLED : UI_OSC52_ENABLED;
+        config->osc52_mode = config->osc52_mode == UI_OSC52_DISABLED ? UI_OSC52_ENABLED :
+                             config->osc52_mode == UI_OSC52_ENABLED ? UI_OSC52_CONFIRM : UI_OSC52_DISABLED;
         break;
     case SETTINGS_CONTRAST: {
         static const unsigned steps[] = {10u, 21u, 45u, 70u};
@@ -1992,6 +2048,9 @@ static void terminal_session_release_ownership(TerminalSession *session, PtyHub 
 {
     if (!session->active) return;
     paste_prompt_clear(&session->ui.paste_prompt);
+    free(session->ui.osc52_prompt.text);
+    session->ui.osc52_prompt.text = NULL;
+    session->ui.osc52_prompt.active = false;
     session->active = false;
     if (session->hub_slot >= 0) {
         pty_hub_deactivate(hub, (unsigned)session->hub_slot);
@@ -2012,6 +2071,9 @@ static void terminal_session_close(TerminalSession *session, PtyHub *hub)
 {
     if (!session->active) return;
     paste_prompt_clear(&session->ui.paste_prompt);
+    free(session->ui.osc52_prompt.text);
+    session->ui.osc52_prompt.text = NULL;
+    session->ui.osc52_prompt.active = false;
     session->active = false;
     if (session->hub_slot >= 0) {
         pty_hub_deactivate(hub, (unsigned)session->hub_slot);
@@ -2935,6 +2997,7 @@ static void draw_prompt_bar(TermRenderer *renderer, int x, int y, int width,
 static void draw_pane_frame(TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset,
                             const SelectionState *selection, const ImeState *ime, const SearchState *search,
                             const HyperlinkPrompt *hyperlink_prompt, const PastePrompt *paste_prompt,
+                            const Osc52Prompt *osc52_prompt,
                             const UrlHintState *url_hints, const ViState *vi, const char *notification,
                             int origin_x, int origin_y,
                             bool active_overlays)
@@ -2983,9 +3046,24 @@ static void draw_pane_frame(TermRenderer *renderer, TermTerminal *terminal, uint
     }
     if (paste_prompt != NULL && paste_prompt->active) {
         char line[128];
-        int length = snprintf(line, sizeof(line), "%u lines  [y/N]", paste_prompt->lines);
+        int length;
+        if (paste_prompt->hidden != 0) {
+            length = snprintf(line, sizeof(line), "%u lines, %zu KB, %u invisible stripped  [y/N]",
+                              paste_prompt->lines, paste_prompt->bytes / 1024u, paste_prompt->hidden);
+        } else {
+            length = snprintf(line, sizeof(line), "%u lines, %zu KB  [y/N]",
+                              paste_prompt->lines, paste_prompt->bytes / 1024u);
+        }
         if (length > 0) {
             draw_prompt_bar(renderer, origin_x + 8, prompt_y, prompt_width, tr("paste"), line, cell_height);
+        }
+    }
+    if (osc52_prompt != NULL && osc52_prompt->active) {
+        char line[128];
+        size_t length = osc52_prompt->text != NULL ? strlen(osc52_prompt->text) : 0;
+        int written = snprintf(line, sizeof(line), "osc52 clipboard write, %zu bytes  [y/N]", length);
+        if (written > 0) {
+            draw_prompt_bar(renderer, origin_x + 8, prompt_y, prompt_width, tr("clipboard"), line, cell_height);
         }
     }
     if (url_hints != NULL && url_hints->active) {
@@ -3156,7 +3234,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                     uint16_t content_columns, uint16_t content_rows,
                     uint16_t scroll_offset, const SelectionState *selection, const ImeState *ime,
                     const SearchState *search, const HyperlinkPrompt *hyperlink_prompt,
-                    const PastePrompt *paste_prompt, const UrlHintState *url_hints, const ViState *vi,
+                    const PastePrompt *paste_prompt, const Osc52Prompt *osc52_prompt, const UrlHintState *url_hints, const ViState *vi,
                     const char *notification, bool bell_flash,
                     const UnicodeInputState *unicode_input, const ContextMenu *context_menu,
                     const SettingsOverlay *settings, const UiConfig *ui_config,
@@ -3206,7 +3284,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         bool is_active = (unsigned)pane == active_index;
         draw_pane_frame(renderer, sessions[pane].terminal,
                         sessions[pane].ui.scroll_offset,
-                        selection, ime, search, hyperlink_prompt, paste_prompt, url_hints, vi,
+                        selection, ime, search, hyperlink_prompt, paste_prompt, osc52_prompt, url_hints, vi,
                         is_active ? notification : NULL,
                         origin_x, origin_y, is_active);
         if (!is_active) {
@@ -4297,6 +4375,7 @@ int niatemu_platform_run(int argc, char **argv)
 #define hyperlink_prompt ui.hyperlink_prompt
 #define close_confirm ui.close_confirm
 #define paste_prompt ui.paste_prompt
+#define osc52_prompt ui.osc52_prompt
 #define url_hints ui.url_hints
 #define unicode_input ui.unicode_input
     while (running) {
@@ -4711,6 +4790,23 @@ int niatemu_platform_run(int argc, char **argv)
                         pending_close = true;
                     } else if (event.key.key == SDLK_N || event.key.key == SDLK_ESCAPE) {
                         close_confirm.active = false;
+                    }
+                    dirty = true;
+                } else if (osc52_prompt.active) {
+                    if (event.key.key == SDLK_Y) {
+                        if ((osc52_prompt.targets & TERM_OSC52_TARGET_CLIPBOARD) != 0) {
+                            (void)SDL_SetClipboardText(osc52_prompt.text);
+                        }
+                        if ((osc52_prompt.targets & TERM_OSC52_TARGET_PRIMARY) != 0) {
+                            (void)SDL_SetPrimarySelectionText(osc52_prompt.text);
+                        }
+                        free(osc52_prompt.text);
+                        osc52_prompt.text = NULL;
+                        osc52_prompt.active = false;
+                    } else if (event.key.key == SDLK_N || event.key.key == SDLK_ESCAPE) {
+                        free(osc52_prompt.text);
+                        osc52_prompt.text = NULL;
+                        osc52_prompt.active = false;
                     }
                     dirty = true;
                 } else if (paste_prompt.active) {
@@ -6073,12 +6169,24 @@ int niatemu_platform_run(int argc, char **argv)
             selection.dragging = false;
             dirty = true;
         }
-        if ((events & TERM_EVENT_OSC52) != 0 && ui_config.osc52_mode == UI_OSC52_ENABLED) {
+        if ((events & TERM_EVENT_OSC52) != 0 && ui_config.osc52_mode != UI_OSC52_DISABLED) {
             char clipboard_text[2049];
             (void)term_osc52_copy_text(terminal, clipboard_text, sizeof(clipboard_text));
             uint8_t targets = term_osc52_targets(terminal);
-            if ((targets & TERM_OSC52_TARGET_CLIPBOARD) != 0) (void)SDL_SetClipboardText(clipboard_text);
-            if ((targets & TERM_OSC52_TARGET_PRIMARY) != 0) (void)SDL_SetPrimarySelectionText(clipboard_text);
+            if (ui_config.osc52_mode == UI_OSC52_ENABLED) {
+                if ((targets & TERM_OSC52_TARGET_CLIPBOARD) != 0) (void)SDL_SetClipboardText(clipboard_text);
+                if ((targets & TERM_OSC52_TARGET_PRIMARY) != 0) (void)SDL_SetPrimarySelectionText(clipboard_text);
+            } else {
+                /* confirm mode: a remote application (ssh) must not plant
+                   clipboard contents unprompted — hold the write until the
+                   user approves it */
+                Osc52Prompt *prompt = &osc52_prompt;
+                free(prompt->text);
+                prompt->text = strdup(clipboard_text);
+                prompt->targets = targets;
+                prompt->active = prompt->text != NULL;
+                dirty = true;
+            }
         }
         if ((events & (TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCROLLBACK_CHANGED)) != 0) {
             dirty = true;
@@ -6105,7 +6213,7 @@ int niatemu_platform_run(int argc, char **argv)
             };
             (void)SDL_SetTextInputArea(window, &input_area, cursor_x);
             if (!present(&presenter, renderer, sessions, tabs, active_index, content_columns, content_rows,
-                         scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &paste_prompt, &url_hints, &vi,
+                         scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &paste_prompt, &osc52_prompt, &url_hints, &vi,
                          notification_frames != 0 ? notification : NULL, bell_flash_frames != 0,
                          &unicode_input, &context_menu, &settings_overlay, &ui_config, &hamburger_menu)) {
                 fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());

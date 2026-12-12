@@ -509,6 +509,7 @@ bool ui_config_load_file(UiConfig *config, const char *path)
         } else if (strcmp(key, "osc52") == 0) {
             if (strcmp(value, "disabled") == 0) parsed.osc52_mode = UI_OSC52_DISABLED;
             else if (strcmp(value, "enabled") == 0) parsed.osc52_mode = UI_OSC52_ENABLED;
+            else if (strcmp(value, "confirm") == 0) parsed.osc52_mode = UI_OSC52_CONFIRM;
             else valid = false;
         } else if (strcmp(key, "paste_multiline") == 0) {
             if (strcmp(value, "confirm") == 0) parsed.paste_multiline_mode = UI_PASTE_MULTILINE_CONFIRM;

@@ -12,6 +12,7 @@ typedef enum UiBellMode {
 typedef enum UiOsc52Mode {
     UI_OSC52_DISABLED = 0,
     UI_OSC52_ENABLED,
+    UI_OSC52_CONFIRM,
 } UiOsc52Mode;
 
 typedef enum UiPasteMultilineMode {
