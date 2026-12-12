@@ -1575,6 +1575,23 @@ static const HamburgerItem HAMBURGER_ITEMS[] = {
 #define HAMBURGER_COUNT (sizeof(HAMBURGER_ITEMS) / sizeof(HAMBURGER_ITEMS[0]))
 #define HAMBURGER_BUTTON_CELLS 4u
 #define PLUS_BUTTON_CELLS 3u
+/* client-side window controls: minimize/maximize/close drawn at the right
+   end of the strip, right of the hamburger. native titlebar buttons feel
+   laggy and visually foreign; these respond on mouse-down like every other
+   strip control */
+#define WINBTN_CELLS 3u
+#define WINBTN_COUNT 3u
+#define WINBTN_MIN 0u
+#define WINBTN_MAX 1u
+#define WINBTN_CLOSE 2u
+
+/* pixel x of a window-control button's left edge. order from the right end:
+   close, maximize, minimize — matching every desktop convention */
+static int winbtn_x(int strip_width, int cell_width, unsigned which)
+{
+    int from_right = (int)(WINBTN_CLOSE - which + 1u) * (int)WINBTN_CELLS * cell_width;
+    return strip_width - from_right;
+}
 /* strip cell where the new-tab button starts; republished every frame
    because it trails the last tab rather than sitting at a fixed offset */
 static unsigned g_plus_button_cell = 0;
@@ -1590,6 +1607,10 @@ static float g_tab_drag_mouse_x = 0.0f;
 static float g_tab_drag_mouse_y = 0.0f;
 static int g_tab_drag_active_pane = -1;
 static bool g_tab_drag_detached = false;
+static int g_winbtn_hover = -1;
+static int g_strip_width_px = 0;
+static int g_last_window_pixel_height = 0;
+static int g_last_cell_width = 0;
 
 static void hamburger_format_key(const UiConfig *config, UiAction action, char *output, size_t capacity)
 {
@@ -3699,10 +3720,14 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     {
         int strip_y = 0;
         int strip_w = term_renderer_pixel_width(renderer);
+        g_strip_width_px = strip_w;
+        g_last_window_pixel_height = term_renderer_pixel_height(renderer);
+        g_last_cell_width = cell_width;
         term_renderer_blend_rect(renderer, 0, strip_y, strip_w, strip_h, CHROME_STRIP_BG, 255);
         term_renderer_blend_rect(renderer, 0, strip_y + strip_h - 1, strip_w, 1, CHROME_STRIP_BORDER, 255);
         unsigned strip_cells = (unsigned)(strip_w / cell_width);
-        unsigned avail_cells = strip_cells > HAMBURGER_BUTTON_CELLS + PLUS_BUTTON_CELLS ? strip_cells - HAMBURGER_BUTTON_CELLS - PLUS_BUTTON_CELLS : 1u;
+        unsigned reserved = HAMBURGER_BUTTON_CELLS + PLUS_BUTTON_CELLS + WINBTN_CELLS * WINBTN_COUNT;
+        unsigned avail_cells = strip_cells > reserved ? strip_cells - reserved : 1u;
         g_tab_title_cap = compute_tab_title_cap(tabs, avail_cells);
         g_tab_avail_cells = avail_cells;
         unsigned active_tab = active_tab_index(sessions, active_index);
@@ -3815,8 +3840,9 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         term_renderer_blend_rect(renderer, cx - bar_thick / 2, cy - bar_len / 2,
                                  bar_thick, bar_len, CHROME_ICON, 255);
     }
-    /* Hamburger button at the right end of the top tab strip. */
-    int button_x = term_renderer_pixel_width(renderer) - (int)HAMBURGER_BUTTON_CELLS * cell_width;
+    /* Hamburger button left of the window controls on the top tab strip. */
+    int button_x = term_renderer_pixel_width(renderer) -
+                   (int)(HAMBURGER_BUTTON_CELLS + WINBTN_CELLS * WINBTN_COUNT) * cell_width;
     bool button_hot = hamburger != NULL && hamburger->active;
     term_renderer_fill_rounded_rect(renderer, button_x + 3, tab_row_y + 2,
                                     (int)HAMBURGER_BUTTON_CELLS * cell_width - 6, cell_height - 2, 5,
@@ -3838,6 +3864,52 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         for (int bar = 0; bar < 3; bar++) {
             term_renderer_fill_rounded_rect(renderer, icon_x, icon_y + bar * (bar_h + gap),
                                             icon_w, bar_h, bar_h / 2, ir, ig, ib, 255);
+        }
+    }
+    /* window controls: minimize / maximize / close at the very right end.
+       simple geometric glyphs at cell scale; close turns red under the
+       pointer, the one convention users rely on for confirmation-free
+       targeting */
+    {
+        int strip_w2 = term_renderer_pixel_width(renderer);
+        for (unsigned which = 0; which < WINBTN_COUNT; which++) {
+            int bx = winbtn_x(strip_w2, cell_width, which);
+            int bw = (int)WINBTN_CELLS * cell_width;
+            bool hot = g_winbtn_hover == (int)which;
+            if (hot) {
+                if (which == WINBTN_CLOSE) {
+                    term_renderer_fill_rounded_rect(renderer, bx + 2, tab_row_y + 2, bw - 4,
+                                                    cell_height - 2, 5, 200, 74, 68, 255);
+                } else {
+                    term_renderer_fill_rounded_rect(renderer, bx + 2, tab_row_y + 2, bw - 4,
+                                                    cell_height - 2, 5, CHROME_TAB_HOVER_BG, 255);
+                }
+            }
+            uint8_t cr = g_chrome.icon[0], cg = g_chrome.icon[1], cb = g_chrome.icon[2];
+            if (hot && which == WINBTN_CLOSE) { cr = 255; cg = 240; cb = 238; }
+            int cx = bx + bw / 2;
+            int cy = tab_row_y + cell_height / 2;
+            int s = cell_height * 2 / 5;
+            if (s < 6) s = 6;
+            int thick = cell_height / 9;
+            if (thick < 2) thick = 2;
+            if (which == WINBTN_MIN) {
+                term_renderer_blend_rect(renderer, cx - s / 2, cy + s / 3, s, thick, cr, cg, cb, 255);
+            } else if (which == WINBTN_MAX) {
+                int x0 = cx - s / 2;
+                int y0 = cy - s / 2;
+                term_renderer_blend_rect(renderer, x0, y0, s, thick, cr, cg, cb, 255);
+                term_renderer_blend_rect(renderer, x0, y0 + s - thick, s, thick, cr, cg, cb, 255);
+                term_renderer_blend_rect(renderer, x0, y0, thick, s, cr, cg, cb, 255);
+                term_renderer_blend_rect(renderer, x0 + s - thick, y0, thick, s, cr, cg, cb, 255);
+            } else {
+                /* close glyph rendered as text: the multiplication sign is a
+                   proper antialiased vector in the ui font, far cleaner than
+                   any stepwise pixel diagonal */
+                int text_y3 = tab_row_y + 1 + (cell_height - term_renderer_cell_height(renderer)) / 2;
+                term_renderer_draw_text(renderer, cx - term_renderer_cell_width(renderer) / 2,
+                                        text_y3 + 1, "\xc3\x97", cr, cg, cb);
+            }
         }
     }
     if (hamburger != NULL && hamburger->active) {
@@ -3989,6 +4061,43 @@ static Uint32 blink_timer_callback(void *userdata, SDL_TimerID timer_id, Uint32 
    text stays crisp on high-density displays instead of being upscaled.
    measured after window creation and re-measured on scale-change events. */
 static float g_font_scale = 1.0f;
+
+/* client-side decoration hit-test: empty strip areas drag the window,
+   window edges resize it, everything interactive (tabs, buttons, content)
+   falls through to normal mouse handling. coordinates arrive in logical
+   units; the strip layout is in device pixels, so convert by the scale */
+static SDL_HitTestResult niatemu_hit_test(SDL_Window *win, const SDL_Point *area, void *data)
+{
+    (void)win;
+    (void)data;
+    float scale = g_font_scale;
+    int x = (int)(area->x * scale);
+    int y = (int)(area->y * scale);
+    int w = g_strip_width_px;
+    int h = g_last_window_pixel_height;
+    if (w <= 0 || h <= 0) return SDL_HITTEST_NORMAL;
+    int border = (int)(6.0f * scale);
+    bool left = x < border;
+    bool right = x >= w - border;
+    bool top = y < border;
+    bool bottom = y >= h - border;
+    if (top && left) return SDL_HITTEST_RESIZE_TOPLEFT;
+    if (top && right) return SDL_HITTEST_RESIZE_TOPRIGHT;
+    if (bottom && left) return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+    if (bottom && right) return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+    if (left) return SDL_HITTEST_RESIZE_LEFT;
+    if (right) return SDL_HITTEST_RESIZE_RIGHT;
+    if (top) return SDL_HITTEST_RESIZE_TOP;
+    if (bottom) return SDL_HITTEST_RESIZE_BOTTOM;
+    int strip_h = g_strip_height_px;
+    if (y < strip_h) {
+        int cell_w = g_last_cell_width > 0 ? g_last_cell_width : 1;
+        int hamburger_x = w - (int)(HAMBURGER_BUTTON_CELLS + WINBTN_CELLS * WINBTN_COUNT) * cell_w;
+        int plus_end = (int)(g_plus_button_cell + PLUS_BUTTON_CELLS) * cell_w;
+        if (x >= plus_end && x < hamburger_x) return SDL_HITTEST_DRAGGABLE;
+    }
+    return SDL_HITTEST_NORMAL;
+}
 
 static float measure_window_scale(SDL_Window *window)
 {
@@ -4401,7 +4510,7 @@ int niatemu_platform_run(int argc, char **argv)
         "niatemu",
         term_renderer_pixel_width(renderer),
         term_renderer_pixel_height(renderer),
-        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (ui_config.quake_mode ? SDL_WINDOW_BORDERLESS : 0));
+        SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_BORDERLESS);
     if (window == NULL) {
         fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
@@ -4421,6 +4530,8 @@ int niatemu_platform_run(int argc, char **argv)
             }
         }
     }
+
+    SDL_SetWindowHitTest(window, niatemu_hit_test, NULL);
 
     /* restore the saved window size before first presentation so the
        workspace reopens at the geometry the user left it in (position is
@@ -6078,8 +6189,33 @@ int niatemu_platform_run(int argc, char **argv)
                     mouse_y < (float)g_strip_height_px) {
                     unsigned bar_column = (unsigned)(mouse_x / (float)mouse_cell_w);
                     unsigned total_cells = (unsigned)(term_renderer_pixel_width(renderer) / mouse_cell_w);
+                    if (event.button.button == SDL_BUTTON_LEFT) {
+                        int strip_w3 = term_renderer_pixel_width(renderer);
+                        int min_x = winbtn_x(strip_w3, mouse_cell_w, WINBTN_MIN);
+                        if ((int)mouse_x >= min_x) {
+                            int bw = (int)WINBTN_CELLS * mouse_cell_w;
+                            unsigned which = (unsigned)((int)(mouse_x - (float)min_x) / bw);
+                            if (which < WINBTN_COUNT) {
+                                unsigned actual = WINBTN_MIN + which;
+                                if (actual == WINBTN_MIN) {
+                                    SDL_MinimizeWindow(window);
+                                } else if (actual == WINBTN_MAX) {
+                                    if ((SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0) SDL_RestoreWindow(window);
+                                    else SDL_MaximizeWindow(window);
+                                } else {
+                                    SDL_Event quit_event;
+                                    SDL_zero(quit_event);
+                                    quit_event.type = SDL_EVENT_QUIT;
+                                    SDL_PushEvent(&quit_event);
+                                }
+                                dirty = true;
+                                have_event = SDL_PollEvent(&event);
+                                continue;
+                            }
+                        }
+                    }
                     if (event.button.button == SDL_BUTTON_LEFT &&
-                        bar_column + HAMBURGER_BUTTON_CELLS >= total_cells) {
+                        bar_column + HAMBURGER_BUTTON_CELLS + WINBTN_CELLS * WINBTN_COUNT >= total_cells) {
                         hamburger_menu.active = true;
                         hamburger_menu.hover = -1;
                         hamburger_menu.scroll = 0;
@@ -6282,6 +6418,23 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                     if (new_hover != g_tab_hover) {
                         g_tab_hover = new_hover;
+                        dirty = true;
+                    }
+                }
+                {
+                    int hover_w = -1;
+                    if (event.motion.y < (float)g_strip_height_px) {
+                        int strip_w4 = term_renderer_pixel_width(renderer);
+                        int cw4 = term_renderer_cell_width(renderer);
+                        int min_x4 = winbtn_x(strip_w4, cw4, WINBTN_MIN);
+                        if ((int)event.motion.x >= min_x4) {
+                            int bw4 = (int)WINBTN_CELLS * cw4;
+                            int which4 = (int)(event.motion.x - (float)min_x4) / bw4;
+                            if (which4 >= 0 && which4 < (int)WINBTN_COUNT) hover_w = which4;
+                        }
+                    }
+                    if (hover_w != g_winbtn_hover) {
+                        g_winbtn_hover = hover_w;
                         dirty = true;
                     }
                 }
