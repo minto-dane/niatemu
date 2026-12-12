@@ -2989,6 +2989,105 @@ static void url_hints_scan(TermTerminal *terminal, uint16_t scroll_offset, UrlHi
 #define UI_TEXT_SECONDARY 148, 154, 170
 #define UI_SEPARATOR_COLOR 64, 68, 84
 
+/* Theme-adaptive chrome palette: the tab strip, buttons and overlays derive
+   their surfaces from the terminal theme's background/foreground so chrome
+   never clashes with light themes. Dark themes keep the refined muted look;
+   light themes get airy light surfaces with the same hierarchy. Computed once
+   per frame (ui_chrome_update) because the UI thread is single-threaded. */
+typedef struct {
+    uint8_t strip_bg[3];       /* tab strip surface */
+    uint8_t strip_border[3];   /* strip bottom hairline */
+    uint8_t tab_active_bg[3];  /* active tab pill */
+    uint8_t tab_hover_bg[3];   /* hover/idle raised surface */
+    uint8_t tab_text_active[3];
+    uint8_t tab_text_dim[3];
+    uint8_t close_x_active[3];
+    uint8_t close_x_dim[3];
+    uint8_t icon[3];           /* button glyph color */
+    uint8_t accent[3];         /* accent underline, badges, labels */
+    uint8_t accent_text[3];    /* text drawn on accent surfaces */
+    uint8_t panel_bg[3];       /* floating panels/menus */
+    uint8_t text_primary[3];
+    uint8_t text_secondary[3];
+    uint8_t separator[3];
+    bool light;
+} UiChrome;
+
+static UiChrome g_chrome;
+
+static uint8_t ui_channel_delta(uint8_t base, int delta)
+{
+    int v = (int)base + delta;
+    if (v < 0) v = 0;
+    if (v > 255) v = 255;
+    return (uint8_t)v;
+}
+
+static void ui_chrome_set(uint8_t out[3], uint8_t r, uint8_t g, uint8_t b)
+{
+    out[0] = r; out[1] = g; out[2] = b;
+}
+
+static void ui_chrome_shift(uint8_t out[3], const uint8_t base[3], int delta)
+{
+    out[0] = ui_channel_delta(base[0], delta);
+    out[1] = ui_channel_delta(base[1], delta);
+    out[2] = ui_channel_delta(base[2], delta);
+}
+
+static void ui_chrome_update(const UiConfig *config)
+{
+    const uint8_t *bg = config->background;
+    const uint8_t *fg = config->foreground;
+    unsigned lum = (unsigned)bg[0] * 299u + (unsigned)bg[1] * 587u + (unsigned)bg[2] * 114u;
+    bool light = lum > 128000u;
+    g_chrome.light = light;
+    int dir = light ? -1 : 1;
+    /* surfaces: strip slightly raised/sunken vs terminal bg, active tab more so */
+    ui_chrome_shift(g_chrome.strip_bg, bg, 7 * dir);
+    ui_chrome_shift(g_chrome.strip_border, bg, 26 * dir);
+    ui_chrome_shift(g_chrome.tab_active_bg, bg, 18 * dir);
+    ui_chrome_shift(g_chrome.tab_hover_bg, bg, 11 * dir);
+    ui_chrome_shift(g_chrome.panel_bg, bg, 8 * dir);
+    /* text: foreground full-strength for active, mixed toward bg when dim */
+    ui_chrome_set(g_chrome.tab_text_active, fg[0], fg[1], fg[2]);
+    ui_chrome_set(g_chrome.text_primary, fg[0], fg[1], fg[2]);
+    for (int c = 0; c < 3; c++) {
+        g_chrome.tab_text_dim[c] = (uint8_t)(((unsigned)fg[c] * 55u + (unsigned)bg[c] * 45u) / 100u);
+        g_chrome.text_secondary[c] = (uint8_t)(((unsigned)fg[c] * 60u + (unsigned)bg[c] * 40u) / 100u);
+    }
+    ui_chrome_shift(g_chrome.close_x_active, fg, 0);
+    for (int c = 0; c < 3; c++) {
+        g_chrome.close_x_dim[c] = (uint8_t)(((unsigned)fg[c] * 45u + (unsigned)bg[c] * 55u) / 100u);
+    }
+    ui_chrome_set(g_chrome.icon, fg[0], fg[1], fg[2]);
+    /* accent: the calm blue tuned for both themes; slightly deeper on light
+       surfaces so the underline and badges keep contrast */
+    if (light) {
+        ui_chrome_set(g_chrome.accent, 62, 108, 178);
+        ui_chrome_set(g_chrome.accent_text, 255, 255, 255);
+    } else {
+        ui_chrome_set(g_chrome.accent, 92, 138, 200);
+        ui_chrome_set(g_chrome.accent_text, 18, 20, 28);
+    }
+    ui_chrome_shift(g_chrome.separator, bg, 24 * dir);
+}
+#define CHROME_STRIP_BG g_chrome.strip_bg[0], g_chrome.strip_bg[1], g_chrome.strip_bg[2]
+#define CHROME_STRIP_BORDER g_chrome.strip_border[0], g_chrome.strip_border[1], g_chrome.strip_border[2]
+#define CHROME_TAB_ACTIVE_BG g_chrome.tab_active_bg[0], g_chrome.tab_active_bg[1], g_chrome.tab_active_bg[2]
+#define CHROME_TAB_HOVER_BG g_chrome.tab_hover_bg[0], g_chrome.tab_hover_bg[1], g_chrome.tab_hover_bg[2]
+#define CHROME_TAB_TEXT_ACTIVE g_chrome.tab_text_active[0], g_chrome.tab_text_active[1], g_chrome.tab_text_active[2]
+#define CHROME_TAB_TEXT_DIM g_chrome.tab_text_dim[0], g_chrome.tab_text_dim[1], g_chrome.tab_text_dim[2]
+#define CHROME_CLOSE_ACTIVE g_chrome.close_x_active[0], g_chrome.close_x_active[1], g_chrome.close_x_active[2]
+#define CHROME_CLOSE_DIM g_chrome.close_x_dim[0], g_chrome.close_x_dim[1], g_chrome.close_x_dim[2]
+#define CHROME_ICON g_chrome.icon[0], g_chrome.icon[1], g_chrome.icon[2]
+#define CHROME_ACCENT g_chrome.accent[0], g_chrome.accent[1], g_chrome.accent[2]
+#define CHROME_ACCENT_TEXT g_chrome.accent_text[0], g_chrome.accent_text[1], g_chrome.accent_text[2]
+#define CHROME_PANEL_BG g_chrome.panel_bg[0], g_chrome.panel_bg[1], g_chrome.panel_bg[2]
+#define CHROME_TEXT_PRIMARY g_chrome.text_primary[0], g_chrome.text_primary[1], g_chrome.text_primary[2]
+#define CHROME_TEXT_SECONDARY g_chrome.text_secondary[0], g_chrome.text_secondary[1], g_chrome.text_secondary[2]
+#define CHROME_SEPARATOR g_chrome.separator[0], g_chrome.separator[1], g_chrome.separator[2]
+
 /* Floating prompt bar: rounded panel with a soft shadow, an accent-colored
    label on the left and primary-colored message text. Used for the search bar,
    paste/hyperlink confirmations and notification toasts. */
@@ -2998,14 +3097,14 @@ static void draw_prompt_bar(TermRenderer *renderer, int x, int y, int width,
     int height = cell_height + 12;
     int cell_width = term_renderer_cell_width(renderer);
     term_renderer_draw_shadow_box(renderer, x, y, width, height, 8);
-    term_renderer_fill_rounded_rect(renderer, x, y, width, height, 8, UI_PANEL_COLOR, 245);
+    term_renderer_fill_rounded_rect(renderer, x, y, width, height, 8, CHROME_PANEL_BG, 245);
     int text_y = y + 6;
     int cursor_x = x + 14;
     if (label != NULL && label[0] != '\0') {
-        term_renderer_draw_text(renderer, cursor_x, text_y, label, UI_ACCENT_COLOR);
+        term_renderer_draw_text(renderer, cursor_x, text_y, label, CHROME_ACCENT);
         cursor_x += ((int)strlen(label) + 1) * cell_width;
     }
-    term_renderer_draw_text(renderer, cursor_x, text_y, text, UI_TEXT_PRIMARY);
+    term_renderer_draw_text(renderer, cursor_x, text_y, text, CHROME_TEXT_PRIMARY);
 }
 
 static void draw_pane_frame(TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset,
@@ -3088,7 +3187,7 @@ static void draw_pane_frame(TermRenderer *renderer, TermTerminal *terminal, uint
             term_renderer_fill_rounded_rect(renderer, badge_x, badge_y,
                                             cell_width + 5, cell_height + 2, 4,
                                             UI_ACCENT_COLOR, 235);
-            term_renderer_draw_text(renderer, badge_x + 3, badge_y + 1, label, 18, 20, 28);
+            term_renderer_draw_text(renderer, badge_x + 3, badge_y + 1, label, CHROME_ACCENT_TEXT);
         }
     }
     if (notification != NULL && notification[0] != '\0') {
@@ -3133,7 +3232,7 @@ static void draw_action_menu(TermRenderer *renderer, const UiConfig *ui_config,
 {
     term_renderer_draw_shadow_box(renderer, menu_x, menu_y, menu_width, panel_height, 10);
     term_renderer_fill_rounded_rect(renderer, menu_x, menu_y, menu_width, panel_height, 10,
-                                    UI_PANEL_COLOR, 255);
+                                    CHROME_PANEL_BG, 255);
     for (unsigned index = scroll; index < HAMBURGER_COUNT; index++) {
         int visible_y = menu_visible_item_offset(index, scroll, panel_height);
         if (visible_y < 0) break;
@@ -3254,6 +3353,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                     const SettingsOverlay *settings, const UiConfig *ui_config,
                     const HamburgerMenu *hamburger)
 {
+    if (ui_config != NULL) ui_chrome_update(ui_config);
     unsigned tab_index = active_tab_index(sessions, active_index);
     TerminalTab *tab = &tabs[tab_index];
     SplitLayoutRect rects[SPLIT_LAYOUT_MAX_PANES];
@@ -3280,14 +3380,14 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                      (int)(rects[index].column + rects[index].columns) * cell_width + (int)g_pad_x,
                                      (int)rects[index].row * cell_height + (int)g_pad_y + strip_h,
                                      cell_width, (int)rects[index].rows * cell_height,
-                                     48, 52, 66, 255);
+                                     CHROME_STRIP_BORDER, 255);
         }
         if (rects[index].row + rects[index].rows < content_rows) {
             term_renderer_blend_rect(renderer,
                                      (int)rects[index].column * cell_width + (int)g_pad_x,
                                      (int)(rects[index].row + rects[index].rows) * cell_height + (int)g_pad_y + strip_h,
                                      (int)rects[index].columns * cell_width, cell_height,
-                                     48, 52, 66, 255);
+                                     CHROME_STRIP_BORDER, 255);
         }
     }
     for (unsigned index = 0; index < count; index++) {
@@ -3457,8 +3557,8 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     {
         int strip_y = 0;
         int strip_w = term_renderer_pixel_width(renderer);
-        term_renderer_blend_rect(renderer, 0, strip_y, strip_w, strip_h, 38, 42, 56, 255);
-        term_renderer_blend_rect(renderer, 0, strip_y + strip_h - 1, strip_w, 1, 64, 72, 96, 255);
+        term_renderer_blend_rect(renderer, 0, strip_y, strip_w, strip_h, CHROME_STRIP_BG, 255);
+        term_renderer_blend_rect(renderer, 0, strip_y + strip_h - 1, strip_w, 1, CHROME_STRIP_BORDER, 255);
         unsigned strip_cells = (unsigned)(strip_w / cell_width);
         unsigned avail_cells = strip_cells > HAMBURGER_BUTTON_CELLS + PLUS_BUTTON_CELLS ? strip_cells - HAMBURGER_BUTTON_CELLS - PLUS_BUTTON_CELLS : 1u;
         g_tab_title_cap = compute_tab_title_cap(tabs, avail_cells);
@@ -3488,12 +3588,12 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             bool is_active = index == active_tab;
             if (is_active) {
                 term_renderer_fill_rounded_rect(renderer, px + 1, strip_y + 2, pw - 2, strip_h - 1, 5,
-                                                50, 55, 72, 255);
+                                                CHROME_TAB_ACTIVE_BG, 255);
                 term_renderer_blend_rect(renderer, px + 4, strip_y + strip_h - 2, pw - 8, 2,
                                          UI_ACCENT_COLOR, 255);
             } else if ((int)index == g_tab_hover) {
                 term_renderer_fill_rounded_rect(renderer, px + 1, strip_y + 2, pw - 2, strip_h - 1, 5,
-                                                40, 44, 58, 255);
+                                                CHROME_TAB_HOVER_BG, 255);
             }
             int text_y = strip_y + 1;
             int text_x = px + cell_width;
@@ -3508,10 +3608,13 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             if (strlen(tab_label) > max_chars) {
                 tab_label[max_chars] = '\0';
             }
-            term_renderer_draw_text(renderer, text_x, text_y, tab_label,
-                                    is_active ? 235 : 148, is_active ? 238 : 152, is_active ? 246 : 162);
-            term_renderer_draw_text(renderer, px + pw - cell_width * 2, text_y, "\xc3\x97",
-                                    is_active ? 200 : 110, is_active ? 204 : 114, is_active ? 214 : 124);
+            if (is_active) {
+                term_renderer_draw_text(renderer, text_x, text_y, tab_label, CHROME_TAB_TEXT_ACTIVE);
+                term_renderer_draw_text(renderer, px + pw - cell_width * 2, text_y, "\xc3\x97", CHROME_CLOSE_ACTIVE);
+            } else {
+                term_renderer_draw_text(renderer, text_x, text_y, tab_label, CHROME_TAB_TEXT_DIM);
+                term_renderer_draw_text(renderer, px + pw - cell_width * 2, text_y, "\xc3\x97", CHROME_CLOSE_DIM);
+            }
             cell_x += item_cells;
         }
     }
@@ -3523,7 +3626,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         int plus_w = (int)PLUS_BUTTON_CELLS * cell_width;
         term_renderer_fill_rounded_rect(renderer, plus_x + 3, tab_row_y + 2,
                                         plus_w - 6, cell_height - 2, 5,
-                                        44, 50, 66, 255);
+                                        CHROME_TAB_HOVER_BG, 255);
         /* resolution-independent plus icon: two bars scaled to cell metrics,
            bright enough to read at a glance */
         int bar_len = cell_height * 3 / 5;
@@ -3532,16 +3635,18 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         int cx = plus_x + plus_w / 2;
         int cy = tab_row_y + cell_height / 2;
         term_renderer_blend_rect(renderer, cx - bar_len / 2, cy - bar_thick / 2,
-                                 bar_len, bar_thick, 210, 215, 228, 255);
+                                 bar_len, bar_thick, CHROME_ICON, 255);
         term_renderer_blend_rect(renderer, cx - bar_thick / 2, cy - bar_len / 2,
-                                 bar_thick, bar_len, 210, 215, 228, 255);
+                                 bar_thick, bar_len, CHROME_ICON, 255);
     }
     /* Hamburger button at the right end of the top tab strip. */
     int button_x = term_renderer_pixel_width(renderer) - (int)HAMBURGER_BUTTON_CELLS * cell_width;
     bool button_hot = hamburger != NULL && hamburger->active;
     term_renderer_fill_rounded_rect(renderer, button_x + 3, tab_row_y + 2,
                                     (int)HAMBURGER_BUTTON_CELLS * cell_width - 6, cell_height - 2, 5,
-                                    button_hot ? 58 : 34, button_hot ? 64 : 38, button_hot ? 84 : 48, 255);
+                                    button_hot ? g_chrome.tab_active_bg[0] : g_chrome.tab_hover_bg[0],
+                                    button_hot ? g_chrome.tab_active_bg[1] : g_chrome.tab_hover_bg[1],
+                                    button_hot ? g_chrome.tab_active_bg[2] : g_chrome.tab_hover_bg[2], 255);
     /* resolution-independent hamburger icon: three bars scaled to the cell
        metrics so the affordance stays visible at large font sizes */
     {
@@ -3553,7 +3658,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         int gap = (icon_h - 3 * bar_h) / 2;
         int icon_x = button_x + ((int)HAMBURGER_BUTTON_CELLS * cell_width - icon_w) / 2;
         int icon_y = tab_row_y + (cell_height - icon_h) / 2 + 1;
-        uint8_t ir = button_hot ? (uint8_t)240 : (uint8_t)200, ig = button_hot ? (uint8_t)244 : (uint8_t)205, ib = button_hot ? (uint8_t)252 : (uint8_t)216;
+        uint8_t ir = g_chrome.icon[0], ig = g_chrome.icon[1], ib = g_chrome.icon[2];
         for (int bar = 0; bar < 3; bar++) {
             term_renderer_fill_rounded_rect(renderer, icon_x, icon_y + bar * (bar_h + gap),
                                             icon_w, bar_h, bar_h / 2, ir, ig, ib, 255);
