@@ -1,7 +1,10 @@
+#define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "platform/image_child.h"
 #include "render/image_decode.h"
 #include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -173,14 +176,28 @@ static void decoder_child_main(int input_fd, int output_fd)
     }
 }
 
+
+/* helper-process entry: runs the decoder loop on the inherited pipe fds.
+   never returns */
+void image_decoder_helper_main(int input_fd, int output_fd)
+{
+    decoder_child_main(input_fd, output_fd);
+    _exit(0);
+}
+
 bool image_decoder_start(ImageDecoderChild *child)
 {
     if (child == NULL) return false;
     memset(child, 0, sizeof(*child));
     child->to_child[0] = child->to_child[1] = -1;
     child->from_child[0] = child->from_child[1] = -1;
+#if defined(__linux__)
+    if (pipe2(child->to_child, O_CLOEXEC) != 0) return false;
+    if (pipe2(child->from_child, O_CLOEXEC) != 0) {
+#else
     if (pipe(child->to_child) != 0) return false;
     if (pipe(child->from_child) != 0) {
+#endif
         close(child->to_child[0]);
         close(child->to_child[1]);
         return false;
@@ -194,10 +211,22 @@ bool image_decoder_start(ImageDecoderChild *child)
         return false;
     }
     if (pid == 0) {
+        /* the parent's pipe ends must not survive into the helper, or the
+           helper itself keeps the pipe open and EOF never reaches it when
+           the parent dies — the helper would leak forever */
         close(child->to_child[1]);
         close(child->from_child[0]);
-        decoder_child_main(child->to_child[0], child->from_child[1]);
-        _exit(0);
+        fcntl(child->to_child[0], F_SETFD, 0L);
+        fcntl(child->from_child[1], F_SETFD, 0L);
+        /* re-exec the binary in helper mode: fork-in-threaded-process is
+           undefined for anything but exec, so the decoder never runs on
+           inherited thread state */
+        char in_arg[16];
+        char out_arg[16];
+        snprintf(in_arg, sizeof(in_arg), "%d", child->to_child[0]);
+        snprintf(out_arg, sizeof(out_arg), "%d", child->from_child[1]);
+        execl("/proc/self/exe", "niatemu", "--image-decoder-helper", in_arg, out_arg, (char *)NULL);
+        _exit(1);
     }
     close(child->to_child[0]);
     close(child->from_child[1]);

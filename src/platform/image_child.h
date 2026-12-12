@@ -21,6 +21,7 @@ typedef struct ImageDecoderChild {
 } ImageDecoderChild;
 
 bool image_decoder_start(ImageDecoderChild *child);
+void image_decoder_helper_main(int input_fd, int output_fd);
 uint8_t *image_decoder_decode(ImageDecoderChild *child, const uint8_t *png, size_t length,
                               int *width, int *height);
 void image_decoder_stop(ImageDecoderChild *child);
