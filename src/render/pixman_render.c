@@ -17,6 +17,11 @@ struct TermRenderer {
     struct fcft_font *font_bold_italic;
     pixman_image_t *image;
     uint32_t *pixels;
+    /* when non-NULL the renderer draws directly into this externally owned
+       memory (the windowing system's presentation buffer) instead of the
+       private framebuffer, making presentation zero-copy */
+    uint32_t *external_pixels;
+    size_t external_stride;
     int width;
     int height;
     int cell_width;
@@ -163,6 +168,17 @@ static bool allocate_image(TermRenderer *renderer)
 
     renderer->width = (int)renderer->columns * renderer->cell_width + (int)(2u * renderer->pad_x);
     renderer->height = (int)renderer->rows * renderer->cell_height + (int)(2u * renderer->pad_y);
+    if (renderer->external_pixels != NULL) {
+        /* zero-copy target: pixman references the external memory directly —
+           no backing store is allocated here at all */
+        renderer->image = pixman_image_create_bits(
+            PIXMAN_a8r8g8b8,
+            renderer->width,
+            renderer->height,
+            renderer->external_pixels,
+            (int)renderer->external_stride);
+        return renderer->image != NULL;
+    }
     renderer->pixels = calloc((size_t)renderer->width * (size_t)renderer->height, sizeof(uint32_t));
     if (renderer->pixels == NULL) {
         return false;
@@ -174,6 +190,34 @@ static bool allocate_image(TermRenderer *renderer)
         renderer->pixels,
         renderer->width * 4);
     return renderer->image != NULL;
+}
+
+/* direct pixel-writing helpers shared by the few paths that bypass pixman
+   compositing: the write target is whichever memory is bound, and the row
+   stride in pixels differs in external mode because surface pitches are
+   aligned, not width*4 */
+static inline uint32_t *renderer_target_pixels(const TermRenderer *renderer)
+{
+    return renderer->external_pixels != NULL ? renderer->external_pixels : renderer->pixels;
+}
+
+static inline size_t renderer_target_stride(const TermRenderer *renderer)
+{
+    return renderer->external_pixels != NULL
+        ? renderer->external_stride / sizeof(uint32_t)
+        : (size_t)renderer->width;
+}
+
+bool term_renderer_set_external_pixels(TermRenderer *renderer, uint32_t *pixels, size_t stride_bytes)
+{
+    if (renderer == NULL) return false;
+    if (renderer->external_pixels == pixels &&
+        (pixels == NULL || renderer->external_stride == stride_bytes)) {
+        return true;
+    }
+    renderer->external_pixels = pixels;
+    renderer->external_stride = stride_bytes;
+    return allocate_image(renderer);
 }
 
 static const uint8_t default_palette[16][3] = {
@@ -450,7 +494,7 @@ static void composite_glyph_direct(TermRenderer *renderer, uint8_t fr, uint8_t f
     }
     for (int row = 0; row < height; row++) {
         const uint8_t *alpha = bits + (size_t)(src_y + row) * (size_t)stride + (size_t)src_x;
-        uint32_t *pixel = renderer->pixels + (size_t)(dy + row) * (size_t)renderer->width + (size_t)dx;
+        uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)(dy + row) * renderer_target_stride(renderer) + (size_t)dx;
         for (int column = 0; column < width; column++) {
             unsigned a = alpha[column];
             if (a != 0) {
@@ -498,7 +542,7 @@ static void composite_glyph_direct_lcd(TermRenderer *renderer, uint8_t fr, uint8
     }
     for (int row = 0; row < height; row++) {
         const uint32_t *coverage = bits + (size_t)(src_y + row) * (size_t)stride + (size_t)src_x;
-        uint32_t *pixel = renderer->pixels + (size_t)(dy + row) * (size_t)renderer->width + (size_t)dx;
+        uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)(dy + row) * renderer_target_stride(renderer) + (size_t)dx;
         for (int column = 0; column < width; column++) {
             uint32_t cov = coverage[column];
             if (cov != 0) {
@@ -726,7 +770,7 @@ void term_renderer_blend_rect(TermRenderer *renderer, int x, int y, int width, i
     renderer->overlay_dirty = true;
     unsigned inverse = 255u - alpha;
     for (int row = y; row < y + height; row++) {
-        uint32_t *pixel = renderer->pixels + (size_t)row * (size_t)renderer->width + x;
+        uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)row * renderer_target_stride(renderer) + x;
         for (int column = 0; column < width; column++, pixel++) {
             uint32_t old = *pixel;
             unsigned old_r = (old >> 16) & 0xffu;
@@ -771,7 +815,7 @@ void term_renderer_fill_rounded_rect(TermRenderer *renderer, int x, int y, int w
                 if (edge <= 0.0) continue;
                 coverage = edge >= 1.0 ? 1.0 : edge;
             }
-            uint32_t *pixel = renderer->pixels + (size_t)py * (size_t)renderer->width + (size_t)column;
+            uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)py * renderer_target_stride(renderer) + (size_t)column;
             unsigned eff_alpha = (unsigned)((double)alpha * coverage + 0.5);
             if (eff_alpha == 0) continue;
             unsigned inverse = 255u - eff_alpha;
@@ -1156,12 +1200,14 @@ bool term_renderer_draw(TermRenderer *renderer, const TermTerminal *terminal)
 
 uint32_t *term_renderer_pixels(TermRenderer *renderer)
 {
-    return renderer->pixels;
+    return renderer->external_pixels != NULL ? renderer->external_pixels : renderer->pixels;
 }
 
 size_t term_renderer_pitch(const TermRenderer *renderer)
 {
-    return (size_t)renderer->width * sizeof(uint32_t);
+    return renderer->external_pixels != NULL
+        ? renderer->external_stride
+        : (size_t)renderer->width * sizeof(uint32_t);
 }
 
 int term_renderer_pixel_width(const TermRenderer *renderer)

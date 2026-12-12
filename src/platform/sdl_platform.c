@@ -116,6 +116,7 @@ typedef struct Presenter {
     SDL_Renderer *renderer;
     SDL_Texture *texture;
     bool use_window_surface;
+    bool direct_surface;
 } Presenter;
 
 typedef struct HyperlinkPrompt {
@@ -3516,6 +3517,25 @@ static bool present_frame(Presenter *presenter, TermRenderer *renderer)
         if (window_surface == NULL) {
             return false;
         }
+        if (presenter->direct_surface) {
+            /* rendering already landed in the surface memory; only the
+               sub-cell remainder fill and the update remain */
+            const uint32_t *px = term_renderer_pixels(renderer);
+            uint32_t v = px[0];
+            int rw = (int)term_renderer_pixel_width(renderer);
+            int rh = (int)term_renderer_pixel_height(renderer);
+            if (window_surface->w > rw) {
+                SDL_Rect strip = {rw, 0, window_surface->w - rw, window_surface->h};
+                (void)SDL_FillSurfaceRect(window_surface, &strip,
+                                          SDL_MapSurfaceRGB(window_surface, (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v));
+            }
+            if (window_surface->h > rh) {
+                SDL_Rect strip = {0, rh, rw, window_surface->h - rh};
+                (void)SDL_FillSurfaceRect(window_surface, &strip,
+                                          SDL_MapSurfaceRGB(window_surface, (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v));
+            }
+            return SDL_UpdateWindowSurface(presenter->window);
+        }
         SDL_Surface *source = SDL_CreateSurfaceFrom(term_renderer_pixel_width(renderer),
                                                     term_renderer_pixel_height(renderer),
                                                     SDL_PIXELFORMAT_ARGB8888,
@@ -3576,6 +3596,27 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                     const SettingsOverlay *settings, const UiConfig *ui_config,
                     const HamburgerMenu *hamburger, const TabRenameState *tab_rename)
 {
+    if (presenter->use_window_surface) {
+        /* zero-copy presentation: bind the pixman renderer straight into the
+           window surface memory. validated every frame because window resizes
+           recreate the surface; a format or size mismatch falls back to the
+           private framebuffer plus blit path in present_frame */
+        SDL_Surface *bind_surface = SDL_GetWindowSurface(presenter->window);
+        bool direct = false;
+        if (bind_surface != NULL &&
+            (bind_surface->format == SDL_PIXELFORMAT_ARGB8888 ||
+             bind_surface->format == SDL_PIXELFORMAT_XRGB8888) &&
+            bind_surface->w >= term_renderer_pixel_width(renderer) &&
+            bind_surface->h >= term_renderer_pixel_height(renderer) &&
+            bind_surface->pitch >= term_renderer_pixel_width(renderer) * 4) {
+            direct = term_renderer_set_external_pixels(renderer, bind_surface->pixels,
+                                                       (size_t)bind_surface->pitch);
+        }
+        if (!direct) {
+            (void)term_renderer_set_external_pixels(renderer, NULL, 0);
+        }
+        presenter->direct_surface = direct;
+    }
     if (ui_config != NULL) ui_chrome_update(ui_config);
     unsigned tab_index = active_tab_index(sessions, active_index);
     TerminalTab *tab = &tabs[tab_index];
@@ -4661,7 +4702,11 @@ int niatemu_platform_run(int argc, char **argv)
     }
 
     Presenter presenter = {.window = window};
-    presenter.use_window_surface = getenv("NIATEMU_WINDOW_SURFACE") != NULL && SDL_GetWindowSurface(window) != NULL;
+    /* window-surface presentation is the default: it avoids the texture copy
+       and, with direct binding, the private framebuffer entirely — on a large
+       window that is multiple megabytes of memory per instance. the env var
+       remains as an escape hatch to the texture path */
+    presenter.use_window_surface = getenv("NIATEMU_TEXTURE_PRESENT") == NULL && SDL_GetWindowSurface(window) != NULL;
     if (!presenter.use_window_surface) {
         /* renderer selection: the software renderer presents through the
            window-system framebuffer path (XShm on X11) at a fraction of the

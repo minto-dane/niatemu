@@ -48,6 +48,13 @@ void term_renderer_draw_shadow_box(TermRenderer *renderer, int x, int y, int wid
 void term_renderer_draw_text(TermRenderer *renderer, int x, int y, const char *text,
                              uint8_t red, uint8_t green, uint8_t blue);
 uint32_t *term_renderer_pixels(TermRenderer *renderer);
+
+/* bind the renderer's drawing target to externally owned memory — typically
+   the windowing system's presentation buffer — so rendering lands in the
+   displayed surface with no copy. pass NULL to return to the private
+   framebuffer. the caller must re-bind whenever the external memory is
+   recreated (window resize) and must not free it while bound. */
+bool term_renderer_set_external_pixels(TermRenderer *renderer, uint32_t *pixels, size_t stride_bytes);
 size_t term_renderer_pitch(const TermRenderer *renderer);
 int term_renderer_pixel_width(const TermRenderer *renderer);
 int term_renderer_pixel_height(const TermRenderer *renderer);
