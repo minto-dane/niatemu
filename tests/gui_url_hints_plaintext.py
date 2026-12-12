@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="niatemu-test-")
+os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp(prefix="niatemu-test-state-")
 
 import sys as _xsys, os as _xos
 _xsys.path.insert(0, _xos.path.dirname(_xos.path.abspath(__file__)))

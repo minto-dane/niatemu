@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="niatemu-test-")
+os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp(prefix="niatemu-test-state-")
 
 # isolation: private Xvfb so overlapping windows/focus from other tests cannot
 # steal clicks; see gui_xserver.py
