@@ -80,7 +80,8 @@ void ui_config_defaults(UiConfig *config)
     default_keybinding(config, 33, 'y', UI_ACTION_ZOOM_TOGGLE);
     default_keybinding(config, 34, 'b', UI_ACTION_TAB_DETACH);
     default_keybinding(config, 35, 'r', UI_ACTION_TAB_MERGE);
-    config->keybinding_count = 36;
+    default_keybinding(config, 36, ',', UI_ACTION_SETTINGS_TOGGLE);
+    config->keybinding_count = 37;
 }
 
 static char *trim(char *text)
