@@ -54,6 +54,12 @@ struct TermRenderer {
     bool reverse_video;
     bool blink_visible;
     bool overlay_dirty;
+    /* damage region in surface pixel coordinates, accumulated by every
+       write operation below. the presenter pushes exactly these rects to
+       the windowing system instead of the full window — at large window
+       sizes the difference between a few changed rows and 12-33 MiB of
+       per-frame copies is the dominant presentation cost. */
+    pixman_region32_t damage;
     /* shaped-run cache: shaping (HarfBuzz) dominates full-screen redraws at
        large grid sizes, but terminal rows are highly repetitive — identical
        text shaped with the same font always yields identical glyph arrays,
@@ -168,6 +174,10 @@ static bool allocate_image(TermRenderer *renderer)
 
     renderer->width = (int)renderer->columns * renderer->cell_width + (int)(2u * renderer->pad_x);
     renderer->height = (int)renderer->rows * renderer->cell_height + (int)(2u * renderer->pad_y);
+    /* the backing memory just changed: everything must be pushed once */
+    pixman_region32_clear(&renderer->damage);
+    pixman_region32_union_rect(&renderer->damage, &renderer->damage, 0, 0,
+                               (unsigned)renderer->width, (unsigned)renderer->height);
     if (renderer->external_pixels != NULL) {
         /* zero-copy target: pixman references the external memory directly —
            no backing store is allocated here at all */
@@ -317,6 +327,7 @@ TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, cons
     renderer->rows = rows;
     renderer->cell_cache = calloc((size_t)columns * rows, sizeof(TermCell));
     renderer->cursor_cache = calloc(rows, sizeof(uint16_t));
+    pixman_region32_init(&renderer->damage);
     if (renderer->cell_cache == NULL || renderer->cursor_cache == NULL || !allocate_image(renderer)) {
         term_renderer_free(renderer);
         return NULL;
@@ -327,6 +338,32 @@ TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, cons
 TermRenderer *term_renderer_new(uint16_t columns, uint16_t rows)
 {
     return term_renderer_new_configured(columns, rows, NULL);
+}
+
+
+unsigned term_renderer_damage_count(TermRenderer *renderer)
+{
+    int n = 0;
+    (void)pixman_region32_rectangles(&renderer->damage, &n);
+    return (unsigned)n;
+}
+
+void term_renderer_damage_snapshot(TermRenderer *renderer, int32_t *out_xywh, unsigned capacity)
+{
+    int n = 0;
+    pixman_box32_t *boxes = pixman_region32_rectangles(&renderer->damage, &n);
+    unsigned count = (unsigned)n < capacity ? (unsigned)n : capacity;
+    for (unsigned i = 0; i < count; i++) {
+        out_xywh[i * 4 + 0] = boxes[i].x1;
+        out_xywh[i * 4 + 1] = boxes[i].y1;
+        out_xywh[i * 4 + 2] = boxes[i].x2 - boxes[i].x1;
+        out_xywh[i * 4 + 3] = boxes[i].y2 - boxes[i].y1;
+    }
+}
+
+void term_renderer_damage_clear(TermRenderer *renderer)
+{
+    pixman_region32_clear(&renderer->damage);
 }
 
 void term_renderer_free(TermRenderer *renderer)
@@ -344,6 +381,7 @@ void term_renderer_free(TermRenderer *renderer)
     for (unsigned i = 0; i < 128u; i++) {
         fcft_text_run_destroy(renderer->run_cache[i].run);
     }
+    pixman_region32_fini(&renderer->damage);
     free(renderer->pixels);
     free(renderer->cell_cache);
     free(renderer->cursor_cache);
@@ -407,6 +445,13 @@ static void warm_font_fallback(TermRenderer *renderer)
     (void)fcft_rasterize_grapheme_utf32(renderer->font, 3, emoji_cluster, FCFT_SUBPIXEL_DEFAULT);
 }
 
+static void damage_add(TermRenderer *renderer, int x, int y, int width, int height)
+{
+    if (width <= 0 || height <= 0) return;
+    pixman_region32_union_rect(&renderer->damage, &renderer->damage, x, y,
+                               (unsigned)width, (unsigned)height);
+}
+
 static void fill_cell(TermRenderer *renderer, int x, int y, int width, int height, pixman_color_t color)
 {
     pixman_rectangle16_t rect = {
@@ -416,6 +461,7 @@ static void fill_cell(TermRenderer *renderer, int x, int y, int width, int heigh
         .height = (uint16_t)height,
     };
     pixman_image_fill_rectangles(PIXMAN_OP_SRC, renderer->image, &color, 1, &rect);
+    damage_add(renderer, rect.x, rect.y, width, height);
 }
 
 static struct fcft_font *font_for_attrs(TermRenderer *renderer, uint16_t attrs)
@@ -492,6 +538,7 @@ static void composite_glyph_direct(TermRenderer *renderer, uint8_t fr, uint8_t f
     if (width <= 0 || height <= 0) {
         return;
     }
+    damage_add(renderer, dx, dy, width, height);
     for (int row = 0; row < height; row++) {
         const uint8_t *alpha = bits + (size_t)(src_y + row) * (size_t)stride + (size_t)src_x;
         uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)(dy + row) * renderer_target_stride(renderer) + (size_t)dx;
@@ -540,6 +587,7 @@ static void composite_glyph_direct_lcd(TermRenderer *renderer, uint8_t fr, uint8
     if (width <= 0 || height <= 0) {
         return;
     }
+    damage_add(renderer, dx, dy, width, height);
     for (int row = 0; row < height; row++) {
         const uint32_t *coverage = bits + (size_t)(src_y + row) * (size_t)stride + (size_t)src_x;
         uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)(dy + row) * renderer_target_stride(renderer) + (size_t)dx;
@@ -573,6 +621,8 @@ static void composite_glyph(TermRenderer *renderer, pixman_color_t foreground,
         return;
     }
     if (glyph->is_color_glyph) {
+        int dgx = x + renderer->origin_x + glyph->x;
+        int dgy = y + renderer->origin_y + renderer->baseline - glyph->y;
         pixman_image_composite32(
             PIXMAN_OP_OVER,
             glyph->pix,
@@ -580,10 +630,11 @@ static void composite_glyph(TermRenderer *renderer, pixman_color_t foreground,
             renderer->image,
             0, 0,
             0, 0,
-            x + renderer->origin_x + glyph->x,
-            y + renderer->origin_y + renderer->baseline - glyph->y,
+            dgx,
+            dgy,
             glyph->width,
             glyph->height);
+        damage_add(renderer, dgx, dgy, glyph->width, glyph->height);
         return;
     }
     int dest_x = x + renderer->origin_x + glyph->x;
@@ -768,6 +819,7 @@ void term_renderer_blend_rect(TermRenderer *renderer, int x, int y, int width, i
         return;
     }
     renderer->overlay_dirty = true;
+    damage_add(renderer, x, y, width, height);
     unsigned inverse = 255u - alpha;
     for (int row = y; row < y + height; row++) {
         uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)row * renderer_target_stride(renderer) + x;
@@ -1262,5 +1314,6 @@ void term_renderer_draw_image(TermRenderer *renderer, const uint8_t *rgba, int w
         dest_y + renderer->origin_y,
         (uint16_t)dest_width,
         (uint16_t)dest_height);
+    damage_add(renderer, dest_x + renderer->origin_x, dest_y + renderer->origin_y, dest_width, dest_height);
     pixman_image_unref(source);
 }

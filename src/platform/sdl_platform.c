@@ -3549,7 +3549,49 @@ static bool present_frame(Presenter *presenter, TermRenderer *renderer)
                 (void)SDL_FillSurfaceRect(window_surface, &strip,
                                           SDL_MapSurfaceRGB(window_surface, (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v));
             }
-            return SDL_UpdateWindowSurface(presenter->window);
+            /* damage-only presentation: the renderer records every write in
+               surface coordinates; push exactly those rectangles instead of
+               the whole window. unchanged frames push nothing at all. beyond
+               the obvious bandwidth saving this is what makes the surface
+               memory reclaimable later: untouched pages are never read by
+               the server either. the remainder strips only change with the
+               background color, which always comes with a full redraw, so
+               they need no separate tracking */
+            unsigned damage_count = term_renderer_damage_count(renderer);
+            if (damage_count == 0) {
+                return true;
+            }
+            if (damage_count <= 64) {
+                int32_t xywh[64 * 4];
+                term_renderer_damage_snapshot(renderer, xywh, 64);
+                SDL_Rect rects[64];
+                unsigned full_coverage = 0;
+                for (unsigned i = 0; i < damage_count; i++) {
+                    rects[i].x = xywh[i * 4 + 0];
+                    rects[i].y = xywh[i * 4 + 1];
+                    rects[i].w = xywh[i * 4 + 2];
+                    rects[i].h = xywh[i * 4 + 3];
+                    if (rects[i].x <= 0 && rects[i].y <= 0 &&
+                        rects[i].x + rects[i].w >= rw && rects[i].y + rects[i].h >= rh) {
+                        full_coverage = 1;
+                    }
+                }
+                bool updated;
+                if (full_coverage) {
+                    updated = SDL_UpdateWindowSurface(presenter->window);
+                } else {
+                    updated = SDL_UpdateWindowSurfaceRects(presenter->window, rects, (int)damage_count);
+                }
+                if (updated) {
+                    term_renderer_damage_clear(renderer);
+                }
+                return updated;
+            }
+            bool updated = SDL_UpdateWindowSurface(presenter->window);
+            if (updated) {
+                term_renderer_damage_clear(renderer);
+            }
+            return updated;
         }
         SDL_Surface *source = SDL_CreateSurfaceFrom(term_renderer_pixel_width(renderer),
                                                     term_renderer_pixel_height(renderer),

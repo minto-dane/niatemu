@@ -57,6 +57,13 @@ uint32_t *term_renderer_pixels(TermRenderer *renderer);
 bool term_renderer_set_external_pixels(TermRenderer *renderer, uint32_t *pixels, size_t stride_bytes);
 size_t term_renderer_pitch(const TermRenderer *renderer);
 int term_renderer_pixel_width(const TermRenderer *renderer);
+
+/* damage accumulated since the last clear, as x/y/w/h int32 quads in surface
+   pixel coordinates. the presenter pushes exactly these rectangles to the
+   windowing system and then clears the region. */
+unsigned term_renderer_damage_count(TermRenderer *renderer);
+void term_renderer_damage_snapshot(TermRenderer *renderer, int32_t *out_xywh, unsigned capacity);
+void term_renderer_damage_clear(TermRenderer *renderer);
 int term_renderer_pixel_height(const TermRenderer *renderer);
 int term_renderer_cell_width(const TermRenderer *renderer);
 int term_renderer_cell_height(const TermRenderer *renderer);
