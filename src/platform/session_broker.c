@@ -456,13 +456,35 @@ static void broker_loop(int socket, const char *shell)
                 .child = -1,
             };
             if (request.command[0] != '\0') {
+                /* notification daemons render the body as markup — escape
+                   ampersands and angle brackets so application-controlled
+                   text cannot fabricate links or formatting (the daemon then
+                   displays exactly the literal characters) */
+                char escaped[sizeof(request.command) * 2u];
+                size_t out = 0;
+                for (size_t in = 0; request.command[in] != '\0' && out + 6u < sizeof(escaped); in++) {
+                    char ch = request.command[in];
+                    if (ch == '&') {
+                        memcpy(escaped + out, "&amp;", 5);
+                        out += 5;
+                    } else if (ch == '<') {
+                        memcpy(escaped + out, "&lt;", 4);
+                        out += 4;
+                    } else if (ch == '>') {
+                        memcpy(escaped + out, "&gt;", 4);
+                        out += 4;
+                    } else {
+                        escaped[out++] = ch;
+                    }
+                }
+                escaped[out] = '\0';
                 pid_t notify_child = fork();
                 if (notify_child == 0) {
                     execlp("gdbus", "gdbus", "call", "--session",
                            "--dest", "org.freedesktop.Notifications",
                            "--object-path", "/org/freedesktop/Notifications",
                            "--method", "org.freedesktop.Notifications.Notify",
-                           "niatemu", "0", "", "niatemu", request.command,
+                           "niatemu", "0", "", "niatemu", escaped,
                            "[]", "{}", "5000", (char *)NULL);
                     _exit(127);
                 }

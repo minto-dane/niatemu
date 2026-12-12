@@ -15,6 +15,8 @@
 #include "platform/resource_policy.h"
 #include "platform/split_layout.h"
 #include "platform/sandbox.h"
+#include "platform/image_child.h"
+#include <signal.h>
 #include "platform/ui_config.h"
 #include "platform/ui_strings.h"
 #include "platform/workspace.h"
@@ -213,6 +215,18 @@ static void platform_image_store(uint32_t id, uint8_t *rgba, int width, int heig
     slot->height = height;
 }
 
+static ImageDecoderChild *g_image_decoder = NULL;
+
+static uint8_t *platform_decode_image_isolated(const uint8_t *png, size_t length, int *width, int *height)
+{
+    /* isolated child when available; direct decode only if the helper never
+       started (degraded but functional — the sandbox still applies) */
+    if (g_image_decoder != NULL && g_image_decoder->active) {
+        return image_decoder_decode(g_image_decoder, png, length, width, height);
+    }
+    return image_decode_rgba(png, length, width, height);
+}
+
 static void platform_handle_image_event(TermTerminal *terminal, int cell_width, int cell_height)
 {
     if (term_image_event_sixel(terminal)) {
@@ -266,7 +280,7 @@ static void platform_handle_image_event(TermTerminal *terminal, int cell_width, 
     }
     int width = 0;
     int height = 0;
-    uint8_t *rgba = image_decode_rgba(png_buffer, png_length, &width, &height);
+    uint8_t *rgba = platform_decode_image_isolated(png_buffer, png_length, &width, &height);
     free(png_buffer);
     if (rgba == NULL) return;
     platform_image_store(image_id, rgba, width, height);
@@ -4136,6 +4150,15 @@ int niatemu_platform_run(int argc, char **argv)
         }
         control_server_enabled = true;
     }
+
+    /* the image decoder child must exist before the sandbox lands: it is
+       forked here, outside the sandbox, and immediately installs its own
+       stricter filter. decode requests then cross process memory boundaries
+       for the rest of the session */
+    static ImageDecoderChild image_decoder;
+    bool image_decoder_ready = image_decoder_start(&image_decoder);
+    if (image_decoder_ready) g_image_decoder = &image_decoder;
+    (void)signal(SIGPIPE, SIG_IGN);
 
     SandboxResult sandbox_result = platform_sandbox_enter();
     if (sandbox_result == SANDBOX_FAILED) {

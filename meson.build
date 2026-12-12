@@ -1,5 +1,5 @@
 project('niatemu', 'c',
-  version: '0.1.12',
+  version: '0.1.13',
   default_options: [
     'c_std=c17',
     'warning_level=3',
@@ -201,6 +201,7 @@ m_dep = cc.find_library('m', required: false)
     'src/platform/ui_strings.c',
     'src/platform/url_broker.c',
     'src/platform/file_broker.c',
+    'src/platform/image_child.c',
     'src/platform/workspace.c',
     'src/render/image_decode.c',
     'src/render/pixman_render.c',
