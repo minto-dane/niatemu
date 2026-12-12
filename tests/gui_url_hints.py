@@ -10,6 +10,16 @@ from pathlib import Path
 # session-restore state cannot leak between tests and multiply windows
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="niatemu-test-")
 
+# isolation: private Xvfb so overlapping windows/focus from other tests cannot
+# steal clicks; see gui_xserver.py
+import sys as _xsys, os as _xos
+_xsys.path.insert(0, _xos.path.dirname(_xos.path.abspath(__file__)))
+from gui_xserver import start_private_xserver, stop_private_xserver
+_xserver = start_private_xserver()
+os.environ["DISPLAY"] = _xserver[0]
+import atexit as _xatexit
+_xatexit.register(stop_private_xserver, *_xserver)
+
 from PIL import Image
 
 application = Path(sys.argv[1]).resolve()
