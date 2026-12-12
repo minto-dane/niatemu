@@ -6575,7 +6575,11 @@ int niatemu_platform_run(int argc, char **argv)
                 (void)SDL_RaiseWindow(window);
             }
             if (ui_config.bell_mode == UI_BELL_VISUAL) {
-                bell_flash_frames = 2;
+                /* ~150ms at the typical 60hz present cadence: 2 frames (~33ms) was
+                           below the flicker-fusion threshold for most users and
+                           read as "did anything happen?" — the wash+frame needs
+                           long enough to actually register */
+                        bell_flash_frames = 9;
                 dirty = true;
             }
         }
