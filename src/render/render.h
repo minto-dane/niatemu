@@ -41,6 +41,8 @@ void term_renderer_draw_image(TermRenderer *renderer, const uint8_t *rgba, int w
                               int dest_x, int dest_y, int dest_width, int dest_height);
 void term_renderer_blend_rect(TermRenderer *renderer, int x, int y, int width, int height,
                                  uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha);
+void term_renderer_blend_chrome(TermRenderer *renderer, int x, int y, int width, int height,
+                                uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha);
 void term_renderer_draw_preedit(TermRenderer *renderer, int x, int y, const char *text);
 void term_renderer_fill_rounded_rect(TermRenderer *renderer, int x, int y, int width, int height,
                                      int radius, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha);

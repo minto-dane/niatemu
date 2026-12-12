@@ -53,6 +53,7 @@ struct TermRenderer {
     int origin_y;
     bool reverse_video;
     bool blink_visible;
+    bool cache_blink_visible;
     bool overlay_dirty;
     /* damage region in surface pixel coordinates, accumulated by every
        write operation below. the presenter pushes exactly these rects to
@@ -421,11 +422,13 @@ void term_renderer_invalidate(TermRenderer *renderer)
 
 void term_renderer_set_blink_visible(TermRenderer *renderer, bool visible)
 {
+    /* deliberately no cache invalidation here: blink state only affects rows
+       containing TERM_ATTR_BLINK cells plus the cursor row, and the draw
+       pass detects exactly those (see draw_scrolled_viewport). invalidating
+       the whole cache — the previous behavior — redrew every row on every
+       cursor blink toggle, which is the dominant cost of an idle terminal. */
     if (renderer == NULL) return;
-    if (renderer->blink_visible != visible) {
-        renderer->blink_visible = visible;
-        renderer->cache_valid = false;
-    }
+    renderer->blink_visible = visible;
 }
 
 bool term_renderer_resize(TermRenderer *renderer, uint16_t columns, uint16_t rows)
@@ -823,6 +826,9 @@ static void draw_ascii_text_run(TermRenderer *renderer, const TermTerminal *term
     }
 }
 
+static void blend_rect_impl(TermRenderer *renderer, int x, int y, int width, int height,
+                            uint8_t red, uint8_t green, uint8_t blue, unsigned inverse);
+
 void term_renderer_blend_rect(TermRenderer *renderer, int x, int y, int width, int height,
                               uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha)
 {
@@ -842,9 +848,43 @@ void term_renderer_blend_rect(TermRenderer *renderer, int x, int y, int width, i
     if (width <= 0 || height <= 0) {
         return;
     }
-    renderer->overlay_dirty = true;
     damage_add(renderer, x, y, width, height);
-    unsigned inverse = 255u - alpha;
+    blend_rect_impl(renderer, x, y, width, height, red, green, blue, 255u - alpha);
+}
+
+/* alpha-blending for persistent chrome (tab strip, buttons, pane borders):
+   identical blending, but does not invalidate the terminal row cache —
+   these elements never overlap the terminal grid, so no row content is
+   ever disturbed, and they redraw every frame anyway. without this
+   separation the strip drawing invalidated the whole grid every frame,
+   forcing a full re-render per frame and defeating damage tracking. */
+void term_renderer_blend_chrome(TermRenderer *renderer, int x, int y, int width, int height,
+                                uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha)
+{
+    if (renderer == NULL || width <= 0 || height <= 0 || alpha == 0) {
+        return;
+    }
+    if (x < 0) {
+        width += x;
+        x = 0;
+    }
+    if (y < 0) {
+        height += y;
+        y = 0;
+    }
+    if (x + width > renderer->width) width = renderer->width - x;
+    if (y + height > renderer->height) height = renderer->height - y;
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    damage_add(renderer, x, y, width, height);
+    blend_rect_impl(renderer, x, y, width, height, red, green, blue, 255u - alpha);
+}
+
+static void blend_rect_impl(TermRenderer *renderer, int x, int y, int width, int height,
+                            uint8_t red, uint8_t green, uint8_t blue, unsigned inverse)
+{
+    unsigned alpha = 255u - inverse;
     for (int row = y; row < y + height; row++) {
         uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)row * renderer_target_stride(renderer) + x;
         for (int column = 0; column < width; column++, pixel++) {
@@ -905,7 +945,6 @@ void term_renderer_fill_rounded_rect(TermRenderer *renderer, int x, int y, int w
             *pixel = 0xff000000u | ((uint32_t)out_r << 16) | ((uint32_t)out_g << 8) | (uint32_t)out_b;
         }
     }
-    renderer->overlay_dirty = true;
 }
 
 void term_renderer_draw_shadow_box(TermRenderer *renderer, int x, int y, int width, int height, int radius)
@@ -925,7 +964,6 @@ void term_renderer_draw_text(TermRenderer *renderer, int x, int y, const char *t
                              uint8_t red, uint8_t green, uint8_t blue)
 {
     if (renderer == NULL || text == NULL || text[0] == '\0') return;
-    renderer->overlay_dirty = true;
     uint32_t scalars[256];
     size_t count = 0;
     TermUtf8Decoder decoder;
@@ -962,7 +1000,6 @@ void term_renderer_draw_preedit(TermRenderer *renderer, int x, int y, const char
     if (renderer == NULL || text == NULL || text[0] == '\0') {
         return;
     }
-    renderer->overlay_dirty = true;
     uint32_t scalars[256];
     size_t count = 0;
     TermUtf8Decoder decoder;
@@ -1104,9 +1141,33 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
         return false;
     }
     uint16_t cursor_states[1024];
+    unsigned debug_changed = 0;
     for (uint16_t row = 0; row < terminal_rows; row++) {
         cursor_states[row] = cursor_visible && cursor.row == row ? (uint16_t)(cursor.column + 1u) : 0u;
         changed_rows[row] = !row_is_unchanged(renderer, terminal, row, scroll_offset, cursor_states[row], terminal_columns);
+        if (changed_rows[row]) debug_changed++;
+    }
+
+    /* blink-toggle precision: a row's rendered output depends on the blink
+       phase only when it contains TERM_ATTR_BLINK cells, and the cursor row
+       depends on it through the cursor overlay. when the phase flipped since
+       the last draw, scan for exactly those rows and mark them changed —
+       every other row is bit-identical and must not redraw. the scan runs at
+       most twice per second (the blink rate) and only on phase flips. */
+    if (renderer->cache_valid && renderer->blink_visible != renderer->cache_blink_visible) {
+        for (uint16_t row = 0; row < terminal_rows; row++) {
+            if (changed_rows[row]) continue;
+            for (uint16_t column = 0; column < terminal_columns; column++) {
+                const TermCell *cell = term_view_cell_at(terminal, row, column, scroll_offset);
+                if (cell != NULL && (cell->attrs & TERM_ATTR_BLINK) != 0) {
+                    changed_rows[row] = true;
+                    break;
+                }
+            }
+        }
+        if (cursor_blink && scroll_offset == 0 && cursor.row < terminal_rows) {
+            changed_rows[cursor.row] = true;
+        }
     }
 
     /* fixpoint expansion: glyph ink may extend beyond its owning row. ink
@@ -1271,6 +1332,7 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
     renderer->cache_rows = terminal_rows;
     renderer->cache_origin_x = origin_x;
     renderer->cache_origin_y = origin_y;
+    renderer->cache_blink_visible = renderer->blink_visible;
 
     int cursor_x = (int)cursor.column * renderer->cell_width;
     int cursor_y = (int)cursor.row * renderer->cell_height;

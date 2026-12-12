@@ -117,6 +117,18 @@ typedef struct Presenter {
     SDL_Texture *texture;
     bool use_window_surface;
     bool direct_surface;
+    /* framebuffer page reclaimer: pages whose content has not been rewritten
+       for a grace period are madvise(MADV_DONTNEED)-released after being
+       pushed. the window content persists server-side; rewrite-on-demand
+       repopulates pages automatically through zero-fill faults, which is
+       exactly correct because rows restart from OP_SRC fills before any
+       blending (see pixman_render.c). stamps are milliseconds, 0 means the
+       page is already released. */
+    uint32_t *fb_stamps;
+    unsigned fb_pages;
+    uint8_t *fb_base;
+    size_t fb_size;
+    uint32_t fb_last_scan;
 } Presenter;
 
 typedef struct HyperlinkPrompt {
@@ -3525,6 +3537,119 @@ static void draw_action_menu(TermRenderer *renderer, const UiConfig *ui_config,
     }
 }
 
+#include <sys/mman.h>
+#include <time.h>
+
+#define FB_PAGE_SIZE 4096u
+/* grace period before a page is released. must comfortably exceed any
+   window-manager or server-side delay in consuming pushed frames: a push is
+   only ever issued for pages written this frame, so a page not written for
+   the whole grace period has not been read by anyone for at least that
+   long either. four seconds is far beyond any realistic compositor stall,
+   and it doubles as hysteresis so active scrolling never yo-yos pages. */
+#define FB_FREE_AGE_MS 4000u
+/* guard zones at the start and end of the surface memory cover the tab
+   strip, padding strips and the bottom remainder: chrome overlays blend
+   over them without a terminal-state rewrite underneath, so they are
+   never released. small fixed cost (256 KiB worst case at any width). */
+#define FB_GUARD_SCANLINES 128u
+
+static uint32_t fb_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
+}
+
+static void fb_reclaim_scan(Presenter *presenter, uint32_t now, unsigned pitch)
+{
+    if (presenter->fb_stamps == NULL || pitch == 0) return;
+    /* scan at most twice per second — madvise batches are rare events */
+    if (now - presenter->fb_last_scan < 500u) return;
+    presenter->fb_last_scan = now;
+    size_t guard_lo = (size_t)FB_GUARD_SCANLINES * pitch;
+    size_t guard_hi = presenter->fb_size > guard_lo ? presenter->fb_size - guard_lo : 0;
+    unsigned index = 0;
+    while (index < presenter->fb_pages) {
+        uint32_t stamp = presenter->fb_stamps[index];
+        if (stamp == 0 || now - stamp < FB_FREE_AGE_MS) {
+            index++;
+            continue;
+        }
+        unsigned end = index;
+        while (end + 1 < presenter->fb_pages &&
+               presenter->fb_stamps[end + 1] != 0 &&
+               now - presenter->fb_stamps[end + 1] >= FB_FREE_AGE_MS) {
+            end++;
+        }
+        size_t start_byte = (size_t)index * FB_PAGE_SIZE;
+        size_t end_byte = (size_t)(end + 1) * FB_PAGE_SIZE;
+        /* clamp the range out of the guard zones; give up the batch if
+           nothing usable remains */
+        if (start_byte < guard_lo) start_byte = guard_lo;
+        if (end_byte > guard_hi) end_byte = guard_hi;
+        if (end_byte > start_byte + FB_PAGE_SIZE - 1 && end_byte - start_byte >= FB_PAGE_SIZE) {
+            size_t aligned_start = (start_byte + FB_PAGE_SIZE - 1) & ~(size_t)(FB_PAGE_SIZE - 1);
+            size_t aligned_end = end_byte & ~(size_t)(FB_PAGE_SIZE - 1);
+            if (aligned_end > aligned_start) {
+                (void)madvise(presenter->fb_base + aligned_start,
+                              aligned_end - aligned_start, MADV_DONTNEED);
+                for (size_t page = aligned_start / FB_PAGE_SIZE;
+                     page < aligned_end / FB_PAGE_SIZE && page < presenter->fb_pages; page++) {
+                    presenter->fb_stamps[page] = 0;
+                }
+            }
+        }
+        index = end + 1;
+    }
+}
+
+static void fb_reclaim_track(Presenter *presenter, uint8_t *base, size_t size, uint32_t now)
+{
+    if (base != presenter->fb_base || size != presenter->fb_size) {
+        free(presenter->fb_stamps);
+        presenter->fb_pages = (unsigned)(size / FB_PAGE_SIZE);
+        presenter->fb_stamps = calloc(presenter->fb_pages > 0 ? presenter->fb_pages : 1, sizeof(uint32_t));
+        presenter->fb_base = base;
+        presenter->fb_size = size;
+        if (presenter->fb_stamps != NULL) {
+            for (unsigned i = 0; i < presenter->fb_pages; i++) {
+                presenter->fb_stamps[i] = now;
+            }
+        }
+    }
+}
+
+static void fb_reclaim_stamp_rects(Presenter *presenter, const int32_t *xywh, unsigned count,
+                                   unsigned pitch, uint32_t now)
+{
+    if (presenter->fb_stamps == NULL || pitch == 0) return;
+    for (unsigned i = 0; i < count; i++) {
+        /* narrow vertical strips — pane borders, the cursor bar, scroll
+           indicators — touch a few pixels per scanline but, because a page
+           spans less than a scanline at wide pitches, their byte ranges
+           scatter across a large share of all pages. stamping all of those
+           pages would keep the whole surface warm forever. correctness does
+           not depend on their freshness: chrome strips are either opaque
+           (alpha-255 blending is write-only in effect) or live inside the
+           guard zones, and terminal glyphs are always preceded by OP_SRC
+           fills. only wide rects represent real row content worth keeping
+           resident. */
+        if (xywh[i * 4 + 2] < 32) {
+            continue;
+        }
+        int64_t y0 = xywh[i * 4 + 1];
+        int64_t y1 = y0 + xywh[i * 4 + 3];
+        if (y0 < 0) y0 = 0;
+        size_t first = (size_t)y0 * pitch / FB_PAGE_SIZE;
+        size_t last = ((size_t)y1 * pitch + FB_PAGE_SIZE - 1) / FB_PAGE_SIZE;
+        if (last > presenter->fb_pages) last = presenter->fb_pages;
+        for (size_t page = first; page < last; page++) {
+            presenter->fb_stamps[page] = now;
+        }
+    }
+}
+
 static bool present_frame(Presenter *presenter, TermRenderer *renderer)
 {
     if (presenter->use_window_surface) {
@@ -3584,12 +3709,25 @@ static bool present_frame(Presenter *presenter, TermRenderer *renderer)
                 }
                 if (updated) {
                     term_renderer_damage_clear(renderer);
+                    uint32_t now = fb_now_ms();
+                    fb_reclaim_track(presenter, window_surface->pixels,
+                                     (size_t)window_surface->pitch * (size_t)window_surface->h, now);
+                    fb_reclaim_stamp_rects(presenter, xywh, damage_count,
+                                           (unsigned)window_surface->pitch, now);
+                    fb_reclaim_scan(presenter, now, (unsigned)window_surface->pitch);
                 }
                 return updated;
             }
             bool updated = SDL_UpdateWindowSurface(presenter->window);
             if (updated) {
                 term_renderer_damage_clear(renderer);
+                uint32_t now = fb_now_ms();
+                fb_reclaim_track(presenter, window_surface->pixels,
+                                 (size_t)window_surface->pitch * (size_t)window_surface->h, now);
+                /* full push: every page was written (or rewritten) this frame */
+                int32_t full_xywh[4] = {0, 0, rw, rh};
+                fb_reclaim_stamp_rects(presenter, full_xywh, 1, (unsigned)window_surface->pitch, now);
+                fb_reclaim_scan(presenter, now, (unsigned)window_surface->pitch);
             }
             return updated;
         }
@@ -3692,9 +3830,48 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     TermTerminal *active_terminal = sessions[active_index].terminal;
     uint8_t background[3];
     term_default_color_rgb(active_terminal, false, background);
-    term_renderer_blend_rect(renderer, 0, 0, term_renderer_pixel_width(renderer),
-                             term_renderer_pixel_height(renderer),
-                             background[0], background[1], background[2], 255);
+    bool overlay_state_active =
+        (settings != NULL && settings->active) ||
+        (hamburger != NULL && hamburger->active) ||
+        (search != NULL && search->active) ||
+        (paste_prompt != NULL && paste_prompt->active) ||
+        (osc52_prompt != NULL && osc52_prompt->active) ||
+        (hyperlink_prompt != NULL && hyperlink_prompt->active) ||
+        (url_hints != NULL && url_hints->active) ||
+        (unicode_input != NULL && unicode_input->active) ||
+        (context_menu != NULL && context_menu->active) ||
+        (tab_rename != NULL && tab_rename->active) ||
+        (vi != NULL && vi->active) || bell_flash ||
+        notification != NULL;
+    static bool overlay_was_active;
+    /* background clear, reduced to the regions row rendering never covers:
+       the strip band at the top and the padding strips. clearing the whole
+       window here (the previous behavior) makes every frame a full-window
+       damage — it defeats damage-tracked presentation and the framebuffer
+       reclaimer entirely. grid pixels need no clearing: unchanged rows
+       already hold correct content, changed rows repaint every pixel with
+       OP_SRC fills, and overlay-closing transitions invalidate explicitly.
+       transient chrome (scroll position, progress bar) lives in the padding
+       and strip zones or over the grid — the latter is always paired with
+       invalidating content changes. */
+    {
+        int clear_w = term_renderer_pixel_width(renderer);
+        int clear_h = term_renderer_pixel_height(renderer);
+        int pad_x2 = (int)(2u * g_pad_x);
+        int pad_y2 = (int)(2u * g_pad_y);
+        term_renderer_blend_chrome(renderer, 0, 0, clear_w, strip_h + pad_y2,
+                                   background[0], background[1], background[2], 255);
+        /* the side bands span the full height but are narrow, and narrow
+           writes are excluded from page re-stamping (see the reclaimer), so
+           this costs a few thin strips of damage per frame without starving
+           the reclaim of interior pages. */
+        term_renderer_blend_chrome(renderer, 0, clear_h - pad_y2, clear_w, pad_y2,
+                                   background[0], background[1], background[2], 255);
+        term_renderer_blend_chrome(renderer, 0, 0, pad_x2, clear_h,
+                                   background[0], background[1], background[2], 255);
+        term_renderer_blend_chrome(renderer, clear_w - pad_x2, 0, pad_x2, clear_h,
+                                   background[0], background[1], background[2], 255);
+    }
     for (unsigned index = 0; index < count; index++) {
         if (rects[index].column + rects[index].columns < content_columns) {
             term_renderer_blend_rect(renderer,
@@ -3711,6 +3888,21 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                      CHROME_STRIP_BORDER, 255);
         }
     }
+    /* surface memory of unchanged rows may have been reclaimed (zeroed) by
+       the reclaimer in present_frame. overlay compositing alpha-blends over
+       whatever is in the surface, so the rows beneath must be rewritten
+       first — their content is authoritative in the terminal state and the
+       rewrite repopulates the memory before any blend reads it. the overlay
+       state is already final at frame start (events are processed before
+       rendering), so this covers the opening frame as well, not just the
+       frames after. closing transitions invalidate once more so residue
+       pixels are erased. multi-pane layouts dim inactive panes over the
+       grid every frame, which is only correct over freshly rewritten rows. */
+    if (overlay_state_active || overlay_was_active || count > 1) {
+        term_renderer_invalidate(renderer);
+    }
+    overlay_was_active = overlay_state_active;
+
     for (unsigned index = 0; index < count; index++) {
         int pane = rects[index].pane;
         if (pane < 0 || (unsigned)pane >= PTY_HUB_MAX_SESSIONS || !sessions[pane].active) continue;
