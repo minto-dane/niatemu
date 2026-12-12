@@ -16,6 +16,7 @@ The UI is intentionally replaceable. Core code never exposes SDL types, pixman t
 - A single PTY reader thread performs blocking `poll(2)` wakeup on the PTY and copies bytes into a bounded single-producer/single-consumer ring buffer. It never parses terminal bytes or touches terminal state.
 - The reader wakes SDL through a user event only when data or EOF arrives. Terminal parsing occurs in the UI thread after it drains the ring, preserving a single-owner core.
 - When the ring is full the reader stops reading. This intentionally applies operating-system PTY backpressure instead of dropping output or allocating unbounded memory.
+- Output to the child is symmetric: the UI thread enqueues input into a per-session SPSC ring and the hub thread writes it whenever `poll` reports the master fd writable. A child that stops reading therefore cannot freeze the UI or silently lose input — direct non-blocking writes would return partway through a paste and drop the rest. Writes larger than the 256KB queue plus kernel buffer are genuine flow control and may wait; anything smaller returns immediately.
 - Renderer damage tracking uses exact per-row cell snapshots, not hashes. Rows whose cells or cursor state are unchanged are not rasterized again; any overlay invalidates the affected frame conservatively.
 
 ## Memory policy

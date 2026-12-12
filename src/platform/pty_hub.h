@@ -17,6 +17,7 @@ typedef struct PtyHubSlot {
     atomic_bool notification_pending;
     atomic_int fd;
     PtyStream stream;
+    PtyStream output;
 } PtyHubSlot;
 
 typedef void (*PtyHubWake)(void *userdata);
@@ -35,6 +36,7 @@ typedef struct PtyHub {
 bool pty_hub_start(PtyHub *hub, PtyHubWake wake, void *wake_userdata);
 int pty_hub_attach(PtyHub *hub, int fd);
 size_t pty_hub_read(PtyHub *hub, unsigned slot, uint8_t *destination, size_t capacity);
+size_t pty_hub_write_fd(PtyHub *hub, int fd, const uint8_t *bytes, size_t length);
 void pty_hub_clear_notification(PtyHub *hub, unsigned slot);
 bool pty_hub_input_closed(PtyHub *hub, unsigned slot);
 void pty_hub_deactivate(PtyHub *hub, unsigned slot);

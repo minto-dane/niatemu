@@ -310,9 +310,19 @@ static int control_hex_value(uint8_t byte)
     return -1;
 }
 
+/* output flows through the hub's per-slot queue so that a child process which
+   stops reading cannot freeze the UI: the hub thread writes whenever poll
+   reports the master fd writable. the queue preserves per-session ordering
+   since the UI thread is the only producer. before the hub exists or after
+   teardown begins, writes fall back to the direct path — correct for the
+   small responses involved in those windows */
+static PtyHub *g_output_hub = NULL;
+
 static void write_bytes(PosixPty *pty, const void *bytes, size_t length)
 {
     if (pty->master >= 0 && length != 0) {
+        PtyHub *hub = g_output_hub;
+        if (hub != NULL && pty_hub_write_fd(hub, pty->master, bytes, length) == length) return;
         (void)posix_pty_write(pty, bytes, length);
     }
 }
@@ -4011,10 +4021,12 @@ int niatemu_platform_run(int argc, char **argv)
         term_free(terminal);
         return 1;
     }
+    g_output_hub = &pty_hub;
     int initial_hub_slot = pty_hub_attach(&pty_hub, pty.master);
     if (initial_hub_slot < 0) {
         fprintf(stderr, "failed to attach initial PTY\n");
-        pty_hub_stop(&pty_hub);
+        g_output_hub = NULL;
+    pty_hub_stop(&pty_hub);
         presenter_destroy(&presenter);
         SDL_DestroyWindow(window);
         SDL_Quit();
@@ -4034,7 +4046,8 @@ int niatemu_platform_run(int argc, char **argv)
         if (!control_server_start(&control_server, getenv("NIATEMU_CONTROL_SOCKET"), ui_config.remote_control)) {
             fprintf(stderr, "remote control was enabled but its secure socket could not be initialized\n");
             if (blink_timer != 0) (void)SDL_RemoveTimer(blink_timer);
-            pty_hub_stop(&pty_hub);
+            g_output_hub = NULL;
+    pty_hub_stop(&pty_hub);
             presenter_destroy(&presenter);
             SDL_DestroyWindow(window);
             SDL_Quit();
@@ -4051,7 +4064,8 @@ int niatemu_platform_run(int argc, char **argv)
         fprintf(stderr, "required platform sandbox could not be enabled\n");
         if (blink_timer != 0) (void)SDL_RemoveTimer(blink_timer);
         if (control_server_enabled) control_server_stop(&control_server);
-        pty_hub_stop(&pty_hub);
+        g_output_hub = NULL;
+    pty_hub_stop(&pty_hub);
         presenter_destroy(&presenter);
         SDL_DestroyWindow(window);
         SDL_Quit();
@@ -6218,6 +6232,7 @@ int niatemu_platform_run(int argc, char **argv)
     for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
         terminal_session_close(&sessions[session_index], &pty_hub);
     }
+    g_output_hub = NULL;
     pty_hub_stop(&pty_hub);
     presenter_destroy(&presenter);
     SDL_DestroyWindow(window);

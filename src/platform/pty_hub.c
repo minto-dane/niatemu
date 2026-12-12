@@ -44,7 +44,11 @@ static void *pty_hub_main(void *argument)
                 atomic_load_explicit(&slot->input_closed, memory_order_acquire)) continue;
             int fd = atomic_load_explicit(&slot->fd, memory_order_acquire);
             if (fd < 0) continue;
-            descriptors[count] = (struct pollfd){.fd = fd, .events = POLLIN, .revents = 0};
+            size_t out_head = atomic_load_explicit(&slot->output.head, memory_order_acquire);
+            size_t out_tail = atomic_load_explicit(&slot->output.tail, memory_order_acquire);
+            short events = POLLIN;
+            if (out_tail != out_head) events = (short)(events | POLLOUT);
+            descriptors[count] = (struct pollfd){.fd = fd, .events = events, .revents = 0};
             slots[count] = index;
             count++;
         }
@@ -65,9 +69,28 @@ static void *pty_hub_main(void *argument)
             continue;
         }
         for (size_t descriptor_index = 0; descriptor_index + 1u < count; descriptor_index++) {
-            if ((descriptors[descriptor_index].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) == 0) continue;
             unsigned slot_index = slots[descriptor_index];
             PtyHubSlot *slot = &hub->slots[slot_index];
+            if ((descriptors[descriptor_index].revents & POLLOUT) != 0) {
+                /* flush queued output: the master fd is non-blocking, so a
+                   partial write is committed by its actual byte count and the
+                   rest stays queued for the next POLLOUT round */
+                size_t out_head = atomic_load_explicit(&slot->output.head, memory_order_relaxed);
+                size_t out_tail = atomic_load_explicit(&slot->output.tail, memory_order_acquire);
+                size_t pending = out_tail - out_head;
+                if (pending != 0) {
+                    size_t position = out_head % PTY_STREAM_CAPACITY;
+                    size_t first = PTY_STREAM_CAPACITY - position;
+                    if (first > pending) first = pending;
+                    if (first > 8192u) first = 8192u;
+                    memcpy(input, slot->output.bytes + position, first);
+                    ssize_t written = write(descriptors[descriptor_index].fd, input, first);
+                    if (written > 0) {
+                        atomic_store_explicit(&slot->output.head, out_head + (size_t)written, memory_order_release);
+                    }
+                }
+            }
+            if ((descriptors[descriptor_index].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) == 0) continue;
             size_t head = atomic_load_explicit(&slot->stream.head, memory_order_acquire);
             size_t tail = atomic_load_explicit(&slot->stream.tail, memory_order_acquire);
             size_t free_space = PTY_STREAM_CAPACITY - (tail - head);
@@ -143,6 +166,7 @@ int pty_hub_attach(PtyHub *hub, int fd)
         if (atomic_compare_exchange_strong_explicit(&slot->active, &expected, true,
                                                   memory_order_acq_rel, memory_order_acquire)) {
             pty_stream_init(&slot->stream);
+            pty_stream_init(&slot->output);
             atomic_store_explicit(&slot->input_closed, false, memory_order_release);
             atomic_store_explicit(&slot->notification_pending, false, memory_order_release);
             atomic_store_explicit(&slot->fd, fd, memory_order_release);
@@ -214,4 +238,46 @@ void pty_hub_stop(PtyHub *hub)
     hub->wake_pipe[1] = -1;
     hub->ack_pipe[0] = -1;
     hub->ack_pipe[1] = -1;
+}
+
+size_t pty_hub_write_fd(PtyHub *hub, int fd, const uint8_t *bytes, size_t length)
+{
+    if (hub == NULL || bytes == NULL) return 0;
+    PtyHubSlot *slot = NULL;
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        PtyHubSlot *candidate = &hub->slots[index];
+        if (atomic_load_explicit(&candidate->active, memory_order_acquire) &&
+            atomic_load_explicit(&candidate->fd, memory_order_acquire) == fd) {
+            slot = candidate;
+            break;
+        }
+    }
+    if (slot == NULL) return 0;
+    size_t written = 0;
+    while (written < length) {
+        size_t head = atomic_load_explicit(&slot->output.head, memory_order_acquire);
+        size_t tail = atomic_load_explicit(&slot->output.tail, memory_order_relaxed);
+        size_t free_space = PTY_STREAM_CAPACITY - (tail - head);
+        if (free_space == 0) {
+            /* flow control: a child that never reads cannot be written to
+               faster than it drains — but only the writer of more than the
+               queue capacity ever waits, and 1ms slices keep the wait
+               interruptible by session teardown */
+            if (!atomic_load_explicit(&slot->active, memory_order_acquire)) break;
+            wake_hub_thread(hub);
+            struct timespec pause_time = {.tv_sec = 0, .tv_nsec = 1000000};
+            (void)nanosleep(&pause_time, NULL);
+            continue;
+        }
+        size_t chunk = free_space < length - written ? free_space : length - written;
+        size_t position = tail % PTY_STREAM_CAPACITY;
+        size_t first = PTY_STREAM_CAPACITY - position;
+        if (first > chunk) first = chunk;
+        memcpy(slot->output.bytes + position, bytes + written, first);
+        if (first < chunk) memcpy(slot->output.bytes, bytes + written + first, chunk - first);
+        atomic_store_explicit(&slot->output.tail, tail + chunk, memory_order_release);
+        written += chunk;
+        wake_hub_thread(hub);
+    }
+    return written;
 }

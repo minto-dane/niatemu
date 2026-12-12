@@ -1,5 +1,5 @@
 project('niatemu', 'c',
-  version: '0.1.10',
+  version: '0.1.11',
   default_options: [
     'c_std=c17',
     'warning_level=3',
@@ -266,6 +266,16 @@ m_dep = cc.find_library('m', required: false)
     dependencies: [util_lib],
   )
   test('session broker spawns PTY and transfers descriptor', session_broker_test)
+
+  pty_hub_output_test = executable('pty-hub-output-test',
+    'tests/pty_hub_output_test.c',
+    'src/platform/pty_hub.c',
+    'src/platform/pty_stream.c',
+    'src/platform/pty_posix.c',
+    include_directories: core_inc,
+    dependencies: [dependency('threads')],
+  )
+  test('pty hub output queue integrity and non-blocking writes', pty_hub_output_test, timeout: 60)
 
   font_broker_test = executable('font-broker-test',
     'tests/font_broker_test.c',
