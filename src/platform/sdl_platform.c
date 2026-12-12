@@ -1578,6 +1578,18 @@ static const HamburgerItem HAMBURGER_ITEMS[] = {
 /* strip cell where the new-tab button starts; republished every frame
    because it trails the last tab rather than sitting at a fixed offset */
 static unsigned g_plus_button_cell = 0;
+/* per-slot visual x offset for tab strip slide animation: logical positions
+   change instantly on reorder, but the rendered pill eases toward its target
+   each frame, which is what makes the motion read as sliding rather than
+   teleporting. negative means uninitialized (snap on next frame). */
+static float g_tab_anim_x[PTY_HUB_MAX_SESSIONS];
+static bool g_tab_anim_valid[PTY_HUB_MAX_SESSIONS];
+/* live pointer position while a tab drag is in progress; the floating drag
+   pill follows this rather than the slot position */
+static float g_tab_drag_mouse_x = 0.0f;
+static float g_tab_drag_mouse_y = 0.0f;
+static int g_tab_drag_active_pane = -1;
+static bool g_tab_drag_detached = false;
 
 static void hamburger_format_key(const UiConfig *config, UiAction action, char *output, size_t capacity)
 {
@@ -3715,9 +3727,25 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             unsigned item_cells = (unsigned)length < sizeof(item) ? (unsigned)length : (unsigned)sizeof(item) - 1u;
             item_cells = clamp_tab_item_cells(cell_x, item_cells);
             if (item_cells == 0) break;
-            int px = (int)cell_x * cell_width;
+            int target_px = (int)cell_x * cell_width;
             int pw = (int)item_cells * cell_width;
+            /* slide animation: the visual position eases toward the logical
+               one. ~35% per frame converges in a handful of frames — fast
+               enough to feel responsive, slow enough to read as motion */
+            float vis_x;
+            if (!g_tab_anim_valid[index]) {
+                vis_x = (float)target_px;
+                g_tab_anim_valid[index] = true;
+            } else {
+                float delta = (float)target_px - g_tab_anim_x[index];
+                if (delta < 0.5f && delta > -0.5f) vis_x = (float)target_px;
+                else vis_x = g_tab_anim_x[index] + delta * 0.35f;
+            }
+            g_tab_anim_x[index] = vis_x;
+            int px = (int)vis_x;
+            bool dragged = pane == g_tab_drag_active_pane;
             bool is_active = index == active_tab;
+            if (!dragged) {
             if (is_active) {
                 term_renderer_fill_rounded_rect(renderer, px + 1, strip_y + 2, pw - 2, strip_h - 1, 5,
                                                 CHROME_TAB_ACTIVE_BG, 255);
@@ -3726,6 +3754,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             } else if ((int)index == g_tab_hover) {
                 term_renderer_fill_rounded_rect(renderer, px + 1, strip_y + 2, pw - 2, strip_h - 1, 5,
                                                 CHROME_TAB_HOVER_BG, 255);
+            }
             }
             int text_y = strip_y + 1;
             int text_x = px + cell_width;
@@ -3740,12 +3769,25 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             if (strlen(tab_label) > max_chars) {
                 tab_label[max_chars] = '\0';
             }
+            if (!dragged) {
             if (is_active) {
                 term_renderer_draw_text(renderer, text_x, text_y, tab_label, CHROME_TAB_TEXT_ACTIVE);
                 term_renderer_draw_text(renderer, px + pw - cell_width * 2, text_y, "\xc3\x97", CHROME_CLOSE_ACTIVE);
             } else {
                 term_renderer_draw_text(renderer, text_x, text_y, tab_label, CHROME_TAB_TEXT_DIM);
                 term_renderer_draw_text(renderer, px + pw - cell_width * 2, text_y, "\xc3\x97", CHROME_CLOSE_DIM);
+            }
+            } else {
+                /* floating drag pill: follows the pointer, slightly lifted
+                   with a shadow, rendered on top of the strip content */
+                int fx = (int)g_tab_drag_mouse_x - pw / 2;
+                int fy = strip_y - 2;
+                term_renderer_draw_shadow_box(renderer, fx, fy, pw, strip_h + 2, 6);
+                term_renderer_fill_rounded_rect(renderer, fx + 1, fy + 2, pw - 2, strip_h - 1, 5,
+                                                CHROME_TAB_ACTIVE_BG, 255);
+                term_renderer_blend_rect(renderer, fx + 4, fy + strip_h - 2, pw - 8, 2,
+                                         CHROME_ACCENT, 255);
+                term_renderer_draw_text(renderer, fx + cell_width, text_y + 1, tab_label, CHROME_TAB_TEXT_ACTIVE);
             }
             cell_x += item_cells;
         }
@@ -6198,6 +6240,8 @@ int niatemu_platform_run(int argc, char **argv)
                 tab_drag_pane = -1;
                 tab_drag_last_step = 0;
                 tab_drag_start_cell = -1;
+                g_tab_drag_active_pane = -1;
+                g_tab_drag_detached = false;
                 if (divider_drag_node >= 0) {
                     divider_drag_node = -1;
                     dirty = true;
@@ -6321,9 +6365,31 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                 }
                 if (tab_drag_pane >= 0 && tab_drag_start_cell >= 0) {
+                    g_tab_drag_mouse_x = event.motion.x;
+                    g_tab_drag_mouse_y = event.motion.y;
+                    g_tab_drag_active_pane = tab_drag_pane;
+                    /* drag-out detach: pulling the tab well below the strip (or
+                       above the window) tears it off into its own window, the
+                       chrome/firefox gesture. once torn off the drag ends here —
+                       the new window owns the session from then on */
+                    float strip_h = (float)g_strip_height_px;
+                    if (!g_tab_drag_detached &&
+                        (event.motion.y > strip_h * 2.2f || event.motion.y < -8.0f)) {
+                        g_tab_drag_detached = true;
+                        tab_drag_pane = -1;
+                        tab_drag_last_step = 0;
+                        tab_drag_start_cell = -1;
+                        g_tab_drag_active_pane = -1;
+                        if (!context_menu_push_action(&ui_config, UI_ACTION_TAB_DETACH)) {
+                            fprintf(stderr, "no keybinding for tab detach; drag-out ignored\n");
+                        }
+                        dirty = true;
+                        have_event = SDL_PollEvent(&event);
+                        continue;
+                    }
                     int mcw = term_renderer_cell_width(renderer);
                     int cell_now = (int)(event.motion.x / (float)mcw);
-                    int step = (cell_now - tab_drag_start_cell) / 8;
+                    int step = (cell_now - tab_drag_start_cell) / 6;
                     if (step != tab_drag_last_step) {
                         int move = step - tab_drag_last_step;
                         move_tab_steps(tabs, sessions, (unsigned)tab_drag_pane, move);
