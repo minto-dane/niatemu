@@ -1413,6 +1413,37 @@ static int settings_entry_current_choice(const UiConfig *config, unsigned entry)
 /* theme-adaptive panel colors: the settings/menu surfaces derive from the
    active theme instead of fixed dark greys, so light themes get light
    panels and dark themes get dark panels with matching contrast */
+/* single source of truth for the expanded-choice popup geometry: the list
+   opens BESIDE the settings panel (right when it fits, left otherwise) rather
+   than covering the rows underneath — the haiku-style behavior. render,
+   click hit-testing and hover tracking must all use this or they drift */
+static void settings_popup_geometry(int renderer_w, int renderer_h,
+                                    int menu_x, int menu_y, int menu_width, int header_height,
+                                    int row_height, int total_height, int expanded, unsigned choice_count,
+                                    int *out_x, int *out_y, int *out_w, int *out_h)
+{
+    (void)total_height;
+    int list_row_h = 24;
+    int list_w = 200;
+    int list_h = (int)choice_count * list_row_h + 8;
+    int anchor_y = menu_y + header_height + expanded * row_height;
+    int list_x = menu_x + menu_width + 6;
+    if (list_x + list_w > renderer_w - 4) {
+        list_x = menu_x - list_w - 6;
+        if (list_x < 4) {
+            /* narrow window fallback: overlap inside as before */
+            list_x = menu_x + menu_width - list_w - 24;
+        }
+    }
+    int list_y = anchor_y;
+    if (list_y + list_h > renderer_h - 4) list_y = renderer_h - 4 - list_h;
+    if (list_y < 4) list_y = 4;
+    *out_x = list_x;
+    *out_y = list_y;
+    *out_w = list_w;
+    *out_h = list_h;
+}
+
 static void ui_themed_panel_colors(const UiConfig *config,
                                    uint8_t *pr, uint8_t *pg, uint8_t *pb,
                                    uint8_t *tr, uint8_t *tg, uint8_t *tb)
@@ -1608,6 +1639,27 @@ static float g_tab_drag_mouse_y = 0.0f;
 static int g_tab_drag_active_pane = -1;
 static bool g_tab_drag_detached = false;
 static int g_winbtn_hover = -1;
+/* settings overlay transition timing. hci guidance for ui animation (nielsen
+   norman group, material motion) puts state-change acknowledgment at
+   ~100-200ms: long enough to perceive causality, short enough to never feel
+   like waiting. 140ms ease-out cubic is used for panel and popup entry */
+static uint64_t g_settings_opened_ms = 0;
+static bool g_settings_was_active = false;
+static int g_popup_expanded_was = -1;
+static uint64_t g_popup_opened_ms = 0;
+#define UI_ANIM_PANEL_MS 140u
+#define UI_ANIM_POPUP_MS 110u
+
+/* ease-out cubic: fast start, gentle settle — the least "busy" curve */
+static float anim_ease_out(uint64_t started_ms, unsigned duration_ms)
+{
+    uint64_t now = SDL_GetTicks();
+    if (started_ms == 0 || now < started_ms) return 0.0f;
+    float t = (float)(now - started_ms) / (float)duration_ms;
+    if (t >= 1.0f) return 1.0f;
+    float u = 1.0f - t;
+    return 1.0f - u * u * u;
+}
 static int g_strip_width_px = 0;
 static int g_last_window_pixel_height = 0;
 static int g_last_cell_width = 0;
@@ -3094,7 +3146,6 @@ static int tab_bar_hit(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
         int pane = tab_active_pane(tabs, sessions, index);
         if (pane < 0) continue;
         char item[72];
-        const char *title = term_title(sessions[pane].terminal);
         bool attention = false;
         for (unsigned node = 0; node < SPLIT_LAYOUT_MAX_NODES; node++) {
             int leaf_pane = tabs[index].layout.nodes[node].pane;
@@ -3925,7 +3976,20 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                              hamburger->scroll, hamburger->hover, cell_width, cell_height);
         }
     }
+    if (settings == NULL || !settings->active) {
+        g_settings_was_active = false;
+        g_popup_expanded_was = -1;
+    }
     if (settings != NULL && settings->active && ui_config != NULL) {
+        if (!g_settings_was_active) {
+            g_settings_opened_ms = SDL_GetTicks();
+        }
+        g_settings_was_active = true;
+        if (settings->expanded != g_popup_expanded_was) {
+            if (settings->expanded >= 0 && g_popup_expanded_was < 0) g_popup_opened_ms = SDL_GetTicks();
+            g_popup_expanded_was = settings->expanded;
+        }
+        float panel_t = anim_ease_out(g_settings_opened_ms, UI_ANIM_PANEL_MS);
         int menu_width = 420;
         int row_height = 26;
         int header_height = 40;
@@ -3935,6 +3999,9 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         int menu_y = (term_renderer_pixel_height(renderer) - total_height) / 2;
         if (menu_x < 0) menu_x = 0;
         if (menu_y < 0) menu_y = 0;
+        /* entry motion: the panel settles downward a few pixels — instant
+           appearance reads as visual noise, instant disappearance does not */
+        menu_y += (int)((1.0f - panel_t) * -10.0f);
         /* theme-adaptive surface colors */
         uint8_t pr, pg, pb, tr_, tg, tb;
         ui_themed_panel_colors(ui_config, &pr, &pg, &pb, &tr_, &tg, &tb);
@@ -3996,13 +4063,15 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             settings_entry_choice_count((unsigned)settings->expanded) != 0) {
             unsigned choice_count = settings_entry_choice_count((unsigned)settings->expanded);
             int list_row_h = 24;
-            int list_w = 200;
-            int list_h = (int)choice_count * list_row_h + 8;
-            int anchor_y = menu_y + header_height + settings->expanded * row_height;
-            int list_x = menu_x + menu_width - list_w - 24;
-            int list_y = anchor_y + row_height;
-            if (list_y + list_h > menu_y + total_height - 6) list_y = anchor_y - list_h - 2;
-            if (list_y < menu_y + 4) list_y = menu_y + 4;
+            int list_x = 0;
+            int list_y = 0;
+            int list_w = 0;
+            int list_h = 0;
+            settings_popup_geometry(term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
+                                    menu_x, menu_y, menu_width, header_height, row_height, total_height,
+                                    settings->expanded, choice_count, &list_x, &list_y, &list_w, &list_h);
+            float popup_t = anim_ease_out(g_popup_opened_ms, UI_ANIM_POPUP_MS);
+            list_x -= (int)((1.0f - popup_t) * 8.0f);
             term_renderer_draw_shadow_box(renderer, list_x, list_y, list_w, list_h, 8);
             term_renderer_fill_rounded_rect(renderer, list_x, list_y, list_w, list_h, 8,
                                             pr + 10 < 255 ? (uint8_t)(pr + 10) : 255,
@@ -5954,13 +6023,13 @@ int niatemu_platform_run(int argc, char **argv)
                     if (expanded_now) {
                         unsigned cc = settings_entry_choice_count((unsigned)settings_overlay.expanded);
                         int lrh = 24;
-                        int lw = 200;
-                        int lh = (int)cc * lrh + 8;
-                        int ay = my + hh + settings_overlay.expanded * rh;
-                        int lx = mx + mw - lw - 24;
-                        int ly = ay + rh;
-                        if (ly + lh > my + th - 6) ly = ay - lh - 2;
-                        if (ly < my + 4) ly = my + 4;
+                        int lx = 0;
+                        int ly = 0;
+                        int lw = 0;
+                        int lh = 0;
+                        settings_popup_geometry(term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
+                                                mx, my, mw, hh, rh, th,
+                                                settings_overlay.expanded, cc, &lx, &ly, &lw, &lh);
                         if (cx >= lx && cx < lx + lw && cy >= ly && cy < ly + lh) {
                             unsigned item = (unsigned)(cy - ly - 4) / (unsigned)lrh;
                             if (item < cc) {
@@ -6467,13 +6536,13 @@ int niatemu_platform_run(int argc, char **argv)
                         settings_entry_choice_count((unsigned)settings_overlay.expanded) != 0) {
                         unsigned cc = settings_entry_choice_count((unsigned)settings_overlay.expanded);
                         int lrh = 24;
-                        int lw = 200;
-                        int lh = (int)cc * lrh + 8;
-                        int ay = my + hh + settings_overlay.expanded * rh;
-                        int lx = mx + mw - lw - 24;
-                        int ly = ay + rh;
-                        if (ly + lh > my + th - 6) ly = ay - lh - 2;
-                        if (ly < my + 4) ly = my + 4;
+                        int lx = 0;
+                        int ly = 0;
+                        int lw = 0;
+                        int lh = 0;
+                        settings_popup_geometry(term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
+                                                mx, my, mw, hh, rh, th,
+                                                settings_overlay.expanded, cc, &lx, &ly, &lw, &lh);
                         if (cx >= lx && cx < lx + lw && cy >= ly && cy < ly + lh) {
                             unsigned item = (unsigned)(cy - ly - 4) / (unsigned)lrh;
                             if (item < cc && item != settings_overlay.expanded_hover) {
@@ -6926,6 +6995,11 @@ int niatemu_platform_run(int argc, char **argv)
                 running = false;
             }
             dirty = false;
+            if (settings_overlay.active &&
+                (anim_ease_out(g_settings_opened_ms, UI_ANIM_PANEL_MS) < 1.0f ||
+                 (settings_overlay.expanded >= 0 && anim_ease_out(g_popup_opened_ms, UI_ANIM_POPUP_MS) < 1.0f))) {
+                dirty = true;
+            }
             if (bell_flash_frames != 0) {
                 bell_flash_frames--;
                 dirty = true;
