@@ -2379,6 +2379,105 @@ static unsigned utf8_columns_of(const char *text, size_t byte_length)
     return column;
 }
 
+/* Theme-adaptive chrome palette: the tab strip, buttons and overlays derive
+   their surfaces from the terminal theme's background/foreground so chrome
+   never clashes with light themes. Dark themes keep the refined muted look;
+   light themes get airy light surfaces with the same hierarchy. Computed once
+   per frame (ui_chrome_update) because the UI thread is single-threaded. */
+typedef struct {
+    uint8_t strip_bg[3];       /* tab strip surface */
+    uint8_t strip_border[3];   /* strip bottom hairline */
+    uint8_t tab_active_bg[3];  /* active tab pill */
+    uint8_t tab_hover_bg[3];   /* hover/idle raised surface */
+    uint8_t tab_text_active[3];
+    uint8_t tab_text_dim[3];
+    uint8_t close_x_active[3];
+    uint8_t close_x_dim[3];
+    uint8_t icon[3];           /* button glyph color */
+    uint8_t accent[3];         /* accent underline, badges, labels */
+    uint8_t accent_text[3];    /* text drawn on accent surfaces */
+    uint8_t panel_bg[3];       /* floating panels/menus */
+    uint8_t text_primary[3];
+    uint8_t text_secondary[3];
+    uint8_t separator[3];
+    bool light;
+} UiChrome;
+
+static UiChrome g_chrome;
+
+static uint8_t ui_channel_delta(uint8_t base, int delta)
+{
+    int v = (int)base + delta;
+    if (v < 0) v = 0;
+    if (v > 255) v = 255;
+    return (uint8_t)v;
+}
+
+static void ui_chrome_set(uint8_t out[3], uint8_t r, uint8_t g, uint8_t b)
+{
+    out[0] = r; out[1] = g; out[2] = b;
+}
+
+static void ui_chrome_shift(uint8_t out[3], const uint8_t base[3], int delta)
+{
+    out[0] = ui_channel_delta(base[0], delta);
+    out[1] = ui_channel_delta(base[1], delta);
+    out[2] = ui_channel_delta(base[2], delta);
+}
+
+static void ui_chrome_update(const UiConfig *config)
+{
+    const uint8_t *bg = config->background;
+    const uint8_t *fg = config->foreground;
+    unsigned lum = (unsigned)bg[0] * 299u + (unsigned)bg[1] * 587u + (unsigned)bg[2] * 114u;
+    bool light = lum > 128000u;
+    g_chrome.light = light;
+    int dir = light ? -1 : 1;
+    /* surfaces: strip slightly raised/sunken vs terminal bg, active tab more so */
+    ui_chrome_shift(g_chrome.strip_bg, bg, 7 * dir);
+    ui_chrome_shift(g_chrome.strip_border, bg, 26 * dir);
+    ui_chrome_shift(g_chrome.tab_active_bg, bg, 18 * dir);
+    ui_chrome_shift(g_chrome.tab_hover_bg, bg, 11 * dir);
+    ui_chrome_shift(g_chrome.panel_bg, bg, 8 * dir);
+    /* text: foreground full-strength for active, mixed toward bg when dim */
+    ui_chrome_set(g_chrome.tab_text_active, fg[0], fg[1], fg[2]);
+    ui_chrome_set(g_chrome.text_primary, fg[0], fg[1], fg[2]);
+    for (int c = 0; c < 3; c++) {
+        g_chrome.tab_text_dim[c] = (uint8_t)(((unsigned)fg[c] * 55u + (unsigned)bg[c] * 45u) / 100u);
+        g_chrome.text_secondary[c] = (uint8_t)(((unsigned)fg[c] * 60u + (unsigned)bg[c] * 40u) / 100u);
+    }
+    ui_chrome_shift(g_chrome.close_x_active, fg, 0);
+    for (int c = 0; c < 3; c++) {
+        g_chrome.close_x_dim[c] = (uint8_t)(((unsigned)fg[c] * 45u + (unsigned)bg[c] * 55u) / 100u);
+    }
+    ui_chrome_set(g_chrome.icon, fg[0], fg[1], fg[2]);
+    /* accent: the calm blue tuned for both themes; slightly deeper on light
+       surfaces so the underline and badges keep contrast */
+    if (light) {
+        ui_chrome_set(g_chrome.accent, 62, 108, 178);
+        ui_chrome_set(g_chrome.accent_text, 255, 255, 255);
+    } else {
+        ui_chrome_set(g_chrome.accent, 92, 138, 200);
+        ui_chrome_set(g_chrome.accent_text, 18, 20, 28);
+    }
+    ui_chrome_shift(g_chrome.separator, bg, 24 * dir);
+}
+#define CHROME_STRIP_BG g_chrome.strip_bg[0], g_chrome.strip_bg[1], g_chrome.strip_bg[2]
+#define CHROME_STRIP_BORDER g_chrome.strip_border[0], g_chrome.strip_border[1], g_chrome.strip_border[2]
+#define CHROME_TAB_ACTIVE_BG g_chrome.tab_active_bg[0], g_chrome.tab_active_bg[1], g_chrome.tab_active_bg[2]
+#define CHROME_TAB_HOVER_BG g_chrome.tab_hover_bg[0], g_chrome.tab_hover_bg[1], g_chrome.tab_hover_bg[2]
+#define CHROME_TAB_TEXT_ACTIVE g_chrome.tab_text_active[0], g_chrome.tab_text_active[1], g_chrome.tab_text_active[2]
+#define CHROME_TAB_TEXT_DIM g_chrome.tab_text_dim[0], g_chrome.tab_text_dim[1], g_chrome.tab_text_dim[2]
+#define CHROME_CLOSE_ACTIVE g_chrome.close_x_active[0], g_chrome.close_x_active[1], g_chrome.close_x_active[2]
+#define CHROME_CLOSE_DIM g_chrome.close_x_dim[0], g_chrome.close_x_dim[1], g_chrome.close_x_dim[2]
+#define CHROME_ICON g_chrome.icon[0], g_chrome.icon[1], g_chrome.icon[2]
+#define CHROME_ACCENT g_chrome.accent[0], g_chrome.accent[1], g_chrome.accent[2]
+#define CHROME_ACCENT_TEXT g_chrome.accent_text[0], g_chrome.accent_text[1], g_chrome.accent_text[2]
+#define CHROME_PANEL_BG g_chrome.panel_bg[0], g_chrome.panel_bg[1], g_chrome.panel_bg[2]
+#define CHROME_TEXT_PRIMARY g_chrome.text_primary[0], g_chrome.text_primary[1], g_chrome.text_primary[2]
+#define CHROME_TEXT_SECONDARY g_chrome.text_secondary[0], g_chrome.text_secondary[1], g_chrome.text_secondary[2]
+#define CHROME_SEPARATOR g_chrome.separator[0], g_chrome.separator[1], g_chrome.separator[2]
+
 static void render_search_overlay(TermRenderer *renderer,
                                   TermTerminal *terminal, const SearchState *search,
                                   uint16_t scroll_offset, int origin_x, int origin_y)
@@ -2470,7 +2569,7 @@ static void render_selection_overlay(TermRenderer *renderer,
                                  origin_y + (int)visible_row * cell_height,
                                  (int)(last - first + 1) * cell_width,
                                  cell_height,
-                                 70, 120, 220, 90);
+                                 CHROME_ACCENT, 90);
         if (row == UINT32_MAX) break;
     }
 }
@@ -2979,115 +3078,6 @@ static void url_hints_scan(TermTerminal *terminal, uint16_t scroll_offset, UrlHi
     if (state->count == 0) state->active = false;
 }
 
-/* Shared design tokens for the GUI layer: clean muted panel surfaces, a calm
-   blue accent, generous padding. Every interactive surface (menus, dialogs,
-   toasts, prompt bars) uses these so the visual language stays coherent. */
-#define UI_PANEL_COLOR 32, 35, 46
-#define UI_PANEL_RADIUS 10
-#define UI_ACCENT_COLOR 92, 138, 200
-#define UI_TEXT_PRIMARY 226, 229, 236
-#define UI_TEXT_SECONDARY 148, 154, 170
-#define UI_SEPARATOR_COLOR 64, 68, 84
-
-/* Theme-adaptive chrome palette: the tab strip, buttons and overlays derive
-   their surfaces from the terminal theme's background/foreground so chrome
-   never clashes with light themes. Dark themes keep the refined muted look;
-   light themes get airy light surfaces with the same hierarchy. Computed once
-   per frame (ui_chrome_update) because the UI thread is single-threaded. */
-typedef struct {
-    uint8_t strip_bg[3];       /* tab strip surface */
-    uint8_t strip_border[3];   /* strip bottom hairline */
-    uint8_t tab_active_bg[3];  /* active tab pill */
-    uint8_t tab_hover_bg[3];   /* hover/idle raised surface */
-    uint8_t tab_text_active[3];
-    uint8_t tab_text_dim[3];
-    uint8_t close_x_active[3];
-    uint8_t close_x_dim[3];
-    uint8_t icon[3];           /* button glyph color */
-    uint8_t accent[3];         /* accent underline, badges, labels */
-    uint8_t accent_text[3];    /* text drawn on accent surfaces */
-    uint8_t panel_bg[3];       /* floating panels/menus */
-    uint8_t text_primary[3];
-    uint8_t text_secondary[3];
-    uint8_t separator[3];
-    bool light;
-} UiChrome;
-
-static UiChrome g_chrome;
-
-static uint8_t ui_channel_delta(uint8_t base, int delta)
-{
-    int v = (int)base + delta;
-    if (v < 0) v = 0;
-    if (v > 255) v = 255;
-    return (uint8_t)v;
-}
-
-static void ui_chrome_set(uint8_t out[3], uint8_t r, uint8_t g, uint8_t b)
-{
-    out[0] = r; out[1] = g; out[2] = b;
-}
-
-static void ui_chrome_shift(uint8_t out[3], const uint8_t base[3], int delta)
-{
-    out[0] = ui_channel_delta(base[0], delta);
-    out[1] = ui_channel_delta(base[1], delta);
-    out[2] = ui_channel_delta(base[2], delta);
-}
-
-static void ui_chrome_update(const UiConfig *config)
-{
-    const uint8_t *bg = config->background;
-    const uint8_t *fg = config->foreground;
-    unsigned lum = (unsigned)bg[0] * 299u + (unsigned)bg[1] * 587u + (unsigned)bg[2] * 114u;
-    bool light = lum > 128000u;
-    g_chrome.light = light;
-    int dir = light ? -1 : 1;
-    /* surfaces: strip slightly raised/sunken vs terminal bg, active tab more so */
-    ui_chrome_shift(g_chrome.strip_bg, bg, 7 * dir);
-    ui_chrome_shift(g_chrome.strip_border, bg, 26 * dir);
-    ui_chrome_shift(g_chrome.tab_active_bg, bg, 18 * dir);
-    ui_chrome_shift(g_chrome.tab_hover_bg, bg, 11 * dir);
-    ui_chrome_shift(g_chrome.panel_bg, bg, 8 * dir);
-    /* text: foreground full-strength for active, mixed toward bg when dim */
-    ui_chrome_set(g_chrome.tab_text_active, fg[0], fg[1], fg[2]);
-    ui_chrome_set(g_chrome.text_primary, fg[0], fg[1], fg[2]);
-    for (int c = 0; c < 3; c++) {
-        g_chrome.tab_text_dim[c] = (uint8_t)(((unsigned)fg[c] * 55u + (unsigned)bg[c] * 45u) / 100u);
-        g_chrome.text_secondary[c] = (uint8_t)(((unsigned)fg[c] * 60u + (unsigned)bg[c] * 40u) / 100u);
-    }
-    ui_chrome_shift(g_chrome.close_x_active, fg, 0);
-    for (int c = 0; c < 3; c++) {
-        g_chrome.close_x_dim[c] = (uint8_t)(((unsigned)fg[c] * 45u + (unsigned)bg[c] * 55u) / 100u);
-    }
-    ui_chrome_set(g_chrome.icon, fg[0], fg[1], fg[2]);
-    /* accent: the calm blue tuned for both themes; slightly deeper on light
-       surfaces so the underline and badges keep contrast */
-    if (light) {
-        ui_chrome_set(g_chrome.accent, 62, 108, 178);
-        ui_chrome_set(g_chrome.accent_text, 255, 255, 255);
-    } else {
-        ui_chrome_set(g_chrome.accent, 92, 138, 200);
-        ui_chrome_set(g_chrome.accent_text, 18, 20, 28);
-    }
-    ui_chrome_shift(g_chrome.separator, bg, 24 * dir);
-}
-#define CHROME_STRIP_BG g_chrome.strip_bg[0], g_chrome.strip_bg[1], g_chrome.strip_bg[2]
-#define CHROME_STRIP_BORDER g_chrome.strip_border[0], g_chrome.strip_border[1], g_chrome.strip_border[2]
-#define CHROME_TAB_ACTIVE_BG g_chrome.tab_active_bg[0], g_chrome.tab_active_bg[1], g_chrome.tab_active_bg[2]
-#define CHROME_TAB_HOVER_BG g_chrome.tab_hover_bg[0], g_chrome.tab_hover_bg[1], g_chrome.tab_hover_bg[2]
-#define CHROME_TAB_TEXT_ACTIVE g_chrome.tab_text_active[0], g_chrome.tab_text_active[1], g_chrome.tab_text_active[2]
-#define CHROME_TAB_TEXT_DIM g_chrome.tab_text_dim[0], g_chrome.tab_text_dim[1], g_chrome.tab_text_dim[2]
-#define CHROME_CLOSE_ACTIVE g_chrome.close_x_active[0], g_chrome.close_x_active[1], g_chrome.close_x_active[2]
-#define CHROME_CLOSE_DIM g_chrome.close_x_dim[0], g_chrome.close_x_dim[1], g_chrome.close_x_dim[2]
-#define CHROME_ICON g_chrome.icon[0], g_chrome.icon[1], g_chrome.icon[2]
-#define CHROME_ACCENT g_chrome.accent[0], g_chrome.accent[1], g_chrome.accent[2]
-#define CHROME_ACCENT_TEXT g_chrome.accent_text[0], g_chrome.accent_text[1], g_chrome.accent_text[2]
-#define CHROME_PANEL_BG g_chrome.panel_bg[0], g_chrome.panel_bg[1], g_chrome.panel_bg[2]
-#define CHROME_TEXT_PRIMARY g_chrome.text_primary[0], g_chrome.text_primary[1], g_chrome.text_primary[2]
-#define CHROME_TEXT_SECONDARY g_chrome.text_secondary[0], g_chrome.text_secondary[1], g_chrome.text_secondary[2]
-#define CHROME_SEPARATOR g_chrome.separator[0], g_chrome.separator[1], g_chrome.separator[2]
-
 /* Floating prompt bar: rounded panel with a soft shadow, an accent-colored
    label on the left and primary-colored message text. Used for the search bar,
    paste/hyperlink confirmations and notification toasts. */
@@ -3186,7 +3176,7 @@ static void draw_pane_frame(TermRenderer *renderer, TermTerminal *terminal, uint
             int badge_y = origin_y + (int)url_hints->entries[index].row * cell_height - 1;
             term_renderer_fill_rounded_rect(renderer, badge_x, badge_y,
                                             cell_width + 5, cell_height + 2, 4,
-                                            UI_ACCENT_COLOR, 235);
+                                            CHROME_ACCENT, 235);
             term_renderer_draw_text(renderer, badge_x + 3, badge_y + 1, label, CHROME_ACCENT_TEXT);
         }
     }
@@ -3411,10 +3401,14 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         if (!is_active) {
             unsigned dim = g_dim_alpha;
             if (dim > 0) {
+                /* fade toward the theme's light direction: black wash on dark
+                   themes, white wash on light themes — black-dimming a light
+                   pane reads as inversion, not de-emphasis */
+                uint8_t wash = g_chrome.light ? 255 : 0;
                 term_renderer_blend_rect(renderer, origin_x, origin_y,
                                          (int)rects[index].columns * cell_width,
                                          (int)rects[index].rows * cell_height,
-                                         0, 0, 0, (uint8_t)dim);
+                                         wash, wash, wash, (uint8_t)dim);
             }
         }
         TermTerminal *pane_terminal = sessions[pane].terminal;
@@ -3603,7 +3597,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                 term_renderer_fill_rounded_rect(renderer, px + 1, strip_y + 2, pw - 2, strip_h - 1, 5,
                                                 CHROME_TAB_ACTIVE_BG, 255);
                 term_renderer_blend_rect(renderer, px + 4, strip_y + strip_h - 2, pw - 8, 2,
-                                         UI_ACCENT_COLOR, 255);
+                                         CHROME_ACCENT, 255);
             } else if ((int)index == g_tab_hover) {
                 term_renderer_fill_rounded_rect(renderer, px + 1, strip_y + 2, pw - 2, strip_h - 1, 5,
                                                 CHROME_TAB_HOVER_BG, 255);
