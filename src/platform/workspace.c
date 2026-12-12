@@ -225,6 +225,21 @@ bool workspace_snapshot_parse(WorkspaceSnapshot *snapshot, const char *bytes, si
                                      sizeof(pane->scrollback), &pane->scrollback_length)) return false;
             }
             snapshot->pane_total++;
+        } else if (line_length > 7 && memcmp(line, "window=", 7) == 0) {
+            unsigned width = 0;
+            unsigned height = 0;
+            const char *xsep = memchr(line + 7, 'x', line_length - 7u);
+            if (xsep == NULL) return false;
+            char number[16];
+            size_t wlen = (size_t)(xsep - (line + 7));
+            size_t hlen = line_length - 7u - wlen - 1u;
+            if (wlen >= sizeof(number) || hlen >= sizeof(number) || hlen == 0) return false;
+            copy_bounded(number, sizeof(number), line + 7, wlen);
+            if (!parse_unsigned_text(number, 16384u, &width)) return false;
+            copy_bounded(number, sizeof(number), xsep + 1, hlen);
+            if (!parse_unsigned_text(number, 16384u, &height)) return false;
+            snapshot->window_width = width;
+            snapshot->window_height = height;
         } else {
             return false;
         }
@@ -239,6 +254,13 @@ size_t workspace_snapshot_serialize(const WorkspaceSnapshot *snapshot, char *des
     int length = snprintf(destination, capacity, "niatemu-session-v2\nactive=%u\n", snapshot->active_slot);
     if (length < 0) return 0;
     required += (size_t)length;
+    if (snapshot->window_width != 0 && snapshot->window_height != 0) {
+        size_t remaining0 = required < capacity ? capacity - required : 0;
+        char *position0 = destination != NULL && remaining0 != 0 ? destination + required : NULL;
+        length = snprintf(position0, remaining0, "window=%ux%u\n", snapshot->window_width, snapshot->window_height);
+        if (length < 0) return 0;
+        required += (size_t)length;
+    }
     for (unsigned slot = 0; slot < WORKSPACE_MAX_TABS; slot++) {
         const WorkspaceTabSnapshot *tab = &snapshot->tabs[slot];
         if (!tab->present) continue;

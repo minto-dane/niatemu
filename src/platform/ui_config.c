@@ -81,7 +81,8 @@ void ui_config_defaults(UiConfig *config)
     default_keybinding(config, 34, 'b', UI_ACTION_TAB_DETACH);
     default_keybinding(config, 35, 'r', UI_ACTION_TAB_MERGE);
     default_keybinding(config, 36, ',', UI_ACTION_SETTINGS_TOGGLE);
-    config->keybinding_count = 37;
+    default_keybinding(config, 37, 'a', UI_ACTION_TAB_RENAME);
+    config->keybinding_count = 38;
 }
 
 static char *trim(char *text)

@@ -145,6 +145,13 @@ typedef struct UnicodeInputState {
     unsigned digits;
 } UnicodeInputState;
 
+typedef struct TabRenameState {
+    bool active;
+    unsigned tab_index;
+    char buffer[64];
+    size_t length;
+} TabRenameState;
+
 typedef struct SessionUiState {
     bool attention;
     uint32_t pending_events;
@@ -306,6 +313,8 @@ typedef struct TerminalSession {
 typedef struct TerminalTab {
     bool active;
     SplitLayout layout;
+    /* user-assigned name overrides the escape-sequence title when non-empty */
+    char custom_title[64];
 } TerminalTab;
 
 
@@ -1544,6 +1553,7 @@ static const HamburgerItem HAMBURGER_ITEMS[] = {
     { "New Tab", UI_ACTION_NEW_TAB },
     { "New Window", UI_ACTION_NEW_WINDOW },
     { "Close Tab", UI_ACTION_CLOSE_TAB },
+    { "Rename Tab", UI_ACTION_TAB_RENAME },
     { NULL, UI_ACTION_NONE },
     { "Split Right", UI_ACTION_SPLIT_RIGHT },
     { "Split Down", UI_ACTION_SPLIT_DOWN },
@@ -1565,6 +1575,9 @@ static const HamburgerItem HAMBURGER_ITEMS[] = {
 #define HAMBURGER_COUNT (sizeof(HAMBURGER_ITEMS) / sizeof(HAMBURGER_ITEMS[0]))
 #define HAMBURGER_BUTTON_CELLS 4u
 #define PLUS_BUTTON_CELLS 3u
+/* strip cell where the new-tab button starts; republished every frame
+   because it trails the last tab rather than sitting at a fixed offset */
+static unsigned g_plus_button_cell = 0;
 
 static void hamburger_format_key(const UiConfig *config, UiAction action, char *output, size_t capacity)
 {
@@ -2799,6 +2812,16 @@ static bool shell_quote_single(const char *input, char *output, size_t capacity)
     return true;
 }
 
+static void snapshot_fill_window_size(SDL_Window *window, WorkspaceSnapshot *snapshot)
+{
+    int w = 0;
+    int h = 0;
+    if (SDL_GetWindowSize(window, &w, &h) && w > 0 && h > 0) {
+        snapshot->window_width = (unsigned)w;
+        snapshot->window_height = (unsigned)h;
+    }
+}
+
 static void build_workspace_snapshot(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
                                      const TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
                                      unsigned active_index, WorkspaceSnapshot *snapshot)
@@ -2856,6 +2879,7 @@ static void build_workspace_snapshot(const TerminalSession sessions[PTY_HUB_MAX_
             if (title == NULL) title = term_title(sessions[session_index].terminal);
             pane_total++;
         }
+        if (tabs[index].custom_title[0] != '\0') title = tabs[index].custom_title;
         snprintf(tab->title, sizeof(tab->title), "%s", title != NULL ? title : "");
         if (index == active_tab) snapshot->active_slot = output_slot;
         output_slot++;
@@ -2975,6 +2999,15 @@ static unsigned compute_tab_title_cap(const TerminalTab tabs[PTY_HUB_MAX_SESSION
     return cap > 20u ? 20u : cap;
 }
 
+static const char *tab_display_title(const TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
+                                     const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                                     unsigned tab_index, int pane)
+{
+    if (tabs[tab_index].custom_title[0] != '\0') return tabs[tab_index].custom_title;
+    const char *title = term_title(sessions[pane].terminal);
+    return title[0] != '\0' ? title : "shell";
+}
+
 static int format_tab_item(char *destination, size_t capacity, bool active, bool attention,
                            unsigned index, const char *label)
 {
@@ -3022,6 +3055,7 @@ static int tab_bar_hit(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
                        const TerminalTab tabs[PTY_HUB_MAX_SESSIONS], unsigned cell_column)
 {
     unsigned x = 0;
+    unsigned ordinal = 0;
     for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
         if (!tabs[index].active) continue;
         int pane = tab_active_pane(tabs, sessions, index);
@@ -3034,8 +3068,9 @@ static int tab_bar_hit(const TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
             if (tabs[index].layout.nodes[node].active && leaf_pane >= 0 &&
                 (unsigned)leaf_pane < PTY_HUB_MAX_SESSIONS && sessions[leaf_pane].ui.attention) attention = true;
         }
-        int length = format_tab_item(item, sizeof(item), false, attention, index,
-                                     title[0] != '\0' ? title : "shell");
+        int length = format_tab_item(item, sizeof(item), false, attention, ordinal,
+                                     tab_display_title(tabs, sessions, index, pane));
+        ordinal++;
         if (length <= 0) continue;
         size_t item_length = (size_t)length < sizeof(item) ? (size_t)length : sizeof(item) - 1u;
         item_length = clamp_tab_item_cells(x, (unsigned)item_length);
@@ -3422,7 +3457,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                     const char *notification, bool bell_flash,
                     const UnicodeInputState *unicode_input, const ContextMenu *context_menu,
                     const SettingsOverlay *settings, const UiConfig *ui_config,
-                    const HamburgerMenu *hamburger)
+                    const HamburgerMenu *hamburger, const TabRenameState *tab_rename)
 {
     if (ui_config != NULL) ui_chrome_update(ui_config);
     unsigned tab_index = active_tab_index(sessions, active_index);
@@ -3535,6 +3570,15 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         char line[24];
         (void)snprintf(line, sizeof(line), "U+%0*X", unicode_input->digits, unicode_input->value);
         int width = (int)strlen(line) * term_renderer_cell_width(renderer) + 28;
+        int row = (int)(content_rows + 1u) * cell_height - cell_height - 20;
+        draw_prompt_bar(renderer, 12, row, width, NULL, line, cell_height);
+    }
+    if (tab_rename != NULL && tab_rename->active) {
+        char line[96];
+        (void)snprintf(line, sizeof(line), "rename tab: %s", tab_rename->buffer);
+        int width = (int)strlen(line) * term_renderer_cell_width(renderer) + 28;
+        int minimum = 24 * term_renderer_cell_width(renderer) + 28;
+        if (width < minimum) width = minimum;
         int row = (int)(content_rows + 1u) * cell_height - cell_height - 20;
         draw_prompt_bar(renderer, 12, row, width, NULL, line, cell_height);
     }
@@ -3651,6 +3695,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         g_tab_avail_cells = avail_cells;
         unsigned active_tab = active_tab_index(sessions, active_index);
         unsigned cell_x = 0;
+        unsigned ordinal = 0;
         for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
             if (!tabs[index].active) continue;
             int pane = tab_active_pane(tabs, sessions, index);
@@ -3663,8 +3708,9 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                 if (tabs[index].layout.nodes[node].active && leaf_pane >= 0 &&
                     (unsigned)leaf_pane < PTY_HUB_MAX_SESSIONS && sessions[leaf_pane].ui.attention) attention = true;
             }
-            int length = format_tab_item(item, sizeof(item), false, attention, index,
-                                         title[0] != '\0' ? title : "shell");
+            int length = format_tab_item(item, sizeof(item), false, attention, ordinal,
+                                         tab_display_title(tabs, sessions, index, pane));
+            ordinal++;
             if (length <= 0) continue;
             unsigned item_cells = (unsigned)length < sizeof(item) ? (unsigned)length : (unsigned)sizeof(item) - 1u;
             item_cells = clamp_tab_item_cells(cell_x, item_cells);
@@ -3688,8 +3734,8 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                                 230, 160, 60, 255);
             }
             char tab_label[52];
-            (void)snprintf(tab_label, sizeof(tab_label), "%u:%.20s", index + 1u,
-                           title[0] != '\0' ? title : "shell");
+            (void)snprintf(tab_label, sizeof(tab_label), "%u:%.20s", ordinal,
+                           tab_display_title(tabs, sessions, index, pane));
             unsigned max_chars = item_cells > 5u ? item_cells - 5u : 2u;
             if (strlen(tab_label) > max_chars) {
                 tab_label[max_chars] = '\0';
@@ -3703,12 +3749,14 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             }
             cell_x += item_cells;
         }
+        g_plus_button_cell = cell_x;
     }
-    /* New-tab '+' button just left of the hamburger button. */
+    /* New-tab '+' button immediately after the last tab — the chrome/firefox
+       placement users expect — instead of pinned at the far right end. the
+       cell position is published so click hit-testing uses the same origin. */
     int tab_row_y = 0;
     {
-        int plus_x = term_renderer_pixel_width(renderer) -
-                     (int)(HAMBURGER_BUTTON_CELLS + PLUS_BUTTON_CELLS) * cell_width;
+        int plus_x = (int)g_plus_button_cell * cell_width;
         int plus_w = (int)PLUS_BUTTON_CELLS * cell_width;
         term_renderer_fill_rounded_rect(renderer, plus_x + 3, tab_row_y + 2,
                                         plus_w - 6, cell_height - 2, 5,
@@ -4154,6 +4202,42 @@ int niatemu_platform_run(int argc, char **argv)
     WorkspaceSnapshot restore_snapshot;
     workspace_snapshot_init(&restore_snapshot);
     bool has_restore_snapshot = false;
+    /* session persistence is on by default: users expect reopening the
+       terminal to bring their workspace back, and an opt-in buried in the
+       config file means the feature effectively does not exist. the file
+       lives in the xdg state directory; session_file= in the config still
+       overrides, and an explicit empty value disables persistence. */
+    char default_session_path[1024];
+    if (ui_config.session_file[0] == '\0') {
+        const char *state_home = getenv("XDG_STATE_HOME");
+        const char *home = getenv("HOME");
+        if (state_home != NULL && state_home[0] != '\0') {
+            snprintf(default_session_path, sizeof(default_session_path), "%s/niatemu/session", state_home);
+        } else if (home != NULL && home[0] != '\0') {
+            snprintf(default_session_path, sizeof(default_session_path), "%s/.local/state/niatemu/session", home);
+        } else {
+            default_session_path[0] = '\0';
+        }
+        if (default_session_path[0] != '\0') {
+            char directory[1024];
+            snprintf(directory, sizeof(directory), "%s", default_session_path);
+            char *slash = strrchr(directory, '/');
+            if (slash != NULL) {
+                *slash = '\0';
+                char *component = directory + 1;
+                while (*component != '\0') {
+                    if (*component == '/') {
+                        *component = '\0';
+                        (void)mkdir(directory, 0700);
+                        *component = '/';
+                    }
+                    component++;
+                }
+                (void)mkdir(directory, 0700);
+            }
+            snprintf(ui_config.session_file, sizeof(ui_config.session_file), "%s", default_session_path);
+        }
+    }
     if (ui_config.session_file[0] != '\0') {
         session_fd = open(ui_config.session_file, O_RDWR | O_CREAT, 0600);
         if (session_fd >= 0) (void)fcntl(session_fd, F_SETFD, FD_CLOEXEC);
@@ -4294,6 +4378,13 @@ int niatemu_platform_run(int argc, char **argv)
                 SDL_SetWindowPosition(window, bounds.x, bounds.y);
             }
         }
+    }
+
+    /* restore the saved window size before first presentation so the
+       workspace reopens at the geometry the user left it in (position is
+       compositor-owned on wayland and deliberately not restored) */
+    if (has_restore_snapshot && restore_snapshot.window_width != 0 && restore_snapshot.window_height != 0) {
+        SDL_SetWindowSize(window, (int)restore_snapshot.window_width, (int)restore_snapshot.window_height);
     }
 
     Presenter presenter = {.window = window};
@@ -4619,6 +4710,7 @@ int niatemu_platform_run(int argc, char **argv)
     SettingsOverlay settings_overlay = {0};
     settings_overlay.expanded = -1;
     settings_overlay.expanded_hover = 0;
+    TabRenameState tab_rename = {0};
     HamburgerMenu hamburger_menu = {0};
     bool window_focused = true;
     int divider_drag_node = -1;
@@ -4836,7 +4928,15 @@ int niatemu_platform_run(int argc, char **argv)
                 running = false;
             } else if (event.type == SDL_EVENT_TEXT_INPUT) {
                 last_text_input_ms = SDL_GetTicks();
-                if (search.active) {
+                if (tab_rename.active) {
+                    size_t input_length = strlen(event.text.text);
+                    if (tab_rename.length + input_length < sizeof(tab_rename.buffer) - 1u) {
+                        memcpy(tab_rename.buffer + tab_rename.length, event.text.text, input_length);
+                        tab_rename.length += input_length;
+                        tab_rename.buffer[tab_rename.length] = '\0';
+                    }
+                    dirty = true;
+                } else if (search.active) {
                     size_t input_length = strlen(event.text.text);
                     if (search.query_length + input_length < sizeof(search.query)) {
                         memcpy(search.query + search.query_length, event.text.text, input_length);
@@ -5112,6 +5212,36 @@ int niatemu_platform_run(int argc, char **argv)
                         hyperlink_prompt.active = false;
                     }
                     dirty = true;
+                } else if (tab_rename.active) {
+                    ime_key_suppresses_text = true;
+                    uint32_t key = event.key.key;
+                    if (key == SDLK_ESCAPE) {
+                        tab_rename.active = false;
+                    } else if (key == SDLK_BACKSPACE) {
+                        if (tab_rename.length > 0) {
+                            tab_rename.length--;
+                            tab_rename.buffer[tab_rename.length] = '\0';
+                        } else {
+                            tab_rename.active = false;
+                        }
+                    } else if (key == SDLK_RETURN || key == SDLK_RETURN2) {
+                        unsigned target_tab = tab_rename.tab_index;
+                        if (target_tab < PTY_HUB_MAX_SESSIONS && tabs[target_tab].active) {
+                            memcpy(tabs[target_tab].custom_title, tab_rename.buffer, sizeof(tabs[target_tab].custom_title) - 1u);
+                            tabs[target_tab].custom_title[sizeof(tabs[target_tab].custom_title) - 1u] = '\0';
+                        }
+                        tab_rename.active = false;
+                    }
+                    dirty = true;
+                } else if (key_action == UI_ACTION_TAB_RENAME) {
+                    unsigned tab_index = active_tab_index(sessions, active_index);
+                    tab_rename.active = true;
+                    tab_rename.tab_index = tab_index;
+                    memcpy(tab_rename.buffer, tabs[tab_index].custom_title, sizeof(tab_rename.buffer) - 1u);
+                    tab_rename.buffer[sizeof(tab_rename.buffer) - 1u] = '\0';
+                    tab_rename.length = strlen(tab_rename.buffer);
+                    ime_key_suppresses_text = true;
+                    dirty = true;
                 } else if (key_action == UI_ACTION_UNICODE_INPUT) {
                     unicode_input.active = true;
                     unicode_input.value = 0;
@@ -5213,6 +5343,7 @@ int niatemu_platform_run(int argc, char **argv)
                     if (session_fd >= 0) {
                         WorkspaceSnapshot snapshot;
                         build_workspace_snapshot(sessions, tabs, active_index, &snapshot);
+                snapshot_fill_window_size(window, &snapshot);
                         if (!workspace_snapshot_write_fd(session_fd, &snapshot)) {
                             fprintf(stderr, "failed to save workspace session\n");
                         }
@@ -5915,7 +6046,8 @@ int niatemu_platform_run(int argc, char **argv)
                         continue;
                     }
                     if (event.button.button == SDL_BUTTON_LEFT &&
-                        bar_column + HAMBURGER_BUTTON_CELLS + PLUS_BUTTON_CELLS >= total_cells) {
+                        bar_column >= g_plus_button_cell &&
+                        bar_column < g_plus_button_cell + PLUS_BUTTON_CELLS) {
                         if (!context_menu_push_action(&ui_config, UI_ACTION_NEW_TAB)) {
                             pending_new_tab = true;
                         }
@@ -6566,7 +6698,7 @@ int niatemu_platform_run(int argc, char **argv)
             if (!present(&presenter, renderer, sessions, tabs, active_index, content_columns, content_rows,
                          scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &paste_prompt, &osc52_prompt, &url_hints, &vi,
                          notification_frames != 0 ? notification : NULL, bell_flash_frames != 0,
-                         &unicode_input, &context_menu, &settings_overlay, &ui_config, &hamburger_menu)) {
+                         &unicode_input, &context_menu, &settings_overlay, &ui_config, &hamburger_menu, &tab_rename)) {
                 fprintf(stderr, "failed to present terminal framebuffer: %s\n", SDL_GetError());
                 running = false;
             }
@@ -6612,6 +6744,7 @@ int niatemu_platform_run(int argc, char **argv)
             if (active_count == 1u && session_fd >= 0) {
                 WorkspaceSnapshot snapshot;
                 build_workspace_snapshot(sessions, tabs, active_index, &snapshot);
+                snapshot_fill_window_size(window, &snapshot);
                 if (!workspace_snapshot_write_fd(session_fd, &snapshot)) {
                     fprintf(stderr, "failed to autosave workspace session\n");
                 }
@@ -6682,6 +6815,7 @@ int niatemu_platform_run(int argc, char **argv)
     if (any_active_session && session_fd >= 0) {
         WorkspaceSnapshot snapshot;
         build_workspace_snapshot(sessions, tabs, active_index, &snapshot);
+                snapshot_fill_window_size(window, &snapshot);
         if (!workspace_snapshot_write_fd(session_fd, &snapshot)) {
             fprintf(stderr, "failed to autosave workspace session\n");
         }

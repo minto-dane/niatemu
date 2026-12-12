@@ -47,6 +47,9 @@ typedef struct WorkspaceSnapshot {
     unsigned tab_count;
     unsigned pane_total;
     unsigned active_slot;
+    /* logical window size at save time; zero when unknown (older snapshots) */
+    unsigned window_width;
+    unsigned window_height;
 } WorkspaceSnapshot;
 
 void workspace_snapshot_init(WorkspaceSnapshot *snapshot);

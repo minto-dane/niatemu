@@ -34,7 +34,7 @@ int main(void)
        not a replacement of the whole table (the old wipe behavior made every
        default shortcut — and every menu entry dispatching through it — dead
        for any user with a single keybind= line) */
-    CHECK(config.keybinding_count == 38); /* 37 defaults + 1 appended custom */
+    CHECK(config.keybinding_count == 39); /* 38 defaults + 1 appended custom */
     CHECK(ui_config_action_for_key(&config, 'q', true, false, true) == UI_ACTION_CLOSE_TAB);
     CHECK(ui_config_action_for_key(&config, 'q', true, true, true) == UI_ACTION_NONE);
     CHECK(ui_config_action_for_key(&config, 'w', true, true, false) == UI_ACTION_CLOSE_TAB);
