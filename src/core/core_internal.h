@@ -168,6 +168,10 @@ struct TermTerminal {
     TermCell *normal_screen;
     uint16_t *normal_order;
     uint8_t *normal_wrapped;
+    /* the alternate screen is allocated lazily on first use: most sessions
+       never run a fullscreen program, and the backing store grows with the
+       largest window ever shown, so an unused alternate screen is pure
+       waste. NULL means "never used"; content is fresh blank either way. */
     TermCell *alternate_screen;
     uint16_t *alternate_order;
     uint8_t *alternate_wrapped;
@@ -391,6 +395,12 @@ static inline void terminal_cell_unref(TermTerminal *terminal, TermCell cell)
 
 size_t terminal_index(const TermTerminal *terminal, uint16_t row, uint16_t column);
 TermCell terminal_blank_like(const TermTerminal *terminal);
+
+/* allocate the alternate screen backing store on first use, cleared to
+   blanks exactly as term_new would have left it. returns false on
+   allocation failure; callers treat that as "stay on the normal screen",
+   which is the documented xterm behavior for failed mode switches. */
+bool terminal_ensure_alternate_screen(TermTerminal *terminal);
 
 /* release one scrollback line: drop the reference each stored cell holds,
    free the allocation, and reset the slot to empty. */

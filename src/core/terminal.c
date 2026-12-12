@@ -84,7 +84,6 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     terminal->normal_screen = calloc(screen_count, sizeof(TermCell));
     terminal->normal_order = calloc(terminal->max_rows, sizeof(uint16_t));
     terminal->normal_wrapped = calloc(terminal->max_rows, sizeof(uint8_t));
-    terminal->alternate_screen = calloc(screen_count, sizeof(TermCell));
     terminal->alternate_order = calloc(terminal->max_rows, sizeof(uint16_t));
     terminal->alternate_wrapped = calloc(terminal->max_rows, sizeof(uint8_t));
     terminal->screen = terminal->normal_screen;
@@ -94,7 +93,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     terminal->scrollback_length = calloc(terminal->scrollback_limit, sizeof(uint16_t));
     terminal->scrollback_wrapped = calloc(terminal->scrollback_limit, sizeof(uint8_t));
     if (terminal->normal_screen == NULL || terminal->normal_order == NULL || terminal->normal_wrapped == NULL ||
-        terminal->alternate_screen == NULL || terminal->alternate_order == NULL || terminal->alternate_wrapped == NULL ||
+        terminal->alternate_order == NULL || terminal->alternate_wrapped == NULL ||
         (terminal->scrollback_limit != 0 && (terminal->scrollback == NULL || terminal->scrollback_length == NULL || terminal->scrollback_wrapped == NULL))) {
         term_free(terminal);
         set_error(error_out, TERM_ERROR_ALLOCATION);
@@ -129,15 +128,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     for (uint16_t row = 0; row < terminal->max_rows; row++) {
         terminal_clear_row(terminal, row);
     }
-    TermCell *active_screen = terminal->screen;
-    uint16_t *active_order = terminal->screen_order;
-    terminal->screen = terminal->alternate_screen;
-    terminal->screen_order = terminal->alternate_order;
-    for (uint16_t row = 0; row < terminal->max_rows; row++) {
-        terminal_clear_row(terminal, row);
-    }
-    terminal->screen = active_screen;
-    terminal->screen_order = active_order;
+    /* the alternate screen starts unallocated; first use clears it */
 
     tab_stops_reset(terminal);
     term_utf8_reset(&terminal->parser.utf8);
@@ -690,7 +681,8 @@ static bool grid_grow_backing_impl(TermTerminal *terminal, uint16_t columns, uin
 
     if (!grow_one_screen(&terminal->normal_screen, &terminal->normal_order, &terminal->normal_wrapped,
                          old_cols, old_rows, new_cols, new_rows)) return false;
-    if (!grow_one_screen(&terminal->alternate_screen, &terminal->alternate_order, &terminal->alternate_wrapped,
+    if (terminal->alternate_screen != NULL &&
+        !grow_one_screen(&terminal->alternate_screen, &terminal->alternate_order, &terminal->alternate_wrapped,
                          old_cols, old_rows, new_cols, new_rows)) return false;
     /* scrollback lines are variable-length allocations independent of the
        stride: positions beyond a line's length read as blank, so widening
@@ -718,8 +710,10 @@ bool term_resize(TermTerminal *terminal, uint16_t columns, uint16_t rows)
     if (!reflow_normal_screen(terminal, columns, rows, &mapped_normal_cursor)) {
         return false;
     }
-    resize_grid_storage(terminal, terminal->alternate_screen, terminal->alternate_order, terminal->alternate_wrapped,
-                        columns, rows, alternate_removed_top, 0, 0);
+    if (terminal->alternate_screen != NULL) {
+        resize_grid_storage(terminal, terminal->alternate_screen, terminal->alternate_order, terminal->alternate_wrapped,
+                            columns, rows, alternate_removed_top, 0, 0);
+    }
 
     if (terminal->active_screen == TERM_SCREEN_NORMAL) {
         terminal->cursor = mapped_normal_cursor;
@@ -1430,11 +1424,11 @@ bool term_validate_invariants(const TermTerminal *terminal)
     for (size_t i = 0; i < screen_capacity; i++) {
         TermScalar scalar = terminal->normal_screen[i].scalar;
         if (scalar >= TERM_COMPOSED_BASE && scalar < TERM_COMPOSED_BASE + TERM_COMPOSED_POOL_SIZE) observed[scalar - TERM_COMPOSED_BASE]++;
-        scalar = terminal->alternate_screen[i].scalar;
+        scalar = terminal->alternate_screen != NULL ? terminal->alternate_screen[i].scalar : 0;
         if (scalar >= TERM_COMPOSED_BASE && scalar < TERM_COMPOSED_BASE + TERM_COMPOSED_POOL_SIZE) observed[scalar - TERM_COMPOSED_BASE]++;
         uint16_t link = terminal->normal_screen[i].hyperlink;
         if (link != 0 && link <= TERM_HYPERLINK_POOL_SIZE) observed_links[link - 1u]++;
-        link = terminal->alternate_screen[i].hyperlink;
+        link = terminal->alternate_screen != NULL ? terminal->alternate_screen[i].hyperlink : 0;
         if (link != 0 && link <= TERM_HYPERLINK_POOL_SIZE) observed_links[link - 1u]++;
     }
     for (uint16_t slot = 0; slot < terminal->scrollback_limit; slot++) {
@@ -2153,6 +2147,18 @@ static void clear_visible_screen(TermTerminal *terminal)
     terminal->events |= TERM_EVENT_SCREEN_CHANGED;
 }
 
+bool terminal_ensure_alternate_screen(TermTerminal *terminal)
+{
+    if (terminal->alternate_screen != NULL) return true;
+    size_t count = (size_t)terminal->max_columns * terminal->max_rows;
+    TermCell *cells = calloc(count, sizeof(TermCell));
+    if (cells == NULL) return false;
+    TermCell blank = terminal_blank_like(terminal);
+    for (size_t i = 0; i < count; i++) cells[i] = blank;
+    terminal->alternate_screen = cells;
+    return true;
+}
+
 static void store_active_cursor(TermTerminal *terminal)
 {
     if (terminal->active_screen == TERM_SCREEN_ALTERNATE) {
@@ -2185,6 +2191,9 @@ static void switch_screen(TermTerminal *terminal, TermScreen target, bool clear_
         return;
     }
 
+    if (target == TERM_SCREEN_ALTERNATE && !terminal_ensure_alternate_screen(terminal)) {
+        return;
+    }
     store_active_cursor(terminal);
     terminal->active_screen = target;
     terminal->screen = target == TERM_SCREEN_ALTERNATE ? terminal->alternate_screen : terminal->normal_screen;
