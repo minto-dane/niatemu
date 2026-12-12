@@ -51,6 +51,17 @@ at the maximum geometry:
 - 16K-class grid (2048x1024 cells): 66 MiB — memory proportional to use
 - maximum geometry: 2048 columns x 1024 rows, covering 16K displays
 
+## Scrollback memory
+
+Scrollback lines are variable-length allocations sized to each line's
+significant content: trailing never-written cells are not stored at all
+(they read back as blanks, matching the rewrap semantics the terminal
+already used). Widening the window no longer migrates scrollback storage,
+because line memory is independent of the grid stride. Measured at a
+1400x900 window with 1000 lines of history: instance RSS ~26.9 MiB versus
+~34.6 MiB with fixed-stride storage — and filling the scrollback after
+resizing adds no measurable memory for typical line contents.
+
 ## Presentation memory
 
 The pixman renderer draws directly into the windowing system's presentation

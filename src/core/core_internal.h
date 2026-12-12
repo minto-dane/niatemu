@@ -6,6 +6,9 @@
 
 #include <utf8proc.h>
 
+#include <stdlib.h>
+#include <string.h>
+
 #define TERM_MAX_PARAMS 16u
 #define TERM_MAX_SUBPARAMS 4u
 /* escape-sequence payload cap. kitty graphics chunks are conventionally
@@ -171,7 +174,13 @@ struct TermTerminal {
     TermCell *screen;
     uint16_t *screen_order;
     uint8_t *screen_wrapped;
-    TermCell *scrollback;
+    /* variable-length scrollback: each line is its own allocation sized to
+       the line's significant content (trailing never-written cells are not
+       stored — they are semantically blank padding, and positions beyond a
+       line's length read as blanks). this replaces the fixed max_columns
+       stride, whose rows shared pages so that even short lines committed
+       the full width of memory once written. */
+    TermCell **scrollback;
     uint16_t *scrollback_length;
     uint8_t *scrollback_wrapped;
 
@@ -382,6 +391,58 @@ static inline void terminal_cell_unref(TermTerminal *terminal, TermCell cell)
 
 size_t terminal_index(const TermTerminal *terminal, uint16_t row, uint16_t column);
 TermCell terminal_blank_like(const TermTerminal *terminal);
+
+/* release one scrollback line: drop the reference each stored cell holds,
+   free the allocation, and reset the slot to empty. */
+static inline void scrollback_line_release(TermTerminal *terminal, uint16_t slot)
+{
+    TermCell *line = terminal->scrollback[slot];
+    if (line != NULL) {
+        uint16_t width = terminal->scrollback_length[slot];
+        for (uint16_t column = 0; column < width; column++) {
+            terminal_cell_unref(terminal, line[column]);
+        }
+        free(line);
+        terminal->scrollback[slot] = NULL;
+    }
+    terminal->scrollback_length[slot] = 0;
+    terminal->scrollback_wrapped[slot] = 0;
+}
+
+/* significant width of a row: cells past the last drawn cell are blank
+   padding — they were never written, so dropping them loses no information
+   (erased or colored regions are written cells and stay drawn). */
+static inline uint16_t scrollback_significant_width(const TermCell *cells, uint16_t width)
+{
+    while (width > 0 && !cells[width - 1u].drawn) width--;
+    return width;
+}
+
+/* store cells[0,width) as the line at slot, trimmed to significant width.
+   every stored cell takes one reference; the caller keeps ownership of the
+   source cells. empty lines are represented as NULL with length zero. */
+static inline void scrollback_line_store(TermTerminal *terminal, uint16_t slot,
+                                         const TermCell *cells, uint16_t width, uint8_t wrapped)
+{
+    scrollback_line_release(terminal, slot);
+    uint16_t significant = scrollback_significant_width(cells, width);
+    if (significant != 0) {
+        TermCell *line = malloc((size_t)significant * sizeof(TermCell));
+        if (line == NULL) {
+            /* allocation failure: degrade to an empty line rather than
+               corrupting the ring — scrollback is best-effort history */
+            return;
+        }
+        for (uint16_t column = 0; column < significant; column++) {
+            terminal_cell_ref(terminal, cells[column]);
+        }
+        memcpy(line, cells, (size_t)significant * sizeof(TermCell));
+        terminal->scrollback[slot] = line;
+        terminal->scrollback_length[slot] = significant;
+    }
+    terminal->scrollback_wrapped[slot] = wrapped;
+}
+
 void terminal_clear_cell(TermTerminal *terminal, uint16_t row, uint16_t column);
 void terminal_clear_range(TermTerminal *terminal, uint16_t row, uint16_t first, uint16_t last);
 void terminal_clear_row(TermTerminal *terminal, uint16_t row);
