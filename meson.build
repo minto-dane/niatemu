@@ -1,5 +1,5 @@
 project('niatemu', 'c',
-  version: '0.1.23',
+  version: '0.1.24',
   default_options: [
     'c_std=c17',
     'warning_level=3',
@@ -93,6 +93,12 @@ core_novec_flags = cc.get_supported_arguments([
 
 core_inc = include_directories('src')
 utf8proc = dependency('libutf8proc', required: true)
+# xcb powers cross-window tab docking on x11 (window geometry hand-off via x
+# properties). optional: the feature degrades to no-op without it.
+xcb_dep = dependency('xcb', required: false)
+if xcb_dep.found()
+  add_project_arguments('-DNIATEMU_HAVE_XCB=1', language: 'c')
+endif
 
 termcore = static_library('termcore',
   [
@@ -203,9 +209,10 @@ m_dep = cc.find_library('m', required: false)
     'src/platform/file_broker.c',
     'src/platform/image_child.c',
     'src/platform/workspace.c',
+    'src/platform/x11_dock.c',
     'src/render/image_decode.c',
     'src/render/pixman_render.c',
-    dependencies: [termcore_dep, sdl3, fcft, pixman, util_lib, threads_dep, m_dep],
+    dependencies: [termcore_dep, sdl3, fcft, pixman, util_lib, threads_dep, m_dep, xcb_dep],
     install: true,
   )
   render_smoke = executable('render-smoke',

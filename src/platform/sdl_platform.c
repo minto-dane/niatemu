@@ -8,6 +8,7 @@
 #include "platform/pty_posix.h"
 #include "platform/pty_stream.h"
 #include "platform/control_server.h"
+#include "platform/x11_dock.h"
 #include "platform/font_broker.h"
 #include "platform/pty_hub.h"
 #include "platform/drop_filter.h"
@@ -1638,6 +1639,12 @@ static float g_tab_drag_mouse_x = 0.0f;
 static float g_tab_drag_mouse_y = 0.0f;
 static int g_tab_drag_active_pane = -1;
 static bool g_tab_drag_detached = false;
+/* docking feedback state is file-static because the strip renders inside
+   present(), a different function from the event loop that hit-tests */
+static bool g_dock_target_valid = false;
+/* set in the event loop, read in present(): another niatemu window is
+   dragging a tab over our strip right now */
+static bool g_strip_drop_highlight = false;
 static int g_winbtn_hover = -1;
 /* settings overlay transition timing. hci guidance for ui animation (nielsen
    norman group, material motion) puts state-change acknowledgment at
@@ -2796,6 +2803,32 @@ static size_t serialize_tab_migration(const TerminalSession *session, char **out
     return length;
 }
 
+/* hand the single-pane tab owning `pane` to the niatemu window listening on
+   target_socket: serialize, fd-pass through the session broker, then release
+   local ownership on success. the caller decides what happens to this window
+   afterwards (exit when it was the last tab, switch to another otherwise). */
+static bool migrate_tab_into_socket(TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
+                                    TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
+                                    int pane, SessionBroker *broker, bool broker_available,
+                                    PtyHub *hub, const char *target_socket)
+{
+    if (pane < 0 || !broker_available || target_socket == NULL || target_socket[0] == '\0') return false;
+    int tab_index = sessions[pane].tab_index;
+    if (tab_index < 0 || !tabs[tab_index].active || tabs[tab_index].layout.pane_count > 1) return false;
+    if (!sessions[pane].active || sessions[pane].pty.master < 0) return false;
+    char *state_blob = NULL;
+    size_t state_length = serialize_tab_migration(&sessions[pane], &state_blob);
+    bool migrated = state_length != 0 &&
+        session_broker_adopt_into_window(broker, target_socket, state_blob, state_length,
+                                         sessions[pane].pty.master);
+    free(state_blob);
+    if (!migrated) return false;
+    terminal_session_release_ownership(&sessions[pane], hub);
+    tabs[tab_index].active = false;
+    tabs[tab_index].layout.pane_count = 0;
+    return true;
+}
+
 /* adopt a migrated tab on the target window: the PTY master fd and the
    serialized state memfd arrive through the control server; the shell keeps
    running undisturbed in the source window's original child process */
@@ -3776,6 +3809,13 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         g_last_cell_width = cell_width;
         term_renderer_blend_rect(renderer, 0, strip_y, strip_w, strip_h, CHROME_STRIP_BG, 255);
         term_renderer_blend_rect(renderer, 0, strip_y + strip_h - 1, strip_w, 1, CHROME_STRIP_BORDER, 255);
+        if (g_strip_drop_highlight) {
+            /* drop-target feedback: another window is dragging a tab over our
+               strip. a translucent accent wash plus a solid accent underline
+               reads as "release will merge here" without hiding the tabs */
+            term_renderer_blend_rect(renderer, 0, strip_y, strip_w, strip_h, CHROME_ACCENT, 28);
+            term_renderer_blend_rect(renderer, 0, strip_y + strip_h - 3, strip_w, 3, CHROME_ACCENT, 200);
+        }
         unsigned strip_cells = (unsigned)(strip_w / cell_width);
         unsigned reserved = HAMBURGER_BUTTON_CELLS + PLUS_BUTTON_CELLS + WINBTN_CELLS * WINBTN_COUNT;
         unsigned avail_cells = strip_cells > reserved ? strip_cells - reserved : 1u;
@@ -3863,6 +3903,17 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                                 CHROME_TAB_ACTIVE_BG, 255);
                 term_renderer_blend_rect(renderer, fx + 4, fy + strip_h - 2, pw - 8, 2,
                                          CHROME_ACCENT, 255);
+                if (g_dock_target_valid) {
+                    /* dock feedback: a bright accent frame around the pill tells
+                       the user the drop will merge into the window underneath
+                       rather than tear off — the one piece of state chrome
+                       conveys with a thumbnail preview */
+                    int border = 2;
+                    term_renderer_blend_rect(renderer, fx, fy + 2, pw, border, CHROME_ACCENT, 255);
+                    term_renderer_blend_rect(renderer, fx, fy + strip_h, pw, border, CHROME_ACCENT, 255);
+                    term_renderer_blend_rect(renderer, fx, fy + 2, border, strip_h, CHROME_ACCENT, 255);
+                    term_renderer_blend_rect(renderer, fx + pw - border, fy + 2, border, strip_h, CHROME_ACCENT, 255);
+                }
                 term_renderer_draw_text(renderer, fx + cell_width, text_y + 1, tab_label, CHROME_TAB_TEXT_ACTIVE);
             }
             cell_x += item_cells;
@@ -4679,6 +4730,14 @@ int niatemu_platform_run(int argc, char **argv)
 
     ControlServer control_server = {0};
     bool control_server_enabled = false;
+    X11Dock *x11_dock = NULL;
+    int dock_published_strip_h = 0;
+    bool tab_drag_out = false;
+    char dock_target_socket[X11_DOCK_SOCKET_CAPACITY] = "";
+    uint32_t dock_target_xid = 0;
+    uint32_t dock_marked_xid = 0;
+    uint32_t dock_last_mark_ms = 0;
+    uint64_t dock_mark_refresh_ticks = 0;
     {
         /* the control server always runs: tab migration needs its adopt
            endpoint in every window. the dangerous text command channel
@@ -4697,6 +4756,17 @@ int niatemu_platform_run(int argc, char **argv)
             return 1;
         }
         control_server_enabled = true;
+    }
+    {
+        /* x11 only: publish this window's strip geometry for cross-window
+           tab docking. wayland never reveals other windows' positions, so
+           docking is impossible there by design and stays disabled. */
+        const char *dock_driver = SDL_GetCurrentVideoDriver();
+        if (dock_driver != NULL && strcmp(dock_driver, "x11") == 0) {
+            SDL_PropertiesID window_props = SDL_GetWindowProperties(window);
+            uint32_t xid = (uint32_t)SDL_GetNumberProperty(window_props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+            if (xid != 0) x11_dock = x11_dock_open(xid);
+        }
     }
 
     /* the image decoder child must exist before the sandbox lands: it is
@@ -4902,6 +4972,12 @@ int niatemu_platform_run(int argc, char **argv)
         if (pane >= 0) active_index = (unsigned)pane;
     }
     int pending_switch = -1;
+    /* tab migration executes deferred at the end of the loop body: the
+       release frees the session's terminal, so running it inline inside
+       event processing would leave the rest of the iteration touching
+       freed memory through the `terminal` binding */
+    int deferred_migration_pane = -1;
+    char deferred_migration_socket[X11_DOCK_SOCKET_CAPACITY] = "";
     bool pending_close = false;
     bool pending_new_tab = false;
     bool close_after_switch = false;
@@ -5344,41 +5420,16 @@ int niatemu_platform_run(int argc, char **argv)
                         unsigned choice = (unsigned)(event.key.key - SDLK_1);
                         g_merge_picker.active = false;
                         if (choice < g_merge_picker.count) {
-                            /* migrate the active tab into the chosen window */
+                            /* migrate the active tab into the chosen window;
+                               execution is deferred to the end of the loop body */
                             unsigned source_tab = active_tab_index(sessions, active_index);
                             int pane = tab_active_pane(tabs, sessions, active_index);
-                            unsigned tab_count = 0;
-                            for (unsigned scan = 0; scan < PTY_HUB_MAX_SESSIONS; scan++) {
-                                if (tabs[scan].active) tab_count++;
-                            }
                             if (pane >= 0 && tabs[source_tab].active &&
                                 tabs[source_tab].layout.pane_count == 1 &&
                                 sessions[pane].active && sessions[pane].pty.master >= 0) {
-                                char *state_blob = NULL;
-                                size_t state_length = serialize_tab_migration(&sessions[pane], &state_blob);
-                                bool migrated = state_length != 0 && session_broker_available &&
-                                    session_broker_adopt_into_window(&session_broker,
-                                                                     g_merge_picker.sockets[choice],
-                                                                     state_blob, state_length,
-                                                                     sessions[pane].pty.master);
-                                free(state_blob);
-                                if (migrated) {
-                                    terminal_session_release_ownership(&sessions[pane], &pty_hub);
-                                    tabs[source_tab].active = false;
-                                    tabs[source_tab].layout.pane_count = 0;
-                                    if (tab_count <= 1) {
-                                        running = false;
-                                    } else {
-                                        for (unsigned scan = 0; scan < PTY_HUB_MAX_SESSIONS; scan++) {
-                                            if (tabs[scan].active) {
-                                                pending_switch = (int)scan;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    fprintf(stderr, "tab migration to other window failed\n");
-                                }
+                                deferred_migration_pane = pane;
+                                snprintf(deferred_migration_socket, sizeof(deferred_migration_socket),
+                                         "%s", g_merge_picker.sockets[choice]);
                             }
                         }
                     } else {
@@ -5681,34 +5732,9 @@ int niatemu_platform_run(int argc, char **argv)
                             char single_target[256];
                             snprintf(single_target, sizeof(single_target), "%s", g_merge_picker.sockets[0]);
                             if (sessions[pane].active && sessions[pane].pty.master >= 0) {
-                                char *state_blob = NULL;
-                                size_t state_length = serialize_tab_migration(&sessions[pane], &state_blob);
-                                unsigned tab_count = 0;
-                                for (unsigned scan = 0; scan < PTY_HUB_MAX_SESSIONS; scan++) {
-                                    if (tabs[scan].active) tab_count++;
-                                }
-                                bool migrated = state_length != 0 && session_broker_available &&
-                                    session_broker_adopt_into_window(&session_broker, single_target,
-                                                                     state_blob, state_length,
-                                                                     sessions[pane].pty.master);
-                                free(state_blob);
-                                if (migrated) {
-                                    terminal_session_release_ownership(&sessions[pane], &pty_hub);
-                                    tabs[source_tab].active = false;
-                                    tabs[source_tab].layout.pane_count = 0;
-                                    if (tab_count <= 1) {
-                                        running = false;
-                                    } else {
-                                        for (unsigned scan = 0; scan < PTY_HUB_MAX_SESSIONS; scan++) {
-                                            if (tabs[scan].active) {
-                                                pending_switch = (int)scan;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    fprintf(stderr, "tab migration failed\n");
-                                }
+                                deferred_migration_pane = pane;
+                                snprintf(deferred_migration_socket, sizeof(deferred_migration_socket),
+                                         "%s", single_target);
                             }
                         } else {
                             g_merge_picker.active = true;
@@ -6334,6 +6360,11 @@ int niatemu_platform_run(int argc, char **argv)
                         tab_drag_pane = hit_pane;
                         tab_drag_last_step = 0;
                         tab_drag_start_cell = (int)(mouse_x / (float)mouse_cell_w);
+                        /* capture keeps motion events flowing (in window-local
+                           coordinates, even negative or beyond the frame) when
+                           the drag leaves the window — required both for the
+                           floating pill and for dock hit-testing */
+                        (void)SDL_CaptureMouse(true);
                     }
                     focus_click = true;
                 skip_tab_switch:;
@@ -6442,11 +6473,36 @@ int niatemu_platform_run(int argc, char **argv)
                 }
                 mouse_buttons |= 1u << event.button.button;
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                if (tab_drag_pane >= 0) {
+                    /* resolve the drop: dock into another window's strip when
+                       the pointer rests on one, tear off into a fresh window
+                       when released outside any strip, or end as a plain
+                       reorder when back inside our own strip */
+                    int dropped_pane = tab_drag_pane;
+                    if (g_dock_target_valid && dock_target_socket[0] != '\0') {
+                        deferred_migration_pane = dropped_pane;
+                        snprintf(deferred_migration_socket, sizeof(deferred_migration_socket),
+                                 "%s", dock_target_socket);
+                    } else if (tab_drag_out) {
+                        if (!context_menu_push_action(&ui_config, UI_ACTION_TAB_DETACH)) {
+                            fprintf(stderr, "no keybinding for tab detach; drag-out ignored\n");
+                        }
+                    }
+                    dirty = true;
+                }
                 tab_drag_pane = -1;
                 tab_drag_last_step = 0;
                 tab_drag_start_cell = -1;
+                tab_drag_out = false;
+                g_dock_target_valid = false;
+                dock_target_socket[0] = '\0';
+                if (dock_marked_xid != 0) {
+                    x11_dock_mark_target(x11_dock, dock_marked_xid, false);
+                    dock_marked_xid = 0;
+                }
                 g_tab_drag_active_pane = -1;
                 g_tab_drag_detached = false;
+                (void)SDL_CaptureMouse(false);
                 if (divider_drag_node >= 0) {
                     divider_drag_node = -1;
                     dirty = true;
@@ -6590,25 +6646,50 @@ int niatemu_platform_run(int argc, char **argv)
                     g_tab_drag_mouse_x = event.motion.x;
                     g_tab_drag_mouse_y = event.motion.y;
                     g_tab_drag_active_pane = tab_drag_pane;
-                    /* drag-out detach: pulling the tab well below the strip (or
-                       above the window) tears it off into its own window, the
-                       chrome/firefox gesture. once torn off the drag ends here —
-                       the new window owns the session from then on */
+                    /* the drop target is resolved at button release, not mid-drag:
+                       dragging back into the strip cancels a tear-off exactly like
+                       chrome. while outside the strip, hit-test the pointer (in
+                       root coordinates, via mouse capture) against other niatemu
+                       windows' published strip rectangles for docking */
                     float strip_h = (float)g_strip_height_px;
-                    if (!g_tab_drag_detached &&
-                        (event.motion.y > strip_h * 2.2f || event.motion.y < -8.0f)) {
-                        g_tab_drag_detached = true;
-                        tab_drag_pane = -1;
-                        tab_drag_last_step = 0;
-                        tab_drag_start_cell = -1;
-                        g_tab_drag_active_pane = -1;
-                        if (!context_menu_push_action(&ui_config, UI_ACTION_TAB_DETACH)) {
-                            fprintf(stderr, "no keybinding for tab detach; drag-out ignored\n");
+                    float width_f = (float)term_renderer_pixel_width(renderer);
+                    bool out_now = event.motion.y > strip_h * 2.2f || event.motion.y < -8.0f ||
+                                   event.motion.x < -8.0f || event.motion.x > width_f + 8.0f;
+                    tab_drag_out = out_now;
+                    bool was_dock_valid = g_dock_target_valid;
+                    g_dock_target_valid = false;
+                    if (out_now && x11_dock != NULL) {
+                        int window_x = 0;
+                        int window_y = 0;
+                        SDL_GetWindowPosition(window, &window_x, &window_y);
+                        /* motion coordinates were converted to device pixels at
+                           dequeue time; x11 root coordinates are logical, and so
+                           is the window position SDL reports */
+                        float scale = g_font_scale;
+                        int root_x = window_x + (int)(event.motion.x / scale);
+                        int root_y = window_y + (int)(event.motion.y / scale);
+                        uint32_t hit_xid = 0;
+                        if (x11_dock_hit(x11_dock, root_x, root_y, dock_target_socket, &hit_xid)) {
+                            g_dock_target_valid = true;
+                            dock_target_xid = hit_xid;
+                        } else {
+                            dock_target_socket[0] = '\0';
                         }
-                        dirty = true;
-                        have_event = SDL_PollEvent(&event);
-                        continue;
                     }
+                    /* keep the target's strip highlight refreshed while hovering
+                       it; clear the previous target as soon as the pointer leaves
+                       so windows never stay lit after the drag moves on */
+                    if (g_dock_target_valid && dock_target_xid != 0) {
+                        if (dock_marked_xid != 0 && dock_marked_xid != dock_target_xid) {
+                            x11_dock_mark_target(x11_dock, dock_marked_xid, false);
+                        }
+                        x11_dock_mark_target(x11_dock, dock_target_xid, true);
+                        dock_marked_xid = dock_target_xid;
+                    } else if (dock_marked_xid != 0) {
+                        x11_dock_mark_target(x11_dock, dock_marked_xid, false);
+                        dock_marked_xid = 0;
+                    }
+                    if (g_dock_target_valid != was_dock_valid || out_now) dirty = true;
                     int mcw = term_renderer_cell_width(renderer);
                     int cell_now = (int)(event.motion.x / (float)mcw);
                     int step = (cell_now - tab_drag_start_cell) / 6;
@@ -6973,6 +7054,35 @@ int niatemu_platform_run(int argc, char **argv)
         if (control_server_enabled) {
             control_server_publish_tabs(&control_server, sessions, tabs, active_index);
         }
+        if (x11_dock != NULL && control_server_enabled &&
+            g_strip_height_px > 0 && g_strip_height_px != dock_published_strip_h) {
+            x11_dock_publish(x11_dock, control_server.socket_path, (uint32_t)g_strip_height_px);
+            dock_published_strip_h = g_strip_height_px;
+        }
+        if (x11_dock != NULL) {
+            /* another window dragging a tab over our strip sets a property on
+               our x window; translate it into a render flag. the highlight
+               expires without refreshes because a crashed dragger cannot
+               clear its mark — xcb timestamps only need relative comparison
+               here, so no clock conversion is required */
+            uint32_t mark_ms = 0;
+            bool marked = x11_dock_marked(x11_dock, &mark_ms);
+            bool highlight = false;
+            if (marked) {
+                if (mark_ms != dock_last_mark_ms) {
+                    dock_last_mark_ms = mark_ms;
+                    dock_mark_refresh_ticks = SDL_GetTicks();
+                }
+                /* generous expiry: the dragger refreshes only on motion, so a
+                   pointer resting on the strip must not let the highlight die
+                   mid-drag. crash residue lasts a few seconds at most */
+                highlight = SDL_GetTicks() - dock_mark_refresh_ticks < 4000u;
+            }
+            if (highlight != g_strip_drop_highlight) {
+                g_strip_drop_highlight = highlight;
+                dirty = true;
+            }
+        }
         if (dirty && term_synchronized_output(terminal)) {
             dirty = false;
         }
@@ -7031,6 +7141,33 @@ int niatemu_platform_run(int argc, char **argv)
                 } else {
                     fprintf(stderr, "maximum tab count reached or spawn failed\n");
                 }
+            }
+        }
+        if (deferred_migration_pane >= 0) {
+            int migration_pane = deferred_migration_pane;
+            char migration_socket[X11_DOCK_SOCKET_CAPACITY];
+            snprintf(migration_socket, sizeof(migration_socket), "%s", deferred_migration_socket);
+            deferred_migration_pane = -1;
+            deferred_migration_socket[0] = '\0';
+            if (migrate_tab_into_socket(sessions, tabs, migration_pane,
+                                        &session_broker, session_broker_available,
+                                        &pty_hub, migration_socket)) {
+                int replacement = -1;
+                for (unsigned tab_index = 0; tab_index < PTY_HUB_MAX_SESSIONS; tab_index++) {
+                    if (tabs[tab_index].active) {
+                        replacement = tab_active_pane(tabs, sessions, tab_index);
+                        if (replacement >= 0) break;
+                    }
+                }
+                if (replacement < 0) {
+                    running = false;
+                } else {
+                    active_index = (unsigned)replacement;
+                    sync_session_presentation(&presenter, window, renderer, sessions[active_index].terminal, content_columns, content_rows);
+                    dirty = true;
+                }
+            } else {
+                fprintf(stderr, "tab migration to other window failed\n");
             }
         }
         if (pending_close) {

@@ -33,6 +33,29 @@ fixed per intent but tuned per theme direction. Inactive-pane dimming fades
 toward white on light themes and toward black on dark themes — a black wash
 on a light theme reads as inversion, not de-emphasis.
 
+## Display scaling
+
+High-density displays are handled by rasterizing, not upscaling: the window
+requests a high-pixel-density back buffer, the device-pixel ratio is measured
+after creation (`SDL_GetWindowSizeInPixels` vs logical size) and the font
+stack is rebuilt at `font_size * scale`, so every glyph is rasterized at the
+true output resolution. Mouse input arrives in logical units and is converted
+to device pixels once at the event dequeue point; every layout metric inside
+the renderer stays in device pixels. Moving the window across displays with
+different scales rebuilds the font stack through the scale-change event.
+
+## Client-side window decorations
+
+The window is borderless; the tab strip doubles as the title bar. Minimize,
+maximize and close controls are custom-drawn at the strip's right end and act
+on mouse-down. SDL's hit-test callback makes empty strip areas drag the
+window and the outer 6px edges resize it, while interactive regions pass
+through to normal mouse handling. The settings overlay's choice popups expand
+beside the panel rather than overlapping it; one geometry helper is shared by
+the renderer, click hit-testing and hover tracking so the three cannot
+drift apart. Entry transitions use 100–200ms ease-out cubic timing per HCI
+guidance (Nielsen Norman Group, Material motion).
+
 ## Memory policy
 
 - Storage is bounded by explicit configuration: maximum columns, rows, scrollback lines, parser parameters, and response bytes.
