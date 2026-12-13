@@ -268,6 +268,16 @@ int main(int argc, char **argv)
         term_default_color_rgb(terminal, true, header->default_fg);
         term_default_color_rgb(terminal, false, header->default_bg);
         term_copy_palette(terminal, header->palette);
+        header->kitty_keyboard_flags = term_kitty_keyboard_flags(terminal);
+        for (unsigned category = 0; category < 8; category++) {
+            if (category == 5) continue;
+            header->modify_key_modes[category] = (uint8_t)term_modify_key_mode(terminal, category);
+            header->modify_key_ignore[category] = (uint8_t)term_modify_key_ignore(terminal, category);
+            header->format_key_modes[category] = (uint8_t)term_format_key_mode(terminal, category);
+        }
+        header->modify_other_keys = (uint8_t)term_modify_other_keys(terminal);
+        header->modify_other_keys_ignore = (uint8_t)term_modify_other_keys_ignore(terminal);
+        header->format_other_keys = (uint8_t)term_format_other_keys(terminal);
 
         IsoCell *cells = (IsoCell *)(base + header->cell_region_off);
         for (uint16_t row = 0; row < rows; row++) {

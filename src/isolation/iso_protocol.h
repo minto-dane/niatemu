@@ -62,7 +62,20 @@ typedef struct IsoHeader {
     uint8_t default_bg[3];
     uint8_t palette[16][3];
     uint8_t color_scheme_dark;
-    uint8_t _reserved[62];
+    /* keyboard encoding state replica: the ui encodes keys client-side as
+       pure functions of these values. this is sound in the threat model —
+       encoding is output generation, not untrusted-input parsing; a
+       malicious parser can only mis-encode keystrokes bound for its own
+       shell. there is an inherent mode-vs-keystroke race (frame latency),
+       the same class ssh/mosh have; documented in the threat model */
+    uint32_t kitty_keyboard_flags;
+    uint8_t modify_key_modes[8];   /* key categories 0..7 (5 is unused) */
+    uint8_t modify_key_ignore[8];
+    uint8_t format_key_modes[8];
+    uint8_t modify_other_keys;
+    uint8_t modify_other_keys_ignore;
+    uint8_t format_other_keys;
+    uint8_t _reserved[29];
 } IsoHeader;
 
 #define ISO_VERSION 1u
@@ -73,6 +86,28 @@ typedef struct IsoHeader {
 #define ISO_MSG_WAKEUP 3u   /* parser -> ui: new frame is published */
 #define ISO_MSG_SCROLLBACK_REQ 4u /* ui -> parser: request scrollback rows */
 #define ISO_MSG_SCROLLBACK_REP 5u /* parser -> ui: scrollback rows follow */
+/* semantic input forwarding: key encoding depends on mode state that only
+   the parser owns (application cursor keys, kitty keyboard flags, mouse
+   modes), and attackers control that state — therefore encoding MUST
+   happen parser-side. the ui forwards physical input events and the
+   parser encodes them against its own modes before writing to the pty. */
+#define ISO_MSG_KEY 6u      /* ui -> parser: keysym event, encode parser-side */
+#define ISO_MSG_MOUSE 7u    /* ui -> parser: mouse event, encode parser-side */
+
+typedef struct IsoKeyMsg {
+    uint32_t keysym;    /* xkb keysym for key events, or unicode scalar for text */
+    uint8_t modifiers;  /* termcore modifier mask (shift=1 alt=2 ctrl=4 super=8) */
+    uint8_t is_text;    /* nonzero: encode as text input, not a keysym */
+    uint8_t pad[2];
+} IsoKeyMsg;
+
+typedef struct IsoMouseMsg {
+    uint32_t code;
+    uint16_t column;
+    uint16_t row;
+    uint8_t release;
+    uint8_t pad[3];
+} IsoMouseMsg;
 
 typedef struct IsoResizeMsg {
     uint16_t columns;
