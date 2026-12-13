@@ -164,3 +164,12 @@ consumer wiring: sdl_platform's TERM_EVENT_IMAGE handling must run in
 the shim (term_take_events returns TERM_EVENT_IMAGE, payload accessors
 read the latched memfd) — the existing platform code then works
 unchanged because the shim implements the same accessor contract
+
+## update: images work end-to-end (2026-12-14)
+kitty png image verified rendering in the isolated gui: parser (fil-c,
+seccomp-confined) -> memfd+SCM_RIGHTS -> shim -> png-helper decode ->
+renderer. protocol-level test: correct id/flags/exact payload length +
+placement published. sdl_platform's image pipeline runs unchanged.
+REMAINING gaps: scrollback rows lack hyperlink/grapheme string offsets,
+session restore in iso mode, release-build validation, performance
+pass on per-frame scrollback republishing
