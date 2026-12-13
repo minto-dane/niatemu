@@ -78,8 +78,13 @@ if [ ! -f "$DEPS/tla/tla2tools.jar" ]; then
     wget -q https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -O "$DEPS/tla/tla2tools.jar" || true
 fi
 if [ -f "$DEPS/tla/tla2tools.jar" ]; then
-    echo '774754af3f523cc7c33185fe54af8db09323031c838aa04f27722340254a9017  '"$DEPS/tla/tla2tools.jar" | sha256sum -c - >/dev/null 2>&1 || \
-        echo "note: tla2tools.jar hash mismatch - TLA+ tests will be skipped (not needed for installation)"
+    if echo '774754af3f523cc7c33185fe54af8db09323031c838aa04f27722340254a9017  '"$DEPS/tla/tla2tools.jar" | sha256sum -c - >/dev/null 2>&1; then
+        :
+    else
+        # a mismatched jar must never execute — remove rather than warn-only
+        rm -f "$DEPS/tla/tla2tools.jar"
+        echo "note: tla2tools.jar hash mismatch - removed; TLA+ tests unavailable (not needed for installation)"
+    fi
 fi
 
 FCFT_PKGCONFIG_DIR=$(dirname "$(find "$DEPS/fcft-shaped" -name fcft.pc | head -n 1)")
