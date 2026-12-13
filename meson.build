@@ -75,7 +75,6 @@ hardening_link_flags = cc.get_supported_link_arguments([
   '-Wl,-z,noexecstack',
   '-Wl,-z,separate-code',
   '-Wl,-z,defs',
-  '-Wl,-z,pack-relative-relocs',
   '-Wl,--as-needed',
 ])
 
