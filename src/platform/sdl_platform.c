@@ -6518,10 +6518,21 @@ int niatemu_platform_run(int argc, char **argv)
                         pending_close = true;
                     }
                 } else if (ctrl && shift && event.key.key >= SDLK_1 && event.key.key <= SDLK_8) {
-                    unsigned candidate = (unsigned)(event.key.key - SDLK_1);
-                    if (candidate < PTY_HUB_MAX_SESSIONS && tabs[candidate].active) {
-                        int pane = tab_active_pane(tabs, sessions, candidate);
-                        if (pane >= 0) pending_switch = pane;
+                    /* select by visible ordinal position, not array index:
+                       the strip renumbers tabs contiguously, and indexing
+                       the sparse array directly made ctrl+shift+1 a dead key
+                       whenever the first slot was empty after a close or
+                       detach */
+                    unsigned wanted = (unsigned)(event.key.key - SDLK_1);
+                    unsigned ordinal = 0;
+                    for (unsigned candidate = 0; candidate < PTY_HUB_MAX_SESSIONS; candidate++) {
+                        if (!tabs[candidate].active) continue;
+                        if (ordinal == wanted) {
+                            int pane = tab_active_pane(tabs, sessions, candidate);
+                            if (pane >= 0) pending_switch = pane;
+                            break;
+                        }
+                        ordinal++;
                     }
                 } else if (key_action == UI_ACTION_FULLSCREEN_TOGGLE) {
                     bool fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
