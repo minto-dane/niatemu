@@ -57,7 +57,7 @@ jobs:
           # fail the release, not degrade it
           if [ "${{ matrix.arch }}" = arm64 ]; then
             wget -q https://github.com/pizlonator/fil-c/releases/download/v0.687/filc-0.687-linux-aarch64.tar.xz -O /tmp/filc.tar.xz
-            echo "FILC_AARCH64_SHA256_PLACEHOLDER  /tmp/filc.tar.xz" | sha256sum -c - || { echo "::error::aarch64 fil-c hash pin not yet established — see tools/build-deps.sh"; exit 1; }
+            echo "f1337799051664f93c7712141deaebe78571ae96ffcf05563d517b89440bcbc0  /tmp/filc.tar.xz" | sha256sum -c -
           else
             wget -q https://github.com/pizlonator/fil-c/releases/download/v0.687/filc-0.687-linux-x86_64.tar.xz -O /tmp/filc.tar.xz
             echo "aab538401f78a47ab261ee79afed8c6b99e1d4848e263ae159a75b03c1288da1  /tmp/filc.tar.xz" | sha256sum -c -

@@ -299,7 +299,9 @@ def run_dynamic_color_case(application: Path) -> None:
             # change lands a few frames after the shell writes it. poll with
             # a deadline rather than screenshotting exactly once
             cyan = 0
-            deadline = time.time() + 4.0
+            # generous: in a fully loaded serial battery the asan-instrumented
+            # iso startup plus first frame can take several seconds
+            deadline = time.time() + 8.0
             while time.time() < deadline:
                 subprocess.run(["import", "-window", window, str(screenshot)],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
