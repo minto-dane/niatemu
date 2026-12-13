@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <stddef.h>
 #include <sys/prctl.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
@@ -193,10 +194,22 @@ static bool install_seccomp_filter(void)
         ALLOW_SYSCALL(SYS_memfd_create),
 #endif
 #ifdef SYS_mmap
-        ALLOW_SYSCALL(SYS_mmap),
+        /* W^X: allow mmap only for non-executable memory. anonymous rx
+           mappings are the standard JIT-spraying primitive after a memory
+           corruption — nothing in the software rendering path, fonts, or
+           allocators legitimately needs executable memory post-init */
+        BPF_JUMP(BPF_JMP + BPF_JEQ + BPF_K, (unsigned)SYS_mmap, 0, 3),
+        BPF_STMT(BPF_LD + BPF_W + BPF_ABS, (unsigned)offsetof(struct seccomp_data, args[2])),
+        BPF_JUMP(BPF_JMP + BPF_JSET + BPF_K, (unsigned)PROT_EXEC, 1, 0),
+        BPF_STMT(BPF_RET + BPF_K, SECCOMP_RET_ALLOW),
 #endif
 #ifdef SYS_mprotect
-        ALLOW_SYSCALL(SYS_mprotect),
+        /* same for mprotect: existing writable pages must never become
+           executable */
+        BPF_JUMP(BPF_JMP + BPF_JEQ + BPF_K, (unsigned)SYS_mprotect, 0, 3),
+        BPF_STMT(BPF_LD + BPF_W + BPF_ABS, (unsigned)offsetof(struct seccomp_data, args[2])),
+        BPF_JUMP(BPF_JMP + BPF_JSET + BPF_K, (unsigned)PROT_EXEC, 1, 0),
+        BPF_STMT(BPF_RET + BPF_K, SECCOMP_RET_ALLOW),
 #endif
 #ifdef SYS_mremap
         ALLOW_SYSCALL(SYS_mremap),
