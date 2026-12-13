@@ -1,5 +1,28 @@
 # parser isolation — integration status (working document)
 
+## current status (2026-12-13, supersedes the historical entries below)
+
+feature parity reached for the core workflow; the open items listed in
+the historical sections (tab2 black rendering, parser death on split,
+detach/merge handoff, parser seccomp) are all FIXED and verified:
+
+- parser process confined by seccomp (no exec/fs/net/ptrace) on top of
+  fil-c memory safety; the ui runs scudo+cfi+safestack+fortify with
+  tsync seccomp on all threads and a winsz-only ioctl whitelist
+- multi-tab rendering correct (initial colors protocol), split panes
+  correct (resize stride bug fixed), detach/merge migrate the parser
+  process itself — full state preservation, both verified passing
+- protocol extensions done: scrollback ring+graphemes+hyperlinks,
+  wrap flags, osc52/notification/progress event channel, image/sixel
+  transport via memfd+SCM_RIGHTS, session replay channel, prompt marks
+- test status on niatemu-iso (private Xvfb+openbox, serial): gui_tabs,
+  gui_tab_detach, gui_tab_merge, gui_split_panes all PASS alongside the
+  legacy suite; the full legacy battery is green on both binaries
+- open product decision: promoting niatemu-iso to the default binary —
+  pending user call
+
+the sections below are the historical development record.
+
 ## done and verified
 - fil-c parser process (`niatemu-parser`) builds via meson custom_target
   with /opt/fil/bin/filcc; utf8proc vendored in third_party/utf8proc

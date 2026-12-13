@@ -62,12 +62,19 @@ fi
 if ! grep -q fcft_set_memory_face_loader "$SRC/fcft/fcft/fcft.h"; then
     patch -p1 -d "$SRC/fcft" < "$ROOT/patches/fcft-memory-face-loader.patch"
 fi
+# --reconfigure errors out on a build directory that does not exist yet,
+# so only pass it on rebuilds — this made fresh checkouts (ci) fail before
+# compiling a single file
+fcft_reconfigure=""
+if [ -f "$DEPS/fcft-build/build.ninja" ]; then
+    fcft_reconfigure="--reconfigure"
+fi
 meson setup "$DEPS/fcft-build" "$SRC/fcft" \
     --prefix="$DEPS/fcft-shaped" \
     --buildtype=release \
     -Dsvg-backend=none -Ddocs=disabled \
     -Dgrapheme-shaping=enabled -Drun-shaping=enabled -Dexamples=false \
-    --reconfigure
+    $fcft_reconfigure
 meson compile -C "$DEPS/fcft-build"
 meson install -C "$DEPS/fcft-build"
 
