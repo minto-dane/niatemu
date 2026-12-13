@@ -167,10 +167,18 @@ def run_case(application: Path, name: str, setup: bytes, chord: str, expected: b
             f"dd of={output} bs=1 count=64 2>/dev/null\n"
         )
         script.chmod(0o700)
+        # the chords under test must reach the terminal: ctrl+shift+a is the
+        # default tab-rename binding, so unbind it (keybind...=none shadows
+        # the default and passes the key through)
+        config = root / "config.ini"
+        config.write_text("keybind=ctrl+shift+a=none\n")
+        env = os.environ.copy()
+        env["NIATEMU_CONFIG"] = str(config)
         process = subprocess.Popen(
             [str(application), str(script)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=env,
         )
         try:
             window = activate_window(process.pid)

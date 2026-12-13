@@ -46,7 +46,9 @@ def start_private_xserver(width=1280, height=800):
     openbox = subprocess.run(["sh", "-c", "command -v openbox"],
                              stdout=subprocess.DEVNULL, check=False).returncode == 0
     if openbox:
-        wm = subprocess.Popen(["openbox"], env=env,
+        rc_xml = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "openbox-rc.xml")
+        wm = subprocess.Popen(["openbox", "--config-file", rc_xml], env=env,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # the WM must be managing before any client maps, or focus/raise
         # behavior is undefined and clicks land nowhere; a window that maps

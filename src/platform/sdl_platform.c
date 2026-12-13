@@ -7175,6 +7175,10 @@ int niatemu_platform_run(int argc, char **argv)
                         dirty = true;
                     }
                 } else if (!focus_click && event.button.button == SDL_BUTTON_LEFT && (mode == 0 || shift_override)) {
+                    if (getenv("NIATEMU_DEBUG_CLICKS") != NULL)
+                        fprintf(stderr, "clk down n=%u x=%.1f y=%.1f cx=%.1f cy=%.1f focus_click=%d\n",
+                                (unsigned)event.button.clicks, (double)event.button.x, (double)event.button.y,
+                                (double)content_mouse_x, (double)content_mouse_y, focus_click ? 1 : 0);
                     selection.active = true;
                     selection.dragging = true;
                     selection.rectangular = (SDL_GetModState() & SDL_KMOD_ALT) != 0;
@@ -7251,6 +7255,8 @@ int niatemu_platform_run(int argc, char **argv)
                 float mouse_up_x = event.button.x - pane_ox;
                 float mouse_up_y = event.button.y - pane_oy;
                 if (event.button.button == SDL_BUTTON_LEFT && selection.dragging) {
+                    if (getenv("NIATEMU_DEBUG_CLICKS") != NULL)
+                        fprintf(stderr, "clk up x=%.1f y=%.1f dragging\n", (double)mouse_up_x, (double)mouse_up_y);
                     selection.current_column = mouse_cell_coordinate(mouse_up_x, term_renderer_cell_width(renderer), term_columns(terminal));
                     uint16_t view_row = mouse_cell_coordinate(mouse_up_y, term_renderer_cell_height(renderer), term_rows(terminal));
                     selection.current_row = logical_row_for_view(terminal, scroll_offset, view_row);

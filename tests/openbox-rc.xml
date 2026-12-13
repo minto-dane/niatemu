@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- minimal openbox config for GUI tests.
+     1. no mouse bindings on client windows: the default Client-context
+        press bindings make openbox passively grab button1, and XTEST-injected
+        clicks (xdotool) are then delivered twice — once through the grab
+        replay and once directly — so a single test click arrives as click
+        count 1+2 and a double-click as 1,2,3,4, tripping triple-click line
+        selection. tests activate windows through EWMH, not click-to-focus.
+     2. no decorations on test windows: a reparenting frame offsets the client
+        area inside the frame, and xdotool getwindowgeometry reports the frame
+        position — clicks computed from it land on the frame's titlebar/border
+        instead of terminal content. the frame is not counted in geometry when
+        the window is undecorated, so screen-coordinate math in the tests
+        matches the client area exactly. -->
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <applications>
+    <application class="*">
+      <decor>no</decor>
+    </application>
+  </applications>
+  <mouse>
+    <context name="Client"></context>
+    <context name="Frame"></context>
+    <context name="Titlebar"></context>
+    <context name="Root"></context>
+    <context name="Desktop"></context>
+  </mouse>
+</openbox_config>

@@ -77,8 +77,11 @@ def count_color(path, red, green, blue, tolerance):
     return sum(1 for r, g, b in image.getdata()
                if abs(r - red) <= tolerance and abs(g - green) <= tolerance and abs(b - blue) <= tolerance)
 
-def click(x, y):
-    subprocess.run(["xdotool", "mousemove", str(x), str(y)], check=True)
+def click(window, cx, cy):
+    # window-relative coordinates: xdotool translates them to the correct
+    # screen position itself, so reparenting window managers (openbox frames)
+    # cannot skew the target the way screen-coordinate math does
+    subprocess.run(["xdotool", "mousemove", "--window", window, str(cx), str(cy)], check=True)
     subprocess.run(["xdotool", "click", "1"], check=True)
 
 with tempfile.TemporaryDirectory(prefix="niatemu-hamburger-") as directory:
@@ -93,20 +96,31 @@ with tempfile.TemporaryDirectory(prefix="niatemu-hamburger-") as directory:
         window = activate_window(process.pid)
         time.sleep(0.5)
         x, y, w, h = geometry(window)
-        # 1. Click the ≡ button at the right end of the tab bar row.
-        click(x + w - 15, y + 8)
+        # 1. Click the ≡ button in the tab bar row. the strip's right end is
+        # reserved for the window control buttons (minimize/maximize/close,
+        # 3 buttons of 3 cells each); the hamburger occupies the 4 cells left
+        # of them, so aim at the middle of that zone. clicking the rightmost
+        # pixels hits the close button and destroys the window under test.
+        cell_w = w / 100.0
+        cell_h = h / 41.0
+        hamburger_cx = int(w - 11 * cell_w)
+        strip_cy = int(cell_h / 2)
+        click(window, hamburger_cx, strip_cy)
         time.sleep(0.5)
         shot = root / "open.png"
         capture(window, shot)
-        # The panel background is rgb(30,32,42): thousands of pixels must be present.
-        panel_pixels = count_color(shot, 32, 35, 46, 6)
+        # The panel background is exactly rgb(32,34,41): thousands of pixels
+        # must be present. an exact match is required for a meaningful test —
+        # the terminal background rgb(24,26,33) is close enough that a loose
+        # tolerance matches tens of thousands of content pixels even with the
+        # panel closed, which made the open/closed assertions noise.
+        panel_pixels = count_color(shot, 32, 34, 41, 0)
         if panel_pixels < 2000:
             raise AssertionError(f"hamburger panel did not open (panel pixels: {panel_pixels})")
 
         # 2. Hover the first item: the accent highlight rgb(74,116,210) must appear.
-        cell_h = h / 41.0
-        menu_top = int(y + cell_h + 2)
-        subprocess.run(["xdotool", "mousemove", str(x + w - 140), str(menu_top + PANEL_PADDING + 12)], check=True)
+        menu_top = int(cell_h + 2)
+        subprocess.run(["xdotool", "mousemove", "--window", window, str(w - 140), str(menu_top + PANEL_PADDING + 12)], check=True)
         time.sleep(0.4)
         shot = root / "hover.png"
         capture(window, shot)
@@ -115,7 +129,7 @@ with tempfile.TemporaryDirectory(prefix="niatemu-hamburger-") as directory:
             raise AssertionError(f"hover accent highlight missing (accent pixels: {accent})")
 
         # 3. Click the first item ("New Tab"): the tab bar must gain a second tab.
-        click(x + w - 140, menu_top + PANEL_PADDING + 12)
+        click(window, w - 140, menu_top + PANEL_PADDING + 12)
         time.sleep(0.6)
         shot = root / "after.png"
         capture(window, shot)
@@ -126,8 +140,10 @@ with tempfile.TemporaryDirectory(prefix="niatemu-hamburger-") as directory:
         bright = sum(1 for i in range(0, len(data) - 2, 3) if data[i] + data[i+1] + data[i+2] > 200)
         if bright < 100:
             raise AssertionError(f"tab bar did not gain a second tab (bright pixels: {bright})")
-        # The panel must have closed after activation.
-        if count_color(shot, 32, 35, 46, 6) > 1500:
+        # The panel must have closed after activation (only font-zoom items
+        # keep it open; New Tab is not one of them). exact-color comparison:
+        # an open panel has ~143k exact pixels, a closed one under 100.
+        if count_color(shot, 32, 34, 41, 0) > 1000:
             raise AssertionError("hamburger panel stayed open after clicking an item")
     finally:
         process.terminate()

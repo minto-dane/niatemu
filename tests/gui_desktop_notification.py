@@ -45,15 +45,20 @@ def activate_window(owner_pid):
         time.sleep(0.05)
     raise RuntimeError("niatemu window did not appear")
 
-# The desktop notification service must exist for end-to-end delivery; skip cleanly without one.
-probe = subprocess.run(
-    ["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
-     "--object-path", "/org/freedesktop/Notifications",
-     "--method", "org.freedesktop.Notifications.GetServerInformation"],
-    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=5)
-if probe.returncode != 0:
-    print("real GUI desktop notification skipped (no notification service)")
-    sys.exit(0)
+# notification delivery must be observable on ONE well-defined bus. leaving
+# the bus implicit is broken in the isolated environment: dbus autolaunch
+# keys the session bus to the X display, so the probe, the monitor and the
+# terminal can end up on different buses (or a fresh empty one) depending on
+# which display they happen to use. start a private bus for the test instead;
+# a method call to org.freedesktop.Notifications is visible to the monitor
+# even without a registered daemon, which is all the assertion needs.
+bus_addr = subprocess.run(
+    ["dbus-daemon", "--session", "--print-address", "--fork", "--print-pid"],
+    stdout=subprocess.PIPE, text=True, check=True).stdout.split()
+bus_address, bus_pid = bus_addr[0], int(bus_addr[1])
+os.environ["DBUS_SESSION_BUS_ADDRESS"] = bus_address
+import atexit as _bus_atexit
+_bus_atexit.register(lambda: subprocess.run(["kill", str(bus_pid)], check=False))
 
 with tempfile.TemporaryDirectory(prefix="niatemu-notify-") as directory:
     root = Path(directory)
@@ -70,28 +75,50 @@ with tempfile.TemporaryDirectory(prefix="niatemu-notify-") as directory:
                                    stderr=subprocess.DEVNULL)
         try:
             window = activate_window(process.pid)
-            # Move focus away from the terminal so the notification goes to the desktop.
-            focus_moved = False
-            for name in ["System Activity", "Desktop", "Plasma"]:
-                subprocess.run(["wmctrl", "-a", name],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-                time.sleep(0.3)
-                active = subprocess.run(["xdotool", "getactivewindow"],
-                                        stdout=subprocess.PIPE, text=True, check=False).stdout.strip()
-                if active and active != window:
-                    focus_moved = True
-                    break
-            if not focus_moved:
-                raise AssertionError("could not move focus away from the terminal window")
-            deadline = time.time() + 5.0
-            delivered = False
-            while time.time() < deadline:
-                if marker in monitor_log.read_text(errors="replace"):
-                    delivered = True
-                    break
-                time.sleep(0.2)
-            if not delivered:
-                raise AssertionError("unfocused OSC 9 notification did not reach the desktop service")
+            # Move focus away from the terminal so the notification goes to the
+            # desktop. the historical targets (System Activity/Desktop/Plasma)
+            # only exist on a KDE session; in the isolated Xvfb environment the
+            # only reliable focus target is a helper window we create ourselves.
+            helper = subprocess.Popen(["xterm", "-geometry", "200x100+0+0"],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                focus_moved = False
+                deadline = time.time() + 4.0
+                while time.time() < deadline and not focus_moved:
+                    helper_windows = subprocess.run(
+                        ["xdotool", "search", "--class", "xterm"],
+                        stdout=subprocess.PIPE, text=True, check=False).stdout.split()
+                    for candidate in helper_windows:
+                        subprocess.run(["wmctrl", "-i", "-a", hex(int(candidate))],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                        subprocess.run(["xdotool", "windowactivate", "--sync", candidate],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                        time.sleep(0.2)
+                        active = subprocess.run(["xdotool", "getactivewindow"],
+                                                stdout=subprocess.PIPE, text=True, check=False).stdout.strip()
+                        if active and active != window:
+                            focus_moved = True
+                            break
+                    time.sleep(0.1)
+                if not focus_moved:
+                    raise AssertionError("could not move focus away from the terminal window")
+                deadline = time.time() + 5.0
+                delivered = False
+                while time.time() < deadline:
+                    if marker in monitor_log.read_text(errors="replace"):
+                        delivered = True
+                        break
+                    time.sleep(0.2)
+                if not delivered:
+                    raise AssertionError("unfocused OSC 9 notification did not reach the desktop service")
+            finally:
+                # the helper must outlive the notification check: closing the
+                # focused window hands focus straight back to the terminal
+                helper.terminate()
+                try:
+                    helper.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    helper.kill()
         finally:
             process.terminate()
             try:

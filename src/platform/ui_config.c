@@ -234,6 +234,10 @@ static bool parse_action(const char *text, UiAction *action)
         {"new_window", UI_ACTION_NEW_WINDOW},
         {"unicode_input", UI_ACTION_UNICODE_INPUT},
         {"zoom_toggle", UI_ACTION_ZOOM_TOGGLE},
+        /* binding a key to none unbinds it: the entry still shadows the
+           default bound to the same key+modifiers, and dispatch treats
+           UI_ACTION_NONE as pass-through to the terminal */
+        {"none", UI_ACTION_NONE},
     };
     for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
         if (strcmp(text, names[index].name) == 0) {
