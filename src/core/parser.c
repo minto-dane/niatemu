@@ -312,6 +312,16 @@ static void parser_control(TermTerminal *terminal, uint8_t byte)
     case 0x0f:
         terminal->gl_charset = 0;
         break;
+    case 0x18:
+    case 0x1a:
+        /* ECMA-48 5.3 / xterm: CAN and SUB abort any escape or control
+           sequence in progress. they arrive here while inside ESCAPE,
+           CSI or intermediate states — leaving the partial sequence
+           alive would let the following bytes be reinterpreted as its
+           final, which is both a spec deviation and a desync primitive */
+        terminal->parser.intermediate_count = 0;
+        terminal->parser.state = TERM_PARSER_GROUND;
+        break;
     case 0x1b:
         terminal->parser.intermediate_count = 0;
         terminal->parser.state = TERM_PARSER_ESCAPE;
@@ -381,8 +391,10 @@ void terminal_parser_byte(TermTerminal *terminal, uint8_t byte)
 
     if (terminal->parser.state == TERM_PARSER_ESCAPE_INTERMEDIATE) {
         if (byte < 0x20) {
+            /* ECMA-48 5.4: control characters inside a sequence are
+               executed without disturbing it — resetting the collected
+               intermediates here would corrupt the sequence's meaning */
             parser_control(terminal, byte);
-            terminal->parser.intermediate_count = 0;
             return;
         }
         if (byte >= 0x20 && byte <= 0x2f) {
