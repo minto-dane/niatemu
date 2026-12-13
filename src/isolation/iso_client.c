@@ -34,9 +34,10 @@ bool iso_client_spawn(IsoClient *client, const char *parser_path,
     client->shm_fd = -1;
     client->child = -1;
     client->shm_fd = memfd_create("niatemu-iso", 0);
-    if (client->shm_fd < 0) return false;
+    if (client->shm_fd < 0) { fprintf(stderr, "iso: memfd_create failed: %s\n", strerror(errno)); return false; }
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) != 0) {
+        fprintf(stderr, "iso: socketpair failed: %s\n", strerror(errno));
         close(client->shm_fd);
         client->shm_fd = -1;
         return false;
@@ -57,6 +58,7 @@ bool iso_client_spawn(IsoClient *client, const char *parser_path,
     }
     close(pair[1]);
     if (child < 0) {
+        fprintf(stderr, "iso: fork failed: %s\n", strerror(errno));
         close(pair[0]);
         close(client->shm_fd);
         client->shm_fd = -1;
@@ -76,7 +78,8 @@ static bool iso_client_map(IsoClient *client)
     if (client->base != MAP_FAILED && client->base != NULL) return true;
     /* the segment only exists at full size once the parser has truncated
        it; retry briefly at startup */
-    for (int attempt = 0; attempt < 100; attempt++) {
+    /* generous under load: fil-c runtime startup + truncation must finish first */
+    for (int attempt = 0; attempt < 500; attempt++) {
         struct stat st;
         if (fstat(client->shm_fd, &st) == 0 && st.st_size >= (off_t)client->segment_size) {
             client->base = mmap(NULL, client->segment_size, PROT_READ, MAP_SHARED, client->shm_fd, 0);

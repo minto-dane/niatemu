@@ -135,11 +135,13 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     g_iso_next_cwd = NULL;
     const char *parser = g_iso_parser_path != NULL ? g_iso_parser_path : "niatemu-parser";
     if (!iso_client_spawn(&shim->client, parser, config->columns, config->rows, shell, cwd)) {
+        fprintf(stderr, "iso: client spawn failed for shell '%.60s'\n", shell);
         free(shim);
         if (error_out != NULL) *error_out = TERM_ERROR_ALLOCATION;
         return NULL;
     }
     if (!iso_view_init(&shim->view, &shim->client, config->columns, config->rows)) {
+        fprintf(stderr, "iso: view init failed (parser map timeout?)\n");
         iso_client_destroy(&shim->client);
         free(shim);
         if (error_out != NULL) *error_out = TERM_ERROR_ALLOCATION;
