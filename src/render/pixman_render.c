@@ -701,12 +701,12 @@ static void composite_glyph(TermRenderer *renderer, pixman_color_t foreground,
     pixman_image_unref(fg);
 }
 
-static void draw_cell_text(TermRenderer *renderer, const TermTerminal *terminal,
+static void draw_cell_text(TermRenderer *renderer, const TermCellView *view,
                            const TermCell *cell, int x, int y, int cell_pixel_width,
                            pixman_color_t foreground)
 {
     uint32_t scalars[16];
-    size_t scalar_count = term_cell_grapheme(terminal, cell, scalars, 16);
+    size_t scalar_count = view->grapheme(view->opaque, cell, scalars, 16);
     if (scalar_count == 0) {
         return;
     }
@@ -749,13 +749,13 @@ static void draw_cell_text(TermRenderer *renderer, const TermTerminal *terminal,
 }
 
 
-static bool shaped_run_candidate(const TermTerminal *terminal, const TermCell *cell)
+static bool shaped_run_candidate(const TermCellView *view, const TermCell *cell)
 {
     if (cell == NULL || cell->continuation || cell->width != 1 || cell->scalar < 0x21) {
         return false;
     }
     uint32_t scalars[2];
-    size_t count = term_cell_grapheme(terminal, cell, scalars, 2);
+    size_t count = view->grapheme(view->opaque, cell, scalars, 2);
     return count == 1 && scalars[0] == cell->scalar;
 }
 
@@ -768,7 +768,7 @@ static bool same_shape_style(const TermCell *left, const TermCell *right)
            left->width == right->width;
 }
 
-static void draw_ascii_text_run(TermRenderer *renderer, const TermTerminal *terminal,
+static void draw_ascii_text_run(TermRenderer *renderer, const TermCellView *view,
                                 uint16_t row, uint16_t first_column, uint16_t end_column,
                                 uint16_t scroll_offset, int y, pixman_color_t foreground)
 {
@@ -776,7 +776,7 @@ static void draw_ascii_text_run(TermRenderer *renderer, const TermTerminal *term
     const TermCell *cells[1024];
     size_t count = 0;
     for (uint16_t column = first_column; column < end_column && count < 1024; column++) {
-        const TermCell *cell = term_view_cell_at(terminal, row, column, scroll_offset);
+        const TermCell *cell = view->cell_at(view->opaque, row, column, scroll_offset);
         cells[count] = cell;
         scalars[count++] = cell->scalar;
     }
@@ -800,7 +800,7 @@ static void draw_ascii_text_run(TermRenderer *renderer, const TermTerminal *term
         if (run == NULL) {
             for (size_t index = 0; index < count; index++) {
                 int x = (int)(first_column + (uint16_t)index) * renderer->cell_width;
-                draw_cell_text(renderer, terminal, cells[index], x, y, renderer->cell_width, foreground);
+                draw_cell_text(renderer, view, cells[index], x, y, renderer->cell_width, foreground);
             }
             return;
         }
@@ -1057,7 +1057,7 @@ static bool same_cell(const TermCell *left, const TermCell *right)
            left->background == right->background;
 }
 
-static bool row_is_unchanged(TermRenderer *renderer, const TermTerminal *terminal,
+static bool row_is_unchanged(TermRenderer *renderer, const TermCellView *view,
                              uint16_t row, uint16_t scroll_offset, uint16_t cursor_state, uint16_t columns)
 {
     if (!renderer->cache_valid) {
@@ -1069,7 +1069,7 @@ static bool row_is_unchanged(TermRenderer *renderer, const TermTerminal *termina
         return false;
     }
     for (uint16_t column = 0; column < columns; column++) {
-        const TermCell *cell = term_view_cell_at(terminal, row, column, scroll_offset);
+        const TermCell *cell = view->cell_at(view->opaque, row, column, scroll_offset);
         if (cell == NULL || !same_cell(cell, &cached[column])) {
             return false;
         }
@@ -1077,12 +1077,12 @@ static bool row_is_unchanged(TermRenderer *renderer, const TermTerminal *termina
     return true;
 }
 
-static void cache_row(TermRenderer *renderer, const TermTerminal *terminal,
+static void cache_row(TermRenderer *renderer, const TermCellView *view,
                       uint16_t row, uint16_t scroll_offset, uint16_t cursor_state, uint16_t columns)
 {
     size_t cache_index = (size_t)row * renderer->columns;
     for (uint16_t column = 0; column < columns; column++) {
-        const TermCell *cell = term_view_cell_at(terminal, row, column, scroll_offset);
+        const TermCell *cell = view->cell_at(view->opaque, row, column, scroll_offset);
         if (cell != NULL) {
             renderer->cell_cache[cache_index + column] = *cell;
         }
@@ -1090,17 +1090,23 @@ static void cache_row(TermRenderer *renderer, const TermTerminal *terminal,
     renderer->cursor_cache[row] = cursor_state;
 }
 
-bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset, int origin_x, int origin_y)
+static TermCellPoint view_cursor(const TermCellView *view)
 {
-    if (renderer == NULL || terminal == NULL ||
-        term_columns(terminal) > renderer->columns || term_rows(terminal) > renderer->rows ||
+    TermCellPoint point = {.row = view->cursor_row, .column = view->cursor_column};
+    return point;
+}
+
+bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, uint16_t scroll_offset, int origin_x, int origin_y)
+{
+    if (renderer == NULL || view == NULL ||
+        view->columns > renderer->columns || view->rows > renderer->rows ||
         origin_x < 0 || origin_y < 0 ||
-        origin_x + (int)term_columns(terminal) * renderer->cell_width > renderer->width ||
-        origin_y + (int)term_rows(terminal) * renderer->cell_height > renderer->height) {
+        origin_x + (int)view->columns * renderer->cell_width > renderer->width ||
+        origin_y + (int)view->rows * renderer->cell_height > renderer->height) {
         return false;
     }
-    uint16_t terminal_columns = term_columns(terminal);
-    uint16_t terminal_rows = term_rows(terminal);
+    uint16_t terminal_columns = view->columns;
+    uint16_t terminal_rows = view->rows;
     renderer->origin_x = origin_x;
     renderer->origin_y = origin_y;
     pixman_region32_t clip;
@@ -1110,16 +1116,16 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
     (void)pixman_image_set_clip_region32(renderer->image, &clip);
     pixman_region32_fini(&clip);
 
-    renderer->reverse_video = (term_modes(terminal) & TERM_MODE_REVERSE_VIDEO) != 0;
+    renderer->reverse_video = (((TermMode)view->modes) & TERM_MODE_REVERSE_VIDEO) != 0;
     const uint8_t *default_fg_rgb = renderer->reverse_video ? renderer->default_background_rgb : renderer->default_foreground_rgb;
     const uint8_t *default_bg_rgb = renderer->reverse_video ? renderer->default_foreground_rgb : renderer->default_background_rgb;
     pixman_color_t default_foreground = rgb_color(default_fg_rgb[0], default_fg_rgb[1], default_fg_rgb[2]);
     pixman_color_t default_background = rgb_color(default_bg_rgb[0], default_bg_rgb[1], default_bg_rgb[2]);
     bool reverse_video = renderer->reverse_video;
-    TermCellPoint cursor = term_cursor(terminal);
-    bool cursor_visible = scroll_offset == 0 && (term_modes(terminal) & TERM_MODE_CURSOR_VISIBLE) != 0;
-    bool cursor_blink = term_cursor_blink(terminal);
-    TermCursorStyle cursor_style = term_cursor_style(terminal);
+    TermCellPoint cursor = view_cursor(view);
+    bool cursor_visible = scroll_offset == 0 && (((TermMode)view->modes) & TERM_MODE_CURSOR_VISIBLE) != 0;
+    bool cursor_blink = view->cursor_blink;
+    TermCursorStyle cursor_style = ((TermCursorStyle)view->cursor_style);
 
     if (renderer->overlay_dirty || !renderer->cache_valid ||
         renderer->cache_scroll_offset != scroll_offset ||
@@ -1127,7 +1133,7 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
         renderer->cache_cursor_visible != cursor_visible ||
         renderer->cache_cursor_blink != cursor_blink ||
         renderer->cache_reverse_video != reverse_video ||
-        renderer->cache_terminal != terminal ||
+        renderer->cache_terminal != view->opaque ||
         renderer->cache_columns != terminal_columns ||
         renderer->cache_rows != terminal_rows ||
         renderer->cache_origin_x != origin_x ||
@@ -1143,7 +1149,7 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
     uint16_t cursor_states[1024];
     for (uint16_t row = 0; row < terminal_rows; row++) {
         cursor_states[row] = cursor_visible && cursor.row == row ? (uint16_t)(cursor.column + 1u) : 0u;
-        changed_rows[row] = !row_is_unchanged(renderer, terminal, row, scroll_offset, cursor_states[row], terminal_columns);
+        changed_rows[row] = !row_is_unchanged(renderer, view, row, scroll_offset, cursor_states[row], terminal_columns);
     }
 
     /* blink-toggle precision: a row's rendered output depends on the blink
@@ -1156,7 +1162,7 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
         for (uint16_t row = 0; row < terminal_rows; row++) {
             if (changed_rows[row]) continue;
             for (uint16_t column = 0; column < terminal_columns; column++) {
-                const TermCell *cell = term_view_cell_at(terminal, row, column, scroll_offset);
+                const TermCell *cell = view->cell_at(view->opaque, row, column, scroll_offset);
                 if (cell != NULL && (cell->attrs & TERM_ATTR_BLINK) != 0) {
                     changed_rows[row] = true;
                     break;
@@ -1200,7 +1206,7 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
         for (uint16_t column = 0; column < terminal_columns; column++) {
             int x = (int)column * renderer->cell_width;
             int y = (int)row * renderer->cell_height;
-            const TermCell *cell = term_view_cell_at(terminal, row, column, scroll_offset);
+            const TermCell *cell = view->cell_at(view->opaque, row, column, scroll_offset);
             if (cell == NULL) {
                 fill_cell(renderer, x, y, renderer->cell_width, renderer->cell_height, default_background);
                 continue;
@@ -1213,18 +1219,18 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
             }
             int cell_pixel_width = renderer->cell_width * (cell->width == 2 ? 2 : 1);
 
-            if (renderer->ligatures && shaped_run_candidate(terminal, cell) &&
+            if (renderer->ligatures && shaped_run_candidate(view, cell) &&
                 (cell->attrs & TERM_ATTR_CONCEAL) == 0 &&
                 ((cell->attrs & TERM_ATTR_BLINK) == 0 || renderer->blink_visible)) {
                 uint16_t end_column = (uint16_t)(column + 1u);
                 while (end_column < terminal_columns) {
-                    const TermCell *next = term_view_cell_at(terminal, row, end_column, scroll_offset);
-                    if (!shaped_run_candidate(terminal, next) || !same_shape_style(cell, next)) break;
+                    const TermCell *next = view->cell_at(view->opaque, row, end_column, scroll_offset);
+                    if (!shaped_run_candidate(view, next) || !same_shape_style(cell, next)) break;
                     end_column++;
                 }
                 if ((unsigned)(end_column - column) >= 2u) {
                     for (uint16_t part = column; part < end_column; part++) {
-                        const TermCell *part_cell = term_view_cell_at(terminal, row, part, scroll_offset);
+                        const TermCell *part_cell = view->cell_at(view->opaque, row, part, scroll_offset);
                         int part_x = (int)part * renderer->cell_width;
                         pixman_color_t part_foreground = resolve_color(renderer, term_color_unpack(part_cell->foreground), true);
                         pixman_color_t part_background = resolve_color(renderer, term_color_unpack(part_cell->background), false);
@@ -1241,9 +1247,9 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
                         run_foreground = inverse_background;
                     }
                     if ((cell->attrs & TERM_ATTR_FAINT) != 0) run_foreground = dim_color(run_foreground);
-                    draw_ascii_text_run(renderer, terminal, row, column, end_column, scroll_offset, y, run_foreground);
+                    draw_ascii_text_run(renderer, view, row, column, end_column, scroll_offset, y, run_foreground);
                     for (uint16_t part = column; part < end_column; part++) {
-                        const TermCell *part_cell = term_view_cell_at(terminal, row, part, scroll_offset);
+                        const TermCell *part_cell = view->cell_at(view->opaque, row, part, scroll_offset);
                         int part_x = (int)part * renderer->cell_width;
                         pixman_color_t part_foreground = resolve_color(renderer, term_color_unpack(part_cell->foreground), true);
                         if ((part_cell->attrs & TERM_ATTR_INVERSE) != 0) {
@@ -1286,7 +1292,7 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
             if (!cell->continuation && cell->scalar >= 0x20 && cell->scalar != 0x7f &&
                 (cell->attrs & TERM_ATTR_CONCEAL) == 0 &&
                 ((cell->attrs & TERM_ATTR_BLINK) == 0 || renderer->blink_visible) && cell->scalar != ' ') {
-                draw_cell_text(renderer, terminal, cell, x, y, cell_pixel_width, foreground);
+                draw_cell_text(renderer, view, cell, x, y, cell_pixel_width, foreground);
             }
 
             if (cell->hyperlink != 0 ||
@@ -1304,7 +1310,7 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
                 fill_cell(renderer, x, y, cell_pixel_width, 1, foreground);
             }
         }
-        cache_row(renderer, terminal, row, scroll_offset, cursor_state, terminal_columns);
+        cache_row(renderer, view, row, scroll_offset, cursor_state, terminal_columns);
     }
 
         /* expansion check: rows that received ink but are outside the redraw
@@ -1325,7 +1331,7 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
     renderer->cache_cursor_visible = cursor_visible;
     renderer->cache_cursor_blink = cursor_blink;
     renderer->cache_reverse_video = reverse_video;
-    renderer->cache_terminal = terminal;
+    renderer->cache_terminal = view->opaque;
     renderer->cache_columns = terminal_columns;
     renderer->cache_rows = terminal_rows;
     renderer->cache_origin_x = origin_x;
@@ -1334,10 +1340,10 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
 
     int cursor_x = (int)cursor.column * renderer->cell_width;
     int cursor_y = (int)cursor.row * renderer->cell_height;
-    if (scroll_offset == 0 && (term_modes(terminal) & TERM_MODE_CURSOR_VISIBLE) != 0 &&
+    if (scroll_offset == 0 && (((TermMode)view->modes) & TERM_MODE_CURSOR_VISIBLE) != 0 &&
         (!cursor_blink || renderer->blink_visible)) {
         pixman_color_t cursor_color = rgb_color(renderer->cursor_rgb[0], renderer->cursor_rgb[1], renderer->cursor_rgb[2]);
-        TermCursorStyle style = term_cursor_style(terminal);
+        TermCursorStyle style = ((TermCursorStyle)view->cursor_style);
         if (style == TERM_CURSOR_UNDERLINE) {
             fill_cell(renderer, cursor_x, cursor_y + renderer->cell_height - 2, renderer->cell_width, 2, cursor_color);
         } else if (style == TERM_CURSOR_BAR) {
@@ -1356,6 +1362,43 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
     renderer->origin_x = 0;
     renderer->origin_y = 0;
     return true;
+}
+
+/* termcore-backed provider: the live terminal itself supplies the view.
+   grapheme access needs the terminal object, which is what opaque carries */
+static const TermCell *termcore_view_cell_at(const void *opaque, uint16_t row, uint16_t column, uint16_t scroll_offset)
+{
+    return term_view_cell_at((const TermTerminal *)opaque, row, column, scroll_offset);
+}
+
+static size_t termcore_view_grapheme(const void *opaque, const TermCell *cell, uint32_t *scalars_out, size_t capacity)
+{
+    return term_cell_grapheme((const TermTerminal *)opaque, cell, scalars_out, capacity);
+}
+
+TermCellView term_view_from_terminal(const TermTerminal *terminal)
+{
+    TermCellPoint cursor = term_cursor(terminal);
+    TermCellView view = {
+        .opaque = terminal,
+        .cell_at = termcore_view_cell_at,
+        .grapheme = termcore_view_grapheme,
+        .columns = term_columns(terminal),
+        .rows = term_rows(terminal),
+        .modes = (uint64_t)term_modes(terminal),
+        .cursor_row = cursor.row,
+        .cursor_column = cursor.column,
+        .cursor_style = (uint8_t)term_cursor_style(terminal),
+        .cursor_blink = term_cursor_blink(terminal),
+    };
+    return view;
+}
+
+bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset, int origin_x, int origin_y)
+{
+    if (terminal == NULL) return false;
+    TermCellView view = term_view_from_terminal(terminal);
+    return term_renderer_draw_view(renderer, &view, scroll_offset, origin_x, origin_y);
 }
 
 bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset)

@@ -33,6 +33,35 @@ void term_renderer_set_color_state(TermRenderer *renderer, const uint8_t foregro
                                    const uint8_t background[3], const uint8_t cursor[3],
                                    const uint8_t (*palette)[3]);
 bool term_renderer_resize(TermRenderer *renderer, uint16_t columns, uint16_t rows);
+/* cell provider abstraction: the renderer consumes cells, cursor state and
+   modes through this interface rather than a concrete terminal object, so
+   the same rendering pipeline serves both the in-process termcore and the
+   memory-safe parser process's shared-memory frames (see
+   docs/parser-isolation-threat-model.md). function pointers are resolved
+   per row/cell access — measurable overhead is nil next to shaping. */
+typedef struct TermCellView {
+    const void *opaque;
+    /* visible cell access — same semantics as term_view_cell_at: the
+       returned pointer is stable until the next frame is produced by the
+       provider. may return null for out-of-range rows */
+    const TermCell *(*cell_at)(const void *opaque, uint16_t row, uint16_t column, uint16_t scroll_offset);
+    /* multi-scalar grapheme expansion for a cell, same semantics as
+       term_cell_grapheme */
+    size_t (*grapheme)(const void *opaque, const TermCell *cell, uint32_t *scalars_out, size_t capacity);
+    uint16_t columns;
+    uint16_t rows;
+    uint64_t modes;
+    uint16_t cursor_row;
+    uint16_t cursor_column;
+    uint8_t cursor_style;
+    bool cursor_blink;
+} TermCellView;
+
+/* wrap a live in-process terminal as a view */
+TermCellView term_view_from_terminal(const TermTerminal *terminal);
+
+bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, uint16_t scroll_offset, int origin_x, int origin_y);
+
 bool term_renderer_draw(TermRenderer *renderer, const TermTerminal *terminal);
 bool term_renderer_draw_scrolled(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset);
 bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerminal *terminal, uint16_t scroll_offset, int origin_x, int origin_y);
