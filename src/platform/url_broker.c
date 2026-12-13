@@ -6,6 +6,7 @@
 
 #include <errno.h>
 #include <signal.h>
+#include <time.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -76,6 +77,22 @@ static void broker_loop(int fd)
         if (!valid_uri(uri, length)) {
             continue;
         }
+        /* rate-limit spawns: SA_NOCLDWAIT makes children untracked, so a
+           hostile or broken stream of open requests would otherwise be
+           an unbounded fork loop. 4/second is far beyond any legitimate
+           click rate */
+        struct timespec now = {0};
+        (void)clock_gettime(CLOCK_MONOTONIC, &now);
+        static time_t window_start = 0;
+        static unsigned spawned = 0;
+        if (now.tv_sec != window_start) {
+            window_start = now.tv_sec;
+            spawned = 0;
+        }
+        if (spawned >= 4u) {
+            continue;
+        }
+        spawned++;
         pid_t child = fork();
         if (child == 0) {
             (void)close(fd);
