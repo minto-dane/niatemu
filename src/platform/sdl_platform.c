@@ -2761,6 +2761,11 @@ static void workspace_replay_scrollback(TermTerminal *terminal, const WorkspaceP
             static const uint8_t newline[] = {'\r', '\n'};
             (void)term_write(terminal, newline, sizeof(newline));
         } else {
+            /* the capture side strips control bytes, but the file is not a
+               trusted channel — enforce the invariant here too. replaying a
+               raw ESC or C0 byte would execute terminal control sequences
+               from a tampered session file (the audit's P-3) */
+            if (byte < 0x20u || byte == 0x7fu) continue;
             (void)term_write(terminal, &byte, 1);
         }
     }

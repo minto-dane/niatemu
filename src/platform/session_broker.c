@@ -183,6 +183,22 @@ static int serial_open_device(const char *spec)
         }
         if (digits) baud = parsed;
     }
+    /* only character device paths that plausibly denote serial adapters —
+       a broker request arrives over a socket any same-uid process can
+       reach, so an unconstrained open() here would be a confused-deputy
+       file access primitive (the audit's S-1 class) */
+    static const char *const allowed[] = {
+        "/dev/ttyS", "/dev/ttyUSB", "/dev/ttyACM", "/dev/ttyAMA", "/dev/serial/by-",
+    };
+    bool permitted = false;
+    for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
+        size_t prefix = strlen(allowed[i]);
+        if (strncmp(path, allowed[i], prefix) == 0 && path[prefix] != '\0') {
+            permitted = true;
+            break;
+        }
+    }
+    if (!permitted || strstr(path, "..") != NULL) return -1;
     int fd = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
     if (fd < 0) return -1;
     struct termios settings;
@@ -228,6 +244,14 @@ static bool read_request_maybe_fd(int socket, SessionBrokerRequest *request, int
 
 static void broker_loop(int socket, const char *shell)
 {
+    /* window spawning must only ever re-exec niatemu itself. the socket is
+       reachable by any same-uid process, and the terminal-side client is a
+       seccomp-confined process for which this broker is the only exec
+       primitive — validating the target here keeps a compromised terminal
+       from turning the broker into an arbitrary binary launcher */
+    char self_exe[256] = "";
+    ssize_t self_len = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1u);
+    if (self_len > 0) self_exe[self_len] = '\0';
     for (;;) {
         SessionBrokerRequest request;
         int passed_fd = -1;
@@ -398,7 +422,8 @@ static void broker_loop(int socket, const char *shell)
                 (void)write_all(socket, &response, sizeof(response));
                 continue;
             }
-            if (passed_fd >= 0 && state_fd >= 0 && request.command[0] != '\0') {
+            if (passed_fd >= 0 && state_fd >= 0 && request.command[0] != '\0' &&
+                self_exe[0] != '\0' && strcmp(request.command, self_exe) == 0) {
                 pid_t detach_child = fork();
                 if (detach_child == 0) {
                     if (passed_fd != 245) {
@@ -435,7 +460,8 @@ static void broker_loop(int socket, const char *shell)
                 .status = -1,
                 .child = -1,
             };
-            if (request.command[0] != '\0') {
+            if (request.command[0] != '\0' && self_exe[0] != '\0' &&
+                strcmp(request.command, self_exe) == 0) {
                 pid_t window_child = fork();
                 if (window_child == 0) {
                     execl(request.command, request.command, (char *)NULL);
