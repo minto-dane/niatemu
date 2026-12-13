@@ -113,7 +113,11 @@ static void *control_server_main(void *argument)
                         passed[found++] = fds[i];
                     }
                 }
-                if (found == 2 && passed[0] >= 0 && passed[1] >= 0) {
+                /* the master fd must actually be a terminal — adopting an
+                   arbitrary fd would let a same-uid process feed controlled
+                   bytes into the terminal parser through a channel that was
+                   never a pty (the audit's S-8) */
+                if (found == 2 && passed[0] >= 0 && passed[1] >= 0 && isatty(passed[0])) {
                     char forward[64];
                     int length_out = snprintf(forward, sizeof(forward), "A%d:%d\n", passed[0], passed[1]);
                     if (length_out > 0 && (size_t)length_out < sizeof(forward)) {
@@ -136,6 +140,10 @@ static void *control_server_main(void *argument)
             input[length++] = first;
         }
         while (length + 1u < sizeof(input)) {
+            /* a slow same-uid client must not stall the single control
+               thread forever — bound each read */
+            struct pollfd readiness = {.fd = connection, .events = POLLIN, .revents = 0};
+            if (poll(&readiness, 1, 2000) <= 0) break;
             ssize_t count = read(connection, input + length, sizeof(input) - 1u - length);
 
             if (count < 0 && errno == EINTR) continue;
