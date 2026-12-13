@@ -3,6 +3,7 @@
 
 #include "platform/control_server.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -211,6 +212,36 @@ static void *control_server_main(void *argument)
     return NULL;
 }
 
+static void sweep_stale_sockets(const char *directory)
+{
+    DIR *dir = opendir(directory);
+    if (dir == NULL) return;
+    struct dirent *entry;
+    char path[192];
+    while ((entry = readdir(dir)) != NULL) {
+        const char *name = entry->d_name;
+        size_t length = strlen(name);
+        if (length < 13 || strncmp(name, "control-", 8) != 0 ||
+            strcmp(name + length - 5, ".sock") != 0) continue;
+        int length_needed = snprintf(path, sizeof(path), "%s/%s", directory, name);
+        if (length_needed < 0 || (size_t)length_needed >= sizeof(path)) continue;
+        int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (probe < 0) continue;
+        struct sockaddr_un address;
+        memset(&address, 0, sizeof(address));
+        address.sun_family = AF_UNIX;
+        if (strlen(path) < sizeof(address.sun_path)) {
+            strcpy(address.sun_path, path);
+            if (connect(probe, (struct sockaddr *)&address, sizeof(address)) != 0 &&
+                errno == ECONNREFUSED) {
+                unlink(path);
+            }
+        }
+        close(probe);
+    }
+    closedir(dir);
+}
+
 static bool secure_control_directory(char directory[128])
 {
     uid_t uid = getuid();
@@ -246,6 +277,7 @@ bool control_server_start(ControlServer *server, const char *explicit_socket_pat
 
     char directory[128];
     if (!secure_control_directory(directory)) return false;
+    sweep_stale_sockets(directory);
     if (explicit_socket_path != NULL && explicit_socket_path[0] != '\0' &&
         strchr(explicit_socket_path, '/') == NULL) {
         int length = snprintf(server->socket_path, sizeof(server->socket_path), "%s/%s",
