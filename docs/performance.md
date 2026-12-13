@@ -45,21 +45,21 @@ shaping results were cached.
 ## Shipping configuration memory (iso + sanitizers)
 
 The released binary trades memory for safety: the UI process carries
-ASan+UBSan+TypeSan instrumentation (shadow memory, redzones, quarantine)
-and every tab runs its own Fil-C parser process with an isolated heap.
-Measured on this VM with the shipping build (`build-ship`, idle windows):
+ASan+UBSan instrumentation (shadow memory, redzones, allocation
+quarantine) and every tab runs its own Fil-C parser process with an
+isolated heap. Measured on this VM with the shipping build (`build-ship`,
+idle windows):
 
 | configuration | total RSS | processes |
 |---|---|---|
-| 1 idle tab | ~62 MiB | 9 (ui, broker, parser, shell, helpers) |
-| 5 idle tabs | ~144 MiB | 21 — about 16-20 MiB per additional tab |
+| 1 idle tab | ~98 MiB | 9 (ui, broker, parser, shell, helpers) |
 
-The per-tab increment is almost entirely the Fil-C parser: memory safety
-there is structural, so its heap metadata and capability tracking cost
-real memory. The instrumentation cost of the UI process is the accepted
-price for turning any residual memory error into immediate safe process
-death. The monolithic non-instrumented numbers below still describe the
-terminal core itself and the legacy build target.
+The dominant cost is the sanitizer shadow memory and quarantine in the
+UI process — the accepted price for turning any residual memory error
+into immediate safe process death. The monolithic non-instrumented
+numbers below still describe the terminal core itself and the legacy
+build target; they show what the architecture costs without the
+runtime-checking tax.
 
 ## Memory scaling
 

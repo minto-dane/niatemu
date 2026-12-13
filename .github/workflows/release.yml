@@ -23,9 +23,16 @@ jobs:
 
       - name: system dependencies
         run: |
+          # the sanitizer stack (TypeSan especially) needs clang-23 — the
+          # distro clang is far older and unsupported sanitizer flags
+          # silently drop out of the build, which would ship a release with
+          # degraded runtime protection. install the llvm.org toolchain
+          wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 23 || true
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            meson ninja-build pkg-config cmake git wget curl clang \
+            clang-23 meson ninja-build pkg-config cmake git wget curl \
             libfontconfig-dev libfreetype-dev libharfbuzz-dev libutf8proc-dev \
             libpixman-1-dev libxkbcommon-dev libwayland-dev wayland-protocols \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
@@ -68,16 +75,22 @@ jobs:
 
       - name: build release binary
         env:
-          CC: clang
+          CC: clang-23
         run: |
-          export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
+          MULTIARCH=$(gcc -print-multiarch 2>/dev/null || echo x86_64-linux-gnu)
+          export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/${MULTIARCH}/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
           meson setup build-release --buildtype=release -Dwerror=true
           ninja -C build-release
 
       - name: verify fil-c parser built
         run: |
-          export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
           test -x build-release/niatemu-parser || { echo "::error::niatemu-parser missing — refusing to ship non-isolated release"; exit 1; }
+          # the runtime_checks flags are compiler-version-dependent — verify
+          # they actually landed rather than trusting the build configuration
+          nm -D build-release/niatemu-iso 2>/dev/null | grep -q asan || \
+            objdump -p build-release/niatemu-iso 2>/dev/null | grep -q asan || \
+            strings build-release/niatemu-iso | grep -qi "__asan" || \
+            { echo "::error::asan instrumentation missing from release binary — refusing to ship degraded protection"; exit 1; }
 
       - name: stage install tree
         env:

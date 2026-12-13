@@ -125,8 +125,13 @@ if runtime_checks != 'none' and get_option('b_sanitize') == 'none'
     # user decision: asan everywhere — its deterministic redzone detection
     # beats hwasan's probabilistic tags even at the higher memory cost
     mem_san = 'address'
+    # NOTE: -fsanitize=type (typesan) is mutually exclusive with asan —
+    # clang hard-errors on the combination, and because meson probes the
+    # whole set at once, including it here silently discarded EVERY
+    # sanitizer. asan is strictly more valuable than type-based aliasing
+    # checks, so typesan is out; it can only ever be a separate ci flavor
     rc_args = cc.get_supported_arguments([
-      '-fsanitize=' + mem_san + ',undefined,local-bounds,unsigned-shift-base,implicit-conversion,type',
+      '-fsanitize=' + mem_san + ',undefined,local-bounds,unsigned-shift-base,implicit-conversion',
       '-fno-sanitize-recover=all',
       '-fno-omit-frame-pointer',
     ])
@@ -154,7 +159,9 @@ if runtime_checks != 'none' and get_option('b_sanitize') == 'none'
     hardening_flags += rc_args
     hardening_link_flags += rc_link
   else
-    warning('runtime_checks requested but the compiler does not support the sanitizer set; continuing without')
+    # degrading silently would ship an unprotected binary while claiming
+    # the hardening in documentation — the correct behavior is to fail
+    error('runtime_checks=' + runtime_checks + ' requested but the compiler does not support the sanitizer set; use a newer clang or -Druntime_checks=none explicitly')
   endif
 endif
 

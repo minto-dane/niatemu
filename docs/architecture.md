@@ -19,7 +19,7 @@ and fallback but is no longer what the installer/deb ships.
 
 The release build stacks every mutually compatible clang-23 sanitizer in
 no-recover mode — ASan, the UBSan family, local-bounds, unsigned-shift-base,
-implicit-conversion and the experimental TypeSanitizer — on top of the
+and implicit-conversion — on top of the
 pre-existing hardening (CFI, scudo/FORTIFY=3, cf-protection, stack-clash
 protection, zero-init). aarch64 uses the same ASan configuration plus
 `-mbranch-protection=standard` (PAC/BTI). Sanitizer runtimes are statically
