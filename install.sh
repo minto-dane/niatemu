@@ -101,7 +101,58 @@ echo "==> installing into $PREFIX"
 LIBDIR="$PREFIX/lib/niatemu"
 mkdir -p "$LIBDIR" "$PREFIX/bin" "$PREFIX/share/icons/hicolor/256x256/apps" \
          "$PREFIX/share/applications"
-rm -f "$LIBDIR/niatemu-bin" 2>/dev/null; cp build-release/niatemu "$LIBDIR/niatemu-bin"
+# ship the isolated build when both halves are available: niatemu-iso is the
+# ui process and niatemu-parser is the fil-c memory-safe parser process —
+# this is the configuration where escape-sequence handling is structurally
+# memory-safe. fall back to the monolithic binary only when the fil-c
+# toolchain was not present at build time.
+if [ -x build-release/niatemu-iso ] && [ -x build-release/niatemu-parser ]; then
+    rm -f "$LIBDIR/niatemu-bin" 2>/dev/null; cp build-release/niatemu-iso "$LIBDIR/niatemu-bin"
+    cp build-release/niatemu-parser "$LIBDIR/niatemu-parser"
+    # the parser is a fil-c binary: its interpreter (ld-fil1) and runtime
+    # libraries (libpizlo/libyolo*/libc.so.6666/...) live in /opt/fil on the
+    # build machine but do not exist on user machines. bundle the runtime
+    # privately and rewrite the interpreter + rpath so the parser is fully
+    # self-contained. verified: runs with /opt/fil absent.
+    # runtime library source: system /opt/fil install or the vendored
+    # toolchain extracted by build-deps.sh — the sonames differ between
+    # them (libc.so.6666 vs libc.so), so copy exactly what the parser
+    # binary declares as NEEDED plus the loader itself
+    FILRT=""
+    for cand in /opt/fil/lib "$ROOT/.deps/filc-toolchain/pizfix/lib"; do
+        [ -f "$cand/ld-fil1-x86_64.so" ] && FILRT="$cand" && break
+    done
+    if [ -n "$FILRT" ]; then
+        mkdir -p "$LIBDIR/fil-rt"
+        cp -L "$FILRT/ld-fil1-x86_64.so" "$LIBDIR/fil-rt/" 2>/dev/null || true
+        # copy the parser's direct deps plus the transitive closure (the
+        # fil-c runtime libs depend on each other); iterate to a fixed point
+        NEEDED_LIBS=$(readelf -d "$LIBDIR/niatemu-parser" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p')
+        TODO="$NEEDED_LIBS"
+        for round in 1 2 3 4; do
+            NEXT=""
+            for lib in $TODO; do
+                if [ -f "$FILRT/$lib" ] && [ ! -f "$LIBDIR/fil-rt/$lib" ]; then
+                    cp -L "$FILRT/$lib" "$LIBDIR/fil-rt/" 2>/dev/null || true
+                    TRANS=$(readelf -d "$LIBDIR/fil-rt/$lib" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p')
+                    NEXT="$NEXT $TRANS"
+                fi
+            done
+            TODO="$NEXT"
+            case "$TODO" in
+                ""|*" ")[ -z "$(printf '%s' "$TODO" | tr -d ' ')" ] && break ;;
+            esac
+        done
+        if need_cmd patchelf && [ -f "$LIBDIR/fil-rt/ld-fil1-x86_64.so" ]; then
+            patchelf --set-interpreter "$LIBDIR/fil-rt/ld-fil1-x86_64.so" \
+                     --set-rpath "$LIBDIR/fil-rt" "$LIBDIR/niatemu-parser" 2>/dev/null || true
+        fi
+    fi
+else
+    echo "warning: fil-c parser not built — installing the non-isolated binary." >&2
+    echo "         memory-safe parser isolation requires the fil-c toolchain." >&2
+    rm -f "$LIBDIR/niatemu-bin" 2>/dev/null; cp build-release/niatemu "$LIBDIR/niatemu-bin"
+fi
 # bundle the exact shared libraries the build linked against
 cp -L "$ROOT"/.deps/sdl3/lib/libSDL3.so* "$LIBDIR/" 2>/dev/null || true
 cp -L "$ROOT"/.deps/fcft-shaped/lib/x86_64-linux-gnu/libfcft.so* "$LIBDIR/" 2>/dev/null || \

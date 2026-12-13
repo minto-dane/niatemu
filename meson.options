@@ -1,0 +1,2 @@
+option('runtime_checks', type: 'combo', choices: ['asan', 'ubsan', 'none'], value: 'ubsan',
+  description: 'debug-grade runtime memory/UB checking baked into the release build. asan catches heap/stack/global memory errors at runtime and aborts instead of corrupting; ubsan catches undefined behaviour only (much cheaper). user policy: security and correctness over peak performance.')

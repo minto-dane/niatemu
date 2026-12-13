@@ -51,6 +51,12 @@ hardening_link_flags = cc.get_supported_link_arguments([
   '-Wl,-z,separate-code',
 ])
 
+runtime_checks = get_option('runtime_checks')
+asan_active = runtime_checks == 'asan' or get_option('b_sanitize') != 'none'
+# safestack and the sanitizer runtimes share sanitizer-common symbols and
+# cannot be linked together, so any active runtime sanitizer displaces it
+sanitizer_active = runtime_checks != 'none' or asan_active
+
 if cc.get_id() == 'clang'
   # clang 15 gates auto-var-init behind an experimental opt-in.
   hardening_flags += cc.get_supported_arguments([
@@ -59,13 +65,18 @@ if cc.get_id() == 'clang'
   # clang-only exploit mitigations: CFI (forward-edge control-flow integrity,
   # requires LTO) and SafeStack (separate stack for unsafe objects, making
   # stack-smashing return-address overwrites impossible). Both measured
-  # throughput-neutral on the terminal core benchmark.
-  hardening_flags += cc.get_supported_arguments([
-    '-fsanitize=safe-stack',
-  ])
-  hardening_link_flags += cc.get_supported_link_arguments([
-    '-fsanitize=safe-stack',
-  ])
+  # throughput-neutral on the terminal core benchmark. SafeStack is
+  # incompatible with ASan (both own the stack frame layout), so it is
+  # dropped when runtime_checks=asan — ASan's stack protection is a strict
+  # superset in detection power.
+  if not sanitizer_active
+    hardening_flags += cc.get_supported_arguments([
+      '-fsanitize=safe-stack',
+    ])
+    hardening_link_flags += cc.get_supported_link_arguments([
+      '-fsanitize=safe-stack',
+    ])
+  endif
   # CFI requires LTO and explicit visibility in the same invocation, so probe them as a unit.
   cfi_args = ['-flto', '-fsanitize=cfi', '-fvisibility=hidden']
   if cc.has_multi_arguments(cfi_args) and cc.has_multi_link_arguments(cfi_args)
@@ -77,11 +88,43 @@ if cc.get_id() == 'clang'
   # make heap exploitation materially harder for a few percent of cpu and
   # about a megabyte of memory. user policy: security wins over efficiency.
   # asan already replaces the allocator, so the sanitize build must skip it.
-  if get_option('b_sanitize') == 'none'
+  # scudo + ubsan coexist fine (verified); only asan replaces the allocator.
+  # safestack is the conflicting piece and is handled above.
+  if not asan_active
     scudo_args = ['-fsanitize=scudo']
     if cc.has_multi_link_arguments(scudo_args)
       hardening_link_flags += scudo_args
     endif
+  endif
+endif
+
+# debug-grade runtime checking in the release build, per user policy
+# (security/correctness over peak performance). asan catches use-after-free,
+# out-of-bounds and use-after-return at runtime and aborts with a report
+# instead of corrupting memory — turning exploit-primitive memory bugs into
+# process death. ubsan is the cheaper tier (undefined behaviour only).
+# -fno-sanitize-recover: a detected violation must kill the process, never
+# continue in a corrupted state.
+if runtime_checks != 'none' and get_option('b_sanitize') == 'none'
+  if runtime_checks == 'asan'
+    rc_args = cc.get_supported_arguments([
+      '-fsanitize=address,undefined',
+      '-fno-sanitize-recover=all',
+      '-fno-omit-frame-pointer',
+    ])
+  else
+    rc_args = cc.get_supported_arguments([
+      '-fsanitize=undefined',
+      '-fno-sanitize-recover=all',
+      '-fno-omit-frame-pointer',
+    ])
+  endif
+  rc_link = rc_args
+  if cc.has_multi_arguments(rc_args) and cc.has_multi_link_arguments(rc_link)
+    hardening_flags += rc_args
+    hardening_link_flags += rc_link
+  else
+    warning('runtime_checks requested but the compiler does not support the sanitizer set; continuing without')
   endif
 endif
 
@@ -171,7 +214,13 @@ test('progress reporting semantics', progress_test)
 # target because meson's compiler model cannot represent a second toolchain
 # for one object set. sources mirror the termcore library plus the parser
 # main; flags match the proven manual build.
+# toolchain search order: system /opt/fil install first, then the vendored
+# tarball extracted by tools/build-deps.sh (ci and from-source builds)
 filcc = find_program('/opt/fil/bin/filcc', required: false)
+if not filcc.found()
+  vendored = meson.project_source_root() / '.deps' / 'filc-toolchain' / 'build' / 'bin' / 'filcc'
+  filcc = find_program(vendored, required: false)
+endif
 if filcc.found()
   iso_parser_inputs = [
     'src/isolation/parser_main.c',
