@@ -364,8 +364,18 @@ uint8_t *term_sixel_take_rgba(TermTerminal *terminal, int *width, int *height)
 
 bool term_logical_row_wrapped(const TermTerminal *terminal, uint32_t row)
 {
-    (void)terminal; (void)row;
-    return false;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    if (shim == NULL || shim->view.client == NULL || shim->view.client->base == NULL) return false;
+    const IsoHeader *header = (const IsoHeader *)shim->view.client->base;
+    if (header->magic != ISO_MAGIC) return false;
+    uint16_t scrollback_count = term_scrollback_count(terminal);
+    if (row < scrollback_count) {
+        if (row >= 1024) return false;
+        return (header->scrollback_wrapped[row / 8] & (uint8_t)(1u << (row % 8))) != 0;
+    }
+    uint32_t visible = row - scrollback_count;
+    if (visible >= 256) return false;
+    return (header->visible_wrapped[visible / 8] & (uint8_t)(1u << (visible % 8))) != 0;
 }
 /* logical cell access mirroring termcore: logical rows span the scrollback
    ring followed by the visible screen */
@@ -428,10 +438,9 @@ static size_t iso_copy_range(const TermTerminal *terminal,
                 required += length;
             }
         }
-        /* wrapped-line joining is degraded until wrap flags reach the
-           protocol — lines are always broken. copying still produces the
-           correct text, just with newlines at wrap points */
-        if (row != end_row) {
+        /* rectangular copies always break lines; stream copies join
+           soft-wrapped rows exactly like termcore */
+        if (row != end_row && (rectangular || !term_logical_row_wrapped(terminal, row))) {
             if (destination != NULL && required < capacity) {
                 destination[required] = '\n';
             }

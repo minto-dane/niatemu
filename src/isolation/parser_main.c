@@ -344,6 +344,20 @@ int main(int argc, char **argv)
         header->modify_other_keys_ignore = (uint8_t)term_modify_other_keys_ignore(terminal);
         header->format_other_keys = (uint8_t)term_format_other_keys(terminal);
 
+        uint16_t sb_count = term_scrollback_count(terminal);
+        memset(header->visible_wrapped, 0, sizeof(header->visible_wrapped));
+        memset(header->scrollback_wrapped, 0, sizeof(header->scrollback_wrapped));
+        for (uint16_t row = 0; row < rows && row < 256; row++) {
+            if (term_logical_row_wrapped(terminal, (uint32_t)sb_count + row)) {
+                header->visible_wrapped[row / 8] |= (uint8_t)(1u << (row % 8));
+            }
+        }
+        for (uint16_t line = 0; line < sb_count && line < 1024; line++) {
+            if (term_logical_row_wrapped(terminal, line)) {
+                header->scrollback_wrapped[line / 8] |= (uint8_t)(1u << (line % 8));
+            }
+        }
+
         IsoCell *cells = (IsoCell *)(base + header->cell_region_off);
         for (uint16_t row = 0; row < rows; row++) {
             iso_write_row(base, header, cells + (size_t)row * ISO_LAYOUT_COLUMNS, terminal,

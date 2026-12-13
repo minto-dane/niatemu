@@ -92,6 +92,13 @@ typedef struct IsoHeader {
     uint8_t modify_other_keys;
     uint8_t modify_other_keys_ignore;
     uint8_t format_other_keys;
+    /* soft-wrap bitmaps: bit N set means logical row N continues onto the
+       next row. visible_wrapped covers the visible rows (indexed by
+       visible row), scrollback_wrapped covers scrollback lines 0..1023.
+       published with every frame so the ui can join wrapped lines when
+       copying — byte-identical to termcore semantics */
+    uint8_t visible_wrapped[32];
+    uint8_t scrollback_wrapped[128];
     uint8_t _reserved[29];
 } IsoHeader;
 
