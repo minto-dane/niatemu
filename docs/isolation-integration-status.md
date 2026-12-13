@@ -324,3 +324,28 @@ test status on niatemu-iso (Xvfb, openbox):
   terminal migration — the migration protocol moves termcore state
   in-process in legacy; in iso the state lives in the parser process, so
   detach/merge needs a parser-handoff protocol that does not exist yet)
+
+## 2026-12-13 update — handoff protocol landed
+
+- detach/merge parser handoff COMPLETE: the parser process migrates wholesale
+  (control socket + shm memfd + child pid through the broker, DETACH_ISO/
+  ADOPT_ISO types). gui_tab_detach and gui_tab_merge pass on niatemu-iso.
+- fixed: use-after-release of the loop-top cached active terminal — any
+  mid-iteration session release (close/detach/merge) left the loop reading
+  freed mmap memory; SIGSEGVed in legacy. re-read after the event loop.
+- fixed: iso_client_map no longer retries 5s on invalid fd (post-handoff).
+
+## known issues (open)
+
+- ORPHANED PARSER LEAK: parsers survive UI death (observed 8+ orphans with
+  ppid 1 after kill -9 of test instances). parser_main breaks on control
+  EOF (recv == 0), so EOF never arrives — suspicion: the broker retains a
+  copy of the control socket peer after spawning, keeping the channel open.
+  fix: audit broker spawn path fd hygiene; alternatively parser should
+  poll master for HUP or use a deathwatch (prctl PR_SET_PDEATHSIG cannot
+  cross the broker double-fork — the broker is not the parent that matters).
+- gui_tab_merge iso flake ~20%: activate_window sometimes times out in
+  back-to-back test runs; double-launch alone is clean 4/4 — test
+  environment interaction (stale control sockets in shared /tmp/niatemu-1000,
+  leftover processes) suspected, product race not excluded.
+- stale control-*.sock files accumulate in the runtime dir.
