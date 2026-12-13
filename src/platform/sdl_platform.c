@@ -4422,8 +4422,11 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     /* resolution-independent hamburger icon: three bars scaled to the cell
        metrics so the affordance stays visible at large font sizes */
     {
+        /* same height and vertical center as the window-control glyphs
+           (strip_h/2 around the strip middle) so the hamburger reads as
+           one of the controls rather than a smaller, floating mark */
         int icon_w = cell_width * 2;
-        int icon_h = cell_height - 8;
+        int icon_h = strip_h / 2;
         if (icon_h < 9) icon_h = 9;
         int bar_h = icon_h / 5;
         if (bar_h < 2) bar_h = 2;
