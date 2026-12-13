@@ -82,7 +82,8 @@ void ui_config_defaults(UiConfig *config)
     default_keybinding(config, 35, 'r', UI_ACTION_TAB_MERGE);
     default_keybinding(config, 36, ',', UI_ACTION_SETTINGS_TOGGLE);
     default_keybinding(config, 37, 'a', UI_ACTION_TAB_RENAME);
-    config->keybinding_count = 38;
+    default_keybinding(config, 38, 'l', UI_ACTION_TAB_REOPEN);
+    config->keybinding_count = 39;
 }
 
 static char *trim(char *text)
@@ -237,6 +238,10 @@ static bool parse_action(const char *text, UiAction *action)
         /* binding a key to none unbinds it: the entry still shadows the
            default bound to the same key+modifiers, and dispatch treats
            UI_ACTION_NONE as pass-through to the terminal */
+        {"tab_detach", UI_ACTION_TAB_DETACH},
+        {"tab_merge", UI_ACTION_TAB_MERGE},
+        {"tab_rename", UI_ACTION_TAB_RENAME},
+        {"tab_reopen", UI_ACTION_TAB_REOPEN},
         {"none", UI_ACTION_NONE},
     };
     for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); index++) {

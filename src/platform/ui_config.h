@@ -65,6 +65,7 @@ typedef enum UiAction {
     UI_ACTION_TAB_DETACH,
     UI_ACTION_TAB_MERGE,
     UI_ACTION_TAB_RENAME,
+    UI_ACTION_TAB_REOPEN,
 } UiAction;
 
 typedef struct UiKeyBinding {

@@ -1653,6 +1653,7 @@ static const HamburgerItem HAMBURGER_ITEMS[] = {
     { "New Window", UI_ACTION_NEW_WINDOW },
     { "Close Tab", UI_ACTION_CLOSE_TAB },
     { "Rename Tab", UI_ACTION_TAB_RENAME },
+    { "Reopen Closed Tab", UI_ACTION_TAB_REOPEN },
     { NULL, UI_ACTION_NONE },
     { "Split Right", UI_ACTION_SPLIT_RIGHT },
     { "Split Down", UI_ACTION_SPLIT_DOWN },
@@ -2822,6 +2823,62 @@ static void session_restore_title(TerminalSession *session, const char *title)
     char sequence[320];
     int length = snprintf(sequence, sizeof(sequence), "\x1b]0;%.255s\x07", title);
     if (length > 0) term_write(session->terminal, (const uint8_t *)sequence, (size_t)length);
+}
+
+/* recently-closed tab history, chrome-style: each entry snapshots the tab's
+   title, working directory and trailing scrollback at close time so the tab
+   can be reopened later. the shell process itself is gone for good — reopen
+   spawns a fresh shell in the same directory with the scrollback and title
+   restored, which is the closest a terminal can get to chrome's
+   reopen-closed-tab. ring of 16 entries per window, matching the order of
+   magnitude chrome keeps (25) without unbounded memory */
+#define CLOSED_TAB_HISTORY_MAX 16u
+typedef struct ClosedTabEntry {
+    bool present;
+    char title[256];
+    char working_directory[1024];
+    uint8_t scrollback[WORKSPACE_SCROLLBACK_CAPACITY];
+    size_t scrollback_length;
+} ClosedTabEntry;
+
+static ClosedTabEntry g_closed_tabs[CLOSED_TAB_HISTORY_MAX];
+static unsigned g_closed_tabs_head = 0;
+static unsigned g_closed_tabs_count = 0;
+
+static void closed_tab_history_push(TerminalSession *session)
+{
+    if (session == NULL || session->terminal == NULL) return;
+    ClosedTabEntry *entry = &g_closed_tabs[g_closed_tabs_head];
+    memset(entry, 0, sizeof(*entry));
+    entry->present = true;
+    snprintf(entry->title, sizeof(entry->title), "%s", term_title(session->terminal));
+    char osc7_directory[1024];
+    if (term_working_directory_copy(session->terminal, osc7_directory, sizeof(osc7_directory)) != 0) {
+        snprintf(entry->working_directory, sizeof(entry->working_directory), "%s", osc7_directory);
+    } else {
+        snprintf(entry->working_directory, sizeof(entry->working_directory), "%s",
+                 session->fallback_working_directory);
+    }
+    uint32_t rows = term_scrollback_count(session->terminal) + term_rows(session->terminal);
+    if (rows != 0) {
+        uint32_t start = rows > 80u ? rows - 80u : 0u;
+        size_t length = term_logical_copy_text(session->terminal, start, 0, rows - 1u,
+                                               (uint16_t)(term_columns(session->terminal) - 1u),
+                                               entry->scrollback, sizeof(entry->scrollback) - 1u);
+        entry->scrollback_length = length < sizeof(entry->scrollback) ? length : sizeof(entry->scrollback) - 1u;
+    }
+    g_closed_tabs_head = (g_closed_tabs_head + 1u) % CLOSED_TAB_HISTORY_MAX;
+    if (g_closed_tabs_count < CLOSED_TAB_HISTORY_MAX) g_closed_tabs_count++;
+}
+
+static bool closed_tab_history_pop(ClosedTabEntry *out)
+{
+    if (g_closed_tabs_count == 0) return false;
+    g_closed_tabs_head = (g_closed_tabs_head + CLOSED_TAB_HISTORY_MAX - 1u) % CLOSED_TAB_HISTORY_MAX;
+    *out = g_closed_tabs[g_closed_tabs_head];
+    g_closed_tabs[g_closed_tabs_head].present = false;
+    g_closed_tabs_count--;
+    return true;
 }
 
 static void workspace_capture_scrollback(TermTerminal *terminal, WorkspacePaneSnapshot *tab)
@@ -6224,6 +6281,35 @@ int niatemu_platform_run(int argc, char **argv)
                         tab_rename.active = false;
                     }
                     dirty = true;
+                } else if (key_action == UI_ACTION_TAB_REOPEN) {
+                    /* chrome-style reopen closed tab: fresh shell in the
+                       remembered directory, scrollback and title restored */
+                    ClosedTabEntry closed;
+                    if (!closed_tab_history_pop(&closed)) {
+                        fprintf(stderr, "no recently closed tab to reopen\n");
+                    } else {
+                        TermConfig tab_config = config;
+                        tab_config.columns = content_columns;
+                        tab_config.rows = content_rows;
+                        const char *directory = closed.working_directory[0] != '\0'
+                            ? closed.working_directory
+                            : sessions[active_index].fallback_working_directory;
+                        unsigned slot = 0;
+                        if (create_new_tab_session(sessions, tabs, &tab_config, &ui_config,
+                                                   &session_broker, &pty_hub, directory, NULL, &slot)) {
+                            if (closed.scrollback_length != 0) {
+                                WorkspacePaneSnapshot replay;
+                                memset(&replay, 0, sizeof(replay));
+                                replay.scrollback_length = closed.scrollback_length;
+                                memcpy(replay.scrollback, closed.scrollback, closed.scrollback_length);
+                                workspace_replay_scrollback(sessions[slot].terminal, &replay);
+                            }
+                            session_restore_title(&sessions[slot], closed.title);
+                            pending_switch = (int)slot;
+                        } else {
+                            fprintf(stderr, "failed to reopen closed tab\n");
+                        }
+                    }
                 } else if (key_action == UI_ACTION_TAB_RENAME) {
                     unsigned tab_index = active_tab_index(sessions, active_index);
                     tab_rename.active = true;
@@ -7993,6 +8079,9 @@ int niatemu_platform_run(int argc, char **argv)
                 }
             }
             unsigned closing_tab = active_tab_index(sessions, active_index);
+            if (tabs[closing_tab].active && tabs[closing_tab].layout.pane_count <= 1u) {
+                closed_tab_history_push(&sessions[active_index]);
+            }
             terminal_session_close(&sessions[active_index], &pty_hub);
             pending_close = false;
             int replacement = -1;
