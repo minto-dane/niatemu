@@ -5766,6 +5766,11 @@ int niatemu_platform_run(int argc, char **argv)
     int divider_drag_node = -1;
     int tab_drag_pane = -1;
     int tab_drag_start_cell = -1;
+    /* close buttons fire on release, not press — and only when the release
+       lands on the same button, so a press can still be cancelled by
+       dragging away, exactly like browser tabs */
+    int close_armed_pane = -1;
+    unsigned close_armed_button = 0;
     bool scrollbar_dragging = false;
 #define scroll_offset ui.scroll_offset
 #define previous_scrollback_count ui.previous_scrollback_count
@@ -6551,11 +6556,38 @@ int niatemu_platform_run(int argc, char **argv)
                                     if (tab_count <= 1) {
                                         running = false;
                                     } else {
+                                        /* resolve the replacement immediately,
+                                           not via pending_switch at iteration
+                                           end: the render in this same iteration
+                                           would otherwise run with active_index
+                                           still pointing at the released
+                                           session — painting an empty frame
+                                           that consumes the row damage and
+                                           leaves the window black until the
+                                           next repaint-worthy event. the cached
+                                           terminal/pty/ui locals must be
+                                           refreshed too — they still point at
+                                           the freed session otherwise */
+                                        int detach_replacement = -1;
                                         for (unsigned scan = 0; scan < PTY_HUB_MAX_SESSIONS; scan++) {
                                             if (tabs[scan].active) {
-                                                pending_switch = (int)scan;
-                                                break;
+                                                int next_pane = tab_active_pane(tabs, sessions, scan);
+                                                if (next_pane >= 0) {
+                                                    detach_replacement = next_pane;
+                                                    break;
+                                                }
                                             }
+                                        }
+                                        if (detach_replacement >= 0 &&
+                                            (unsigned)detach_replacement != active_index) {
+                                            active_index = (unsigned)detach_replacement;
+                                            terminal = sessions[active_index].terminal;
+                                            pty = sessions[active_index].pty;
+                                            ui = sessions[active_index].ui;
+                                            sync_session_presentation(&presenter, window, renderer,
+                                                                      sessions[active_index].terminal,
+                                                                      content_columns, content_rows);
+                                            term_renderer_invalidate(renderer);
                                         }
                                     }
                                 } else {
@@ -7204,25 +7236,15 @@ int niatemu_platform_run(int argc, char **argv)
                     bool close_button_hit = raw_hit >= (int)PTY_HUB_MAX_SESSIONS;
                     int hit_pane = close_button_hit ? raw_hit - (int)PTY_HUB_MAX_SESSIONS : raw_hit;
                     if (hit_pane >= 0 && close_button_hit && event.button.button == SDL_BUTTON_LEFT) {
-                        if ((unsigned)hit_pane == active_index) {
-                            pending_close = true;
-                        } else {
-                            pending_switch = hit_pane;
-                            close_after_switch = true;
-                        }
+                        close_armed_pane = hit_pane;
+                        close_armed_button = SDL_BUTTON_LEFT;
                         dirty = true;
                         focus_click = true;
                         goto skip_tab_switch;
                     }
                     if (hit_pane >= 0 && event.button.button == SDL_BUTTON_MIDDLE) {
-                        /* middle-click closes the tab: if it is not active, switch
-                           first and close once the switch lands */
-                        if ((unsigned)hit_pane == active_index) {
-                            pending_close = true;
-                        } else {
-                            pending_switch = hit_pane;
-                            close_after_switch = true;
-                        }
+                        close_armed_pane = hit_pane;
+                        close_armed_button = SDL_BUTTON_MIDDLE;
                         dirty = true;
                     } else if (hit_pane >= 0 && (unsigned)hit_pane != active_index) {
                         pending_switch = hit_pane;
@@ -7348,6 +7370,33 @@ int niatemu_platform_run(int argc, char **argv)
                 }
                 mouse_buttons |= 1u << event.button.button;
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                if (close_armed_pane >= 0 && event.button.button == close_armed_button) {
+                    int armed = close_armed_pane;
+                    close_armed_pane = -1;
+                    close_armed_button = 0;
+                    bool still_on_button = false;
+                    if (event.button.y >= 0.0f && event.button.y < (float)g_strip_height_px &&
+                        event.button.x >= 0.0f) {
+                        int up_cell_w = term_renderer_cell_width(renderer);
+                        if (up_cell_w > 0) {
+                            unsigned up_column = (unsigned)(event.button.x / (float)up_cell_w);
+                            int up_raw = tab_bar_hit(sessions, tabs, up_column);
+                            still_on_button = up_raw == armed + (int)PTY_HUB_MAX_SESSIONS;
+                        }
+                    }
+                    if (still_on_button) {
+                        if ((unsigned)armed == active_index) {
+                            pending_close = true;
+                        } else {
+                            pending_switch = armed;
+                            close_after_switch = true;
+                        }
+                    }
+                    dirty = true;
+                } else if (event.button.button == close_armed_button || close_armed_pane >= 0) {
+                    close_armed_pane = -1;
+                    close_armed_button = 0;
+                }
                 if (tab_drag_pane >= 0) {
                     /* resolve the drop: dock into another window's strip when
                        the pointer rests on one, tear off into a fresh window
@@ -7728,6 +7777,16 @@ int niatemu_platform_run(int argc, char **argv)
                     term_set_color_scheme_dark(sessions[session_index].terminal, dark);
                     forward_terminal_responses(sessions[session_index].terminal, &sessions[session_index].pty);
                 }
+            } else if (event.type == SDL_EVENT_WINDOW_EXPOSED) {
+                /* the X server does not preserve occluded window content:
+                   when an overlapping window moves away, the uncovered
+                   regions are lost and must be repainted. damage-only
+                   presentation makes this fatal without help — unchanged
+                   rows are never rewritten, so their pixels are never
+                   re-pushed and the window stays black exactly where it was
+                   covered. invalidate forces a full repaint + full push */
+                term_renderer_invalidate(renderer);
+                dirty = true;
             } else if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
                 window_focused = true;
                 if ((term_modes(terminal) & TERM_MODE_FOCUS_EVENTS) != 0) write_bytes(&pty, "\x1b[I", 3);
