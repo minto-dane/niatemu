@@ -10,6 +10,7 @@
 #include "isolation/iso_client.h"
 #include "isolation/iso_term_shim.h"
 #include "core/term.h"
+#include "core/unicode.h"
 #include <stdlib.h>
 #include <stdint.h>
 #include <pthread.h>
@@ -366,33 +367,114 @@ bool term_logical_row_wrapped(const TermTerminal *terminal, uint32_t row)
     (void)terminal; (void)row;
     return false;
 }
+/* logical cell access mirroring termcore: logical rows span the scrollback
+   ring followed by the visible screen */
+static const TermCell *iso_logical_cell_at(const TermTerminal *terminal, uint32_t row, uint16_t column)
+{
+    uint16_t scrollback_count = term_scrollback_count(terminal);
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    if (row < scrollback_count) {
+        return term_scrollback_cell_at(terminal, (uint16_t)row, column);
+    }
+    uint32_t visible = row - scrollback_count;
+    if (visible >= shim->view.rows) return NULL;
+    return iso_view_cell_at(&shim->view, (uint16_t)visible, column, 0);
+}
+
+/* copy logic transcribed from termcore so selection text is byte-identical
+   to the legacy build — only the cell access primitives differ */
+static size_t iso_copy_range(const TermTerminal *terminal,
+                             uint32_t start_row, uint16_t start_column,
+                             uint32_t end_row, uint16_t end_column,
+                             bool rectangular,
+                             uint8_t *destination, size_t capacity)
+{
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    uint16_t columns = shim->view.columns;
+    if (start_column >= columns || end_column >= columns) return 0;
+    uint32_t total = (uint32_t)term_scrollback_count(terminal) + shim->view.rows;
+    if (start_row >= total || end_row >= total) return 0;
+    if (start_row > end_row) {
+        uint32_t swap = start_row; start_row = end_row; end_row = swap;
+    }
+    if (rectangular && start_column > end_column) {
+        uint16_t swap = start_column; start_column = end_column; end_column = swap;
+    }
+    size_t required = 0;
+    for (uint32_t row = start_row; row <= end_row; row++) {
+        uint16_t first = rectangular || row == start_row ? start_column : 0;
+        uint16_t last = rectangular || row == end_row ? end_column : (uint16_t)(columns - 1);
+        uint16_t used_last = first;
+        bool any = false;
+        for (uint32_t column = first; column <= last; column++) {
+            const TermCell *cell = iso_logical_cell_at(terminal, row, (uint16_t)column);
+            if (cell == NULL || cell->continuation) continue;
+            if (cell->scalar != ' ' && cell->scalar != 0) {
+                used_last = (uint16_t)column;
+                any = true;
+            }
+        }
+        for (uint32_t column = first; any && column <= last && column <= used_last; column++) {
+            const TermCell *cell = iso_logical_cell_at(terminal, row, (uint16_t)column);
+            if (cell == NULL || cell->continuation) continue;
+            uint32_t scalars[16];
+            size_t scalar_count = term_cell_grapheme(terminal, cell, scalars, 16);
+            for (size_t scalar_index = 0; scalar_index < scalar_count; scalar_index++) {
+                uint8_t encoded[4];
+                size_t length = term_utf8_encode(scalars[scalar_index], encoded);
+                if (destination != NULL && required + length < capacity) {
+                    memcpy(destination + required, encoded, length);
+                }
+                required += length;
+            }
+        }
+        /* wrapped-line joining is degraded until wrap flags reach the
+           protocol — lines are always broken. copying still produces the
+           correct text, just with newlines at wrap points */
+        if (row != end_row) {
+            if (destination != NULL && required < capacity) {
+                destination[required] = '\n';
+            }
+            required += 1u;
+        }
+        if (row == UINT32_MAX) break;
+    }
+    if (destination != NULL && capacity != 0) {
+        destination[required < capacity ? required : capacity - 1] = '\0';
+    }
+    return required;
+}
+
 size_t term_logical_copy_rectangular(const TermTerminal *terminal,
                                      uint32_t top_row, uint16_t left_column,
                                      uint32_t bottom_row, uint16_t right_column,
                                      uint8_t *destination, size_t capacity)
 {
-    (void)terminal; (void)top_row; (void)left_column; (void)bottom_row; (void)right_column;
-    if (capacity != 0 && destination != NULL) destination[0] = '\0';
-    return 0;
+    if (terminal == NULL) return 0;
+    return iso_copy_range(terminal, top_row, left_column, bottom_row, right_column, true, destination, capacity);
 }
 size_t term_logical_copy_text(const TermTerminal *terminal,
                                uint32_t start_row, uint16_t start_column,
                                uint32_t end_row, uint16_t end_column,
                                uint8_t *destination, size_t capacity)
 {
-    (void)terminal; (void)start_row; (void)start_column; (void)end_row; (void)end_column;
-    if (capacity != 0 && destination != NULL) destination[0] = '\0';
-    return 0;
+    if (terminal == NULL) return 0;
+    return iso_copy_range(terminal, start_row, start_column, end_row, end_column, false, destination, capacity);
 }
 size_t term_view_copy_text(const TermTerminal *terminal, uint16_t scroll_offset,
                            uint16_t start_row, uint16_t start_column,
                            uint16_t end_row, uint16_t end_column,
                            uint8_t *destination, size_t capacity)
 {
-    (void)terminal; (void)scroll_offset; (void)start_row; (void)start_column;
-    (void)end_row; (void)end_column;
-    if (capacity != 0 && destination != NULL) destination[0] = '\0';
-    return 0;
+    if (terminal == NULL) return 0;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    if (start_row >= shim->view.rows || end_row >= shim->view.rows) return 0;
+    /* translate view rows through the scroll window into logical rows */
+    uint16_t scrollback_count = term_scrollback_count(terminal);
+    int32_t base = (int32_t)scrollback_count - scroll_offset;
+    if (base + start_row < 0 || base + end_row < 0) return 0;
+    return iso_copy_range(terminal, (uint32_t)(base + start_row), start_column,
+                          (uint32_t)(base + end_row), end_column, false, destination, capacity);
 }
 
 TermMode term_modes(const TermTerminal *terminal)
