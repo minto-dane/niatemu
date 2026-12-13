@@ -7,3 +7,4 @@ vendor-src/
 __pycache__/
 *.pyc
 verification/coq/.Utf8Decoder.aux
+niatemu_*_amd64.deb

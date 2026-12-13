@@ -58,7 +58,7 @@ jobs:
 
       - name: test deb in debian 13 container
         run: |
-          DEB=$(ls niatemu_*_amd64.deb | head -1)
+          DEB=niatemu_${GITHUB_REF_NAME#v}_amd64.deb
           docker run --rm -v "$PWD:/src:ro" debian:trixie sh -c "
             apt-get update -qq >/dev/null 2>&1
             apt-get install -y /src/$DEB >/dev/null 2>&1
