@@ -35,7 +35,8 @@ static uint64_t hash_state(TermTerminal *terminal)
     MIX(cursor.row);
     MIX(cursor.column);
     MIX(term_wrap_pending(terminal));
-    MIX((unsigned)term_cursor_style(terminal));
+    TermCursorStyle mix_cursor_style = term_cursor_style(terminal);
+    MIX((unsigned)mix_cursor_style);
     MIX(term_cursor_blink(terminal));
     MIX(term_scrollback_count(terminal));
     uint16_t sb_count = term_scrollback_count(terminal);
