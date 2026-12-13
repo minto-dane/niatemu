@@ -311,11 +311,15 @@ test status on niatemu-iso (Xvfb, openbox):
 - PASS: gui_tabs, gui_scrollback_pager, gui_command_output,
   gui_search_navigation, gui_image_protocol, gui_multi_window,
   gui_scrollback_export
-- PARTIAL: gui_split_panes — split creation, rendering, per-pane shells and
-  stty geometry all work (verified visually); input typed after a
-  focus-next-pane switch is lost entirely (appears in neither pane), while
-  input to the freshly split pane works. under investigation: the input
-  routing after active_index changes back to the first terminal
+- PARTIAL: gui_split_panes — split creation and rendering verified visually,
+  but the split is unreliable: exactly one parser survives the split (a
+  defunct broker-side child suggests the second spawn or the first parser
+  dies silently — stderr shows no spawn failure). terminal resizes and the
+  winsize ioctl were exonerated by direct test. the visible symptoms (input
+  after focus-switch lost, stty output missing) are consistent with one
+  pane's parser being dead rather than an input-routing defect. next step:
+  capture the broker-side spawn result and the parser exit status/signal
+  (the broker never waitpid()s, so deaths are silent today)
 - FAIL (untriaged): gui_tab_detach and gui_tab_merge (cross-process
   terminal migration — the migration protocol moves termcore state
   in-process in legacy; in iso the state lives in the parser process, so

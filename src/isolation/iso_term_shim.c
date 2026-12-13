@@ -153,6 +153,10 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
                                         cwd, shell, &control_fd, &shm_fd, &child)) {
             spawned = iso_client_adopt(&shim->client, control_fd, shm_fd, child,
                                        config->columns, config->rows);
+            if (!spawned) fprintf(stderr, "iso: adopt failed cols=%u rows=%u\n", config->columns, config->rows);
+        } else {
+            fprintf(stderr, "iso: broker spawn_parser failed cols=%u rows=%u shell=%s\n",
+                    config->columns, config->rows, shell != NULL ? shell : "(null)");
         }
     } else {
         spawned = iso_client_spawn(&shim->client, parser, config->columns, config->rows, shell, cwd);
