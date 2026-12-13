@@ -87,6 +87,33 @@ static void iso_install_seccomp(void)
     }
 }
 
+/* send a framed message with an attached file descriptor — used for image
+   payloads so bulk data never transits the stream. one shot, nonblocking:
+   a drop loses one image, never corrupts the channel */
+static void iso_send_with_fd(int fd, uint8_t opcode, const void *payload, uint32_t length, int attach_fd)
+{
+    uint8_t header[5];
+    header[0] = opcode;
+    memcpy(header + 1, &length, sizeof(length));
+    struct iovec iov[2] = {
+        {.iov_base = header, .iov_len = sizeof(header)},
+        {.iov_base = (void *)payload, .iov_len = length},
+    };
+    char control_buf[CMSG_SPACE(sizeof(int))];
+    struct msghdr message = {.msg_iov = iov, .msg_iovlen = 2};
+    if (attach_fd >= 0) {
+        memset(control_buf, 0, sizeof(control_buf));
+        message.msg_control = control_buf;
+        message.msg_controllen = sizeof(control_buf);
+        struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
+        cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(cmsg), &attach_fd, sizeof(int));
+    }
+    (void)sendmsg(fd, &message, MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
 static ssize_t iso_read_full(int fd, void *buffer, size_t length)
 {
     size_t collected = 0;
@@ -112,7 +139,7 @@ static size_t iso_segment_size(uint16_t columns, uint16_t rows)
     (void)columns; (void)rows;
     size_t cells = (size_t)ISO_LAYOUT_COLUMNS * ISO_LAYOUT_ROWS * sizeof(IsoCell);
     size_t scrollback = (size_t)ISO_SCROLLBACK_ROWS * ISO_LAYOUT_COLUMNS * sizeof(IsoCell);
-    return sizeof(IsoHeader) + cells + scrollback + ISO_STRING_REGION_BYTES + 4096u;
+    return sizeof(IsoHeader) + cells + scrollback + ISO_STRING_REGION_BYTES + ISO_PLACEMENTS_BYTES + 4096u;
 }
 
 /* append a string to the string region, returning its offset. the region
@@ -298,6 +325,15 @@ int main(int argc, char **argv)
                             dirty = true;
                         }
                     }
+                             } else if (opcode == ISO_MSG_SET_SPAN) {
+                    if (length == 8) {
+                        uint32_t span_id;
+                        uint16_t span_rows, span_cols;
+                        memcpy(&span_id, packet + 5, 4);
+                        memcpy(&span_rows, packet + 5 + 4, 2);
+                        memcpy(&span_cols, packet + 5 + 6, 2);
+                        if (term_image_set_span(terminal, span_id, span_rows, span_cols)) dirty = true;
+                    }
                 }
             }
         }
@@ -400,6 +436,21 @@ int main(int argc, char **argv)
                 target->hyperlink_off = 0;
             }
         }
+        IsoPlacement *placements = (IsoPlacement *)(base + ISO_PLACEMENTS_OFF);
+        size_t placement_count = term_image_placement_count(terminal);
+        if (placement_count > ISO_MAX_PLACEMENTS) placement_count = ISO_MAX_PLACEMENTS;
+        header->placement_count = (uint16_t)placement_count;
+        for (size_t placement = 0; placement < placement_count; placement++) {
+            TermImagePlacementInfo info;
+            if (!term_image_placement_at(terminal, placement, &info)) continue;
+            placements[placement].logical_row = info.logical_row;
+            placements[placement].column = info.column;
+            placements[placement].rows_span = info.rows_span;
+            placements[placement].cols_span = info.cols_span;
+            placements[placement].image_id = info.image_id;
+            placements[placement].span_pending = info.span_pending ? 1u : 0u;
+        }
+
         header->damage_row_lo = 0;
         header->damage_row_hi = rows;
         __sync_synchronize();
@@ -456,6 +507,58 @@ int main(int argc, char **argv)
                     free(frame_out);
                 }
             }
+        }
+        if ((events & TERM_EVENT_IMAGE) != 0) {
+            /* bulk bytes travel in a memfd passed by SCM_RIGHTS — the
+               stream carries only the small header, so framing stays
+               intact regardless of payload size */
+            IsoImageEvent meta = {0};
+            meta.image_id = term_image_event_id(terminal);
+            const void *bulk = NULL;
+            size_t bulk_len = 0;
+            uint8_t *sixel_bulk = NULL;
+            char *payload_bulk = NULL;
+            if (term_image_event_sixel(terminal)) {
+                int width = 0, height = 0;
+                sixel_bulk = term_sixel_take_rgba(terminal, &width, &height);
+                if (sixel_bulk != NULL && width > 0 && height > 0) {
+                    meta.flags |= 2u;
+                    meta.width = (uint32_t)width;
+                    meta.height = (uint32_t)height;
+                    bulk = sixel_bulk;
+                    bulk_len = (size_t)width * (size_t)height * 4u;
+                } else {
+                    free(sixel_bulk);
+                    sixel_bulk = NULL;
+                }
+            } else {
+                size_t payload_len = term_image_payload_length(terminal);
+                if (payload_len != 0 && payload_len <= 4u * 1024u * 1024u) {
+                    payload_bulk = malloc(payload_len + 1);
+                    if (payload_bulk != NULL) {
+                        size_t copied = term_image_copy_payload(terminal, payload_bulk, payload_len + 1);
+                        if (copied != 0) {
+                            if (term_image_event_direct(terminal)) meta.flags |= 1u;
+                            bulk = payload_bulk;
+                            bulk_len = copied;
+                        }
+                    }
+                }
+            }
+            if (bulk != NULL && bulk_len != 0) {
+                int image_fd = memfd_create("iso-image", MFD_CLOEXEC);
+                if (image_fd >= 0 && ftruncate(image_fd, (off_t)bulk_len) == 0) {
+                    void *mapping = mmap(NULL, bulk_len, PROT_WRITE, MAP_SHARED, image_fd, 0);
+                    if (mapping != MAP_FAILED) {
+                        memcpy(mapping, bulk, bulk_len);
+                        munmap(mapping, bulk_len);
+                        iso_send_with_fd(control_fd, ISO_MSG_EVENT_IMAGE, &meta, sizeof(meta), image_fd);
+                    }
+                }
+                if (image_fd >= 0) close(image_fd);
+            }
+            free(sixel_bulk);
+            free(payload_bulk);
         }
     }
 

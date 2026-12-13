@@ -23,7 +23,7 @@ static size_t iso_segment_size_for(uint16_t columns, uint16_t rows)
     return sizeof(IsoHeader) +
            (size_t)ISO_LAYOUT_COLUMNS * ISO_LAYOUT_ROWS * sizeof(IsoCell) +
            (size_t)ISO_SCROLLBACK_ROWS * ISO_LAYOUT_COLUMNS * sizeof(IsoCell) +
-           ISO_STRING_REGION_BYTES + 4096u;
+           ISO_STRING_REGION_BYTES + ISO_PLACEMENTS_BYTES + 4096u;
 }
 
 bool iso_client_spawn(IsoClient *client, const char *parser_path,

@@ -50,6 +50,7 @@ typedef struct IsoCell {
 #define ISO_VISIBLE_OFF ((uint32_t)sizeof(IsoHeader))
 #define ISO_SCROLLBACK_OFF ((uint32_t)(sizeof(IsoHeader) + ISO_VISIBLE_BYTES))
 #define ISO_STRINGS_OFF ((uint32_t)(sizeof(IsoHeader) + ISO_VISIBLE_BYTES + ISO_SCROLLBACK_BYTES))
+#define ISO_PLACEMENTS_OFF ((uint32_t)(sizeof(IsoHeader) + ISO_VISIBLE_BYTES + ISO_SCROLLBACK_BYTES + ISO_STRING_REGION_BYTES))
 
 typedef struct IsoHeader {
     volatile uint32_t seqlock_lo;  /* even = stable, odd = writer active */
@@ -97,6 +98,8 @@ typedef struct IsoHeader {
        visible row), scrollback_wrapped covers scrollback lines 0..1023.
        published with every frame so the ui can join wrapped lines when
        copying — byte-identical to termcore semantics */
+    uint16_t placement_count;       /* valid entries in the placement region */
+    uint16_t _placement_pad;
     uint16_t prompt_mark_count;     /* up to 256 — oldest marks dropped beyond */
     uint16_t _prompt_pad;
     uint32_t prompt_marks[256];     /* logical rows, termcore ordering */
@@ -126,6 +129,29 @@ typedef struct IsoHeader {
 #define ISO_MSG_EVENT_OSC52 9u       /* parser -> ui: [u8 targets][utf8 payload] */
 #define ISO_MSG_EVENT_NOTIFICATION 10u /* parser -> ui: [utf8 payload] */
 #define ISO_MSG_EVENT_OVERFLOW 11u   /* parser -> ui: output overflow occurred */
+#define ISO_MSG_EVENT_IMAGE 12u      /* parser -> ui: image ready; payload/pixels in memfd (SCM_RIGHTS) */
+#define ISO_MSG_SET_SPAN 13u         /* ui -> parser: image span set by the ui */
+/* image event payload layout (the fd carries the bulk bytes):
+   [u32 image_id][u8 flags bit0=direct bit1=sixel][u8 x3 pad][u32 width][u32 height] */
+typedef struct IsoImageEvent {
+    uint32_t image_id;
+    uint8_t flags;
+    uint8_t _pad[3];
+    uint32_t width;
+    uint32_t height;
+} IsoImageEvent;
+/* placement region: fixed capacity, republished per frame */
+#define ISO_MAX_PLACEMENTS 256u
+typedef struct IsoPlacement {
+    uint32_t logical_row;
+    uint16_t column;
+    uint16_t rows_span;
+    uint16_t cols_span;
+    uint32_t image_id;
+    uint8_t span_pending;
+    uint8_t _pad[3];
+} IsoPlacement;  /* 16 bytes */
+#define ISO_PLACEMENTS_BYTES (ISO_MAX_PLACEMENTS * sizeof(IsoPlacement))
 #define ISO_MSG_KEY 6u      /* ui -> parser: keysym event, encode parser-side */
 #define ISO_MSG_MOUSE 7u    /* ui -> parser: mouse event, encode parser-side */
 

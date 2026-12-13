@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <pthread.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/mman.h>
 #include <errno.h>
@@ -51,6 +52,13 @@ typedef struct IsoShimTerminal {
     size_t osc52_length;
     char *notification_text;
     size_t notification_length;
+    /* latched image event: the memfd holds payload bytes (kitty) or RGBA
+       pixels (sixel); consumed one-shot exactly like termcore's slots */
+    int image_fd;
+    uint32_t image_id;
+    uint8_t image_flags;
+    uint32_t image_width;
+    uint32_t image_height;
     /* scrollback conversion cache: cells are vended as pointers into this
        single-line buffer, refilled when the requested line changes. the
        ui consumes scrollback strictly line-by-line (copy/search/selection
@@ -112,6 +120,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
         return NULL;
     }
     pthread_mutex_init(&shim->event_lock, NULL);
+    shim->image_fd = -1;
     shim->bridge = calloc(1, sizeof(IsoInputBridge));
     if (shim->bridge == NULL || !iso_input_bridge_start(shim->bridge, &shim->client, shim)) {
         free(shim->bridge);
@@ -131,6 +140,7 @@ void term_free(TermTerminal *terminal)
 {
     if (terminal == NULL) return;
     IsoShimTerminal *shim = iso_shim(terminal);
+    if (shim->image_fd >= 0) close(shim->image_fd);
     free(shim->osc52_text);
     free(shim->notification_text);
     pthread_mutex_destroy(&shim->event_lock);
@@ -412,20 +422,54 @@ size_t term_line_copy_text(const TermTerminal *terminal, uint32_t line_index,
     return 0;
 }
 
-/* images: the pixel-data protocol is the large remaining extension.
-   placements invisible until then — honest degradation, no fakery */
-size_t term_image_placement_count(const TermTerminal *terminal) { (void)terminal; return 0; }
+/* image transport: bulk bytes arrive in a memfd passed over the control
+   channel; placements are republished per frame in the shared segment */
+size_t term_image_placement_count(const TermTerminal *terminal)
+{
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    if (shim == NULL || shim->view.client == NULL || shim->view.client->base == NULL) return 0;
+    const IsoHeader *header = (const IsoHeader *)shim->view.client->base;
+    if (header->magic != ISO_MAGIC) return 0;
+    return header->placement_count;
+}
 bool term_image_placement_at(const TermTerminal *terminal, size_t index, TermImagePlacementInfo *out)
 {
-    (void)terminal; (void)index; (void)out;
-    return false;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    if (shim == NULL || shim->view.client == NULL || shim->view.client->base == NULL || out == NULL) return false;
+    const IsoHeader *header = (const IsoHeader *)shim->view.client->base;
+    if (header->magic != ISO_MAGIC || index >= header->placement_count || index >= ISO_MAX_PLACEMENTS) return false;
+    const IsoPlacement *placements = (const IsoPlacement *)((const char *)shim->view.client->base + ISO_PLACEMENTS_OFF);
+    const IsoPlacement *source = &placements[index];
+    out->logical_row = source->logical_row;
+    out->column = source->column;
+    out->rows_span = source->rows_span;
+    out->cols_span = source->cols_span;
+    out->image_id = source->image_id;
+    out->span_pending = source->span_pending != 0;
+    return true;
 }
 bool term_image_set_span(TermTerminal *terminal, uint32_t image_id, uint16_t rows_span, uint16_t cols_span)
 {
-    (void)terminal; (void)image_id; (void)rows_span; (void)cols_span;
-    return false;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    if (shim == NULL || shim->client.control_fd < 0) return false;
+    uint8_t packet[5 + 8];
+    packet[0] = ISO_MSG_SET_SPAN;
+    uint32_t len32 = 8;
+    memcpy(packet + 1, &len32, 4);
+    memcpy(packet + 5, &image_id, 4);
+    memcpy(packet + 5 + 4, &rows_span, 2);
+    memcpy(packet + 5 + 6, &cols_span, 2);
+    ssize_t sent = send(shim->client.control_fd, packet, sizeof(packet), MSG_DONTWAIT | MSG_NOSIGNAL);
+    return sent == (ssize_t)sizeof(packet);
 }
-uint32_t term_image_event_id(const TermTerminal *terminal) { (void)terminal; return 0; }
+uint32_t term_image_event_id(const TermTerminal *terminal)
+{
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    pthread_mutex_lock((pthread_mutex_t *)&shim->event_lock);
+    uint32_t id = shim->image_fd >= 0 ? shim->image_id : 0;
+    pthread_mutex_unlock((pthread_mutex_t *)&shim->event_lock);
+    return id;
+}
 unsigned term_progress_state(const TermTerminal *terminal)
 {
     IsoShimTerminal *shim = ISO_CACHE(terminal);
@@ -442,21 +486,85 @@ unsigned term_progress_value(const TermTerminal *terminal)
     if (header->magic != ISO_MAGIC) return 0;
     return header->progress_value;
 }
-bool term_image_event_direct(const TermTerminal *terminal) { (void)terminal; return false; }
+bool term_image_event_direct(const TermTerminal *terminal)
+{
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    pthread_mutex_lock((pthread_mutex_t *)&shim->event_lock);
+    bool direct = shim->image_fd >= 0 && (shim->image_flags & 1u) != 0;
+    pthread_mutex_unlock((pthread_mutex_t *)&shim->event_lock);
+    return direct;
+}
+/* payload bytes live in the latched memfd — the file size IS the length */
+static ssize_t iso_shim_image_length(IsoShimTerminal *shim)
+{
+    if (shim->image_fd < 0) return -1;
+    struct stat st;
+    if (fstat(shim->image_fd, &st) != 0) return -1;
+    return (ssize_t)st.st_size;
+}
 size_t term_image_copy_payload(const TermTerminal *terminal, char *destination, size_t capacity)
 {
-    (void)terminal;
-    if (capacity != 0 && destination != NULL) destination[0] = '\0';
-    return 0;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    pthread_mutex_lock((pthread_mutex_t *)&shim->event_lock);
+    ssize_t length = iso_shim_image_length(shim);
+    if ((shim->image_flags & 2u) != 0) length = -1; /* sixel: pixels, not payload */
+    if (length >= 0 && destination != NULL && capacity != 0) {
+        off_t end = (off_t)length < (off_t)(capacity - 1) ? (off_t)length : (off_t)(capacity - 1);
+        ssize_t got = pread(shim->image_fd, destination, (size_t)end, 0);
+        if (got < 0) got = 0;
+        destination[got] = '\0';
+    }
+    pthread_mutex_unlock((pthread_mutex_t *)&shim->event_lock);
+    return length > 0 ? (size_t)length : 0;
 }
-size_t term_image_payload_length(const TermTerminal *terminal) { (void)terminal; return 0; }
-bool term_image_event_sixel(const TermTerminal *terminal) { (void)terminal; return false; }
+size_t term_image_payload_length(const TermTerminal *terminal)
+{
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    pthread_mutex_lock((pthread_mutex_t *)&shim->event_lock);
+    ssize_t length = iso_shim_image_length(shim);
+    if ((shim->image_flags & 2u) != 0) length = -1;
+    pthread_mutex_unlock((pthread_mutex_t *)&shim->event_lock);
+    return length > 0 ? (size_t)length : 0;
+}
+bool term_image_event_sixel(const TermTerminal *terminal)
+{
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    pthread_mutex_lock((pthread_mutex_t *)&shim->event_lock);
+    bool sixel = shim->image_fd >= 0 && (shim->image_flags & 2u) != 0;
+    pthread_mutex_unlock((pthread_mutex_t *)&shim->event_lock);
+    return sixel;
+}
 uint8_t *term_sixel_take_rgba(TermTerminal *terminal, int *width, int *height)
 {
-    (void)terminal;
+    /* ownership transfer exactly like termcore: the pixels leave the
+       terminal — a second take returns nothing */
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
     if (width != NULL) *width = 0;
     if (height != NULL) *height = 0;
-    return NULL;
+    pthread_mutex_lock(&shim->event_lock);
+    uint8_t *result = NULL;
+    if (shim->image_fd >= 0 && (shim->image_flags & 2u) != 0) {
+        ssize_t length = iso_shim_image_length(shim);
+        size_t expected = (size_t)shim->image_width * (size_t)shim->image_height * 4u;
+        if (length > 0 && (size_t)length == expected) {
+            result = malloc((size_t)length);
+            if (result != NULL) {
+                ssize_t got = pread(shim->image_fd, result, (size_t)length, 0);
+                if (got != length) {
+                    free(result);
+                    result = NULL;
+                } else {
+                    if (width != NULL) *width = (int)shim->image_width;
+                    if (height != NULL) *height = (int)shim->image_height;
+                }
+            }
+        }
+        /* consume regardless of outcome — matches termcore's destructive take */
+        close(shim->image_fd);
+        shim->image_fd = -1;
+    }
+    pthread_mutex_unlock(&shim->event_lock);
+    return result;
 }
 
 bool term_logical_row_wrapped(const TermTerminal *terminal, uint32_t row)
@@ -763,7 +871,18 @@ static void *iso_input_bridge_main(void *opaque)
             /* seqpacket: one recv is one whole message — demux by opcode.
                wakeups mirror downstream; events are latched into the shim */
             uint8_t packet[65536 + 8];
-            ssize_t got = recv(control, packet, sizeof(packet), MSG_DONTWAIT);
+            char ancillary[CMSG_SPACE(sizeof(int))];
+            struct iovec iov = {.iov_base = packet, .iov_len = sizeof(packet)};
+            struct msghdr message = {.msg_iov = &iov, .msg_iovlen = 1,
+                                     .msg_control = ancillary, .msg_controllen = sizeof(ancillary)};
+            ssize_t got = recvmsg(control, &message, MSG_DONTWAIT);
+            int attached_fd = -1;
+            if (got > 0) {
+                struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+                if (cmsg != NULL && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
+                    memcpy(&attached_fd, CMSG_DATA(cmsg), sizeof(int));
+                }
+            }
             if (got == 0) break; /* parser gone — propagate eof downstream */
             if (got >= 5) {
                 uint8_t opcode = packet[0];
@@ -810,7 +929,21 @@ static void *iso_input_bridge_main(void *opaque)
                         shim->pending_events |= TERM_EVENT_NOTIFICATION;
                         pthread_mutex_unlock(&shim->event_lock);
                     }
+                } else if (opcode == ISO_MSG_EVENT_IMAGE && length == sizeof(IsoImageEvent)) {
+                    IsoImageEvent meta;
+                    memcpy(&meta, packet + 5, sizeof(meta));
+                    pthread_mutex_lock(&shim->event_lock);
+                    if (shim->image_fd >= 0) close(shim->image_fd);
+                    shim->image_fd = attached_fd;
+                    shim->image_id = meta.image_id;
+                    shim->image_flags = meta.flags;
+                    shim->image_width = meta.width;
+                    shim->image_height = meta.height;
+                    if (attached_fd >= 0) shim->pending_events |= TERM_EVENT_IMAGE;
+                    pthread_mutex_unlock(&shim->event_lock);
+                    attached_fd = -1; /* ownership moved */
                 }
+                if (attached_fd >= 0) close(attached_fd); /* unclaimed ancillary */
             }
         }
         if ((fds[0].revents & (POLLIN | POLLHUP)) != 0) {
