@@ -3856,11 +3856,14 @@ size_t term_working_directory_copy(const TermTerminal *terminal, char *destinati
 
 size_t term_notification_copy_text(const TermTerminal *terminal, char *destination, size_t capacity)
 {
-    if (terminal == NULL || destination == NULL || capacity == 0) return 0;
+    if (terminal == NULL) return 0;
     size_t length = strlen(terminal->notification_text);
-    if (length >= capacity) length = capacity - 1u;
-    memcpy(destination, terminal->notification_text, length);
-    destination[length] = '\0';
+    if (destination != NULL && capacity != 0) {
+        size_t copy = length;
+        if (copy >= capacity) copy = capacity - 1u;
+        memcpy(destination, terminal->notification_text, copy);
+        destination[copy] = '\0';
+    }
     return length;
 }
 
