@@ -222,6 +222,8 @@ static const TermCell *iso_scrollback_row_at(const TermTerminal *terminal, uint1
     return term_scrollback_cell_at(terminal, row, column);
 }
 
+static bool colors_seeded;
+
 int main(int argc, char **argv)
 {
     /* arguments: control socket fd, shm fd, columns, rows, shell path */
@@ -318,7 +320,13 @@ int main(int argc, char **argv)
                 uint32_t length = 0;
                 memcpy(&length, packet + 1, sizeof(length));
                 if ((size_t)got != 5 + length) continue; /* malformed — drop */
-                if (opcode == ISO_MSG_INPUT) {
+                if (opcode == ISO_MSG_INITIAL_COLORS) {
+                    if (length >= 54u) {
+                        term_set_initial_colors(terminal, packet + 5, packet + 8,
+                                                (const uint8_t (*)[3])(const void *)(packet + 11));
+                        colors_seeded = true;
+                    }
+                } else if (opcode == ISO_MSG_INPUT) {
                     if (length != 0) {
                         ssize_t written = write(master, packet + 5, length);
                         (void)written;
@@ -372,6 +380,14 @@ int main(int argc, char **argv)
            describe what changed since the previous frame and drive both
            selective republishing and the transient event forwarding */
         uint32_t events = term_take_events(terminal);
+        if (colors_seeded) {
+            /* seeding changes what default-colored cells resolve to — the ui
+               must re-sync its renderer color state even though termcore
+               (correctly) treats initial colors as configuration, not an
+               event */
+            events |= TERM_EVENT_COLOR_CHANGED;
+            colors_seeded = false;
+        }
 
         /* publish the frame inside a seqlock write section */
         header->seqlock_lo++;

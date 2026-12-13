@@ -5021,10 +5021,15 @@ int niatemu_platform_run(int argc, char **argv)
     if (ui_config.shell_integration && shell_is_bash(shell) &&
         shell_integration_write_rc(g_integration_rc, sizeof(g_integration_rc))) {
         (void)snprintf(g_integration_command, sizeof(g_integration_command), "exec %s --rcfile %s", shell, g_integration_rc);
-#ifdef NIATEMU_ISOLATED
-        iso_shim_set_shell_command(g_integration_command);
-#endif
     }
+#ifdef NIATEMU_ISOLATED
+    /* tabs spawn with no explicit command — the fallback must resolve
+       exactly like the legacy broker path: the integration wrapper when
+       active, otherwise the same shell the first terminal uses (the
+       positional command or $SHELL). resolving to getenv("SHELL") here
+       would diverge whenever the positional command differs */
+    iso_shim_set_shell_command(g_integration_command[0] != '\0' ? g_integration_command : shell);
+#endif
     PosixPty pty = {.master = -1, .child = -1};
     bool initial_spawned;
     if (adopt_fd >= 0) {

@@ -922,10 +922,21 @@ const char *term_title(const TermTerminal *terminal)
 void term_set_initial_colors(TermTerminal *terminal, const uint8_t foreground[3], const uint8_t background[3],
                              const uint8_t (*palette16)[3])
 {
-    /* initial colors must reach the parser before it starts emitting
-       frames — spawn-time protocol extension; currently the parser uses
-       compiled-in defaults which match the ui defaults */
-    (void)terminal; (void)foreground; (void)background; (void)palette16;
+    /* forward the theme to the parser over the control channel — without
+       this the parser publishes termcore's compiled-in black background
+       and every default-colored cell renders black-on-black */
+    if (terminal == NULL || foreground == NULL || background == NULL) return;
+    IsoShimTerminal *shim = (IsoShimTerminal *)terminal;
+    int fd = shim->client.control_fd;
+    if (fd < 0) return;
+    uint8_t frame[5 + 6 + 48] = {0};
+    frame[0] = ISO_MSG_INITIAL_COLORS;
+    uint32_t length = 6 + 48;
+    memcpy(frame + 1, &length, sizeof(length));
+    memcpy(frame + 5, foreground, 3);
+    memcpy(frame + 8, background, 3);
+    if (palette16 != NULL) memcpy(frame + 11, palette16, 48);
+    (void)send(fd, frame, sizeof(frame), MSG_DONTWAIT | MSG_NOSIGNAL);
 }
 
 void term_copy_palette(const TermTerminal *terminal, uint8_t (*palette)[3])
