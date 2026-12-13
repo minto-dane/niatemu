@@ -103,3 +103,18 @@ the realloc path.
 repeated test runs leak parser processes (each ~19mb gc heap) — teardown
 path (term_free → iso_client_destroy) needs verification: does destroy
 reliably kill+reap the child?
+
+## update: seccomp + scrollback + selection copy (2026-12-13 late)
+- parser confined by bpf blocklist: no exec/fs/net/ptrace/modules/mount.
+  debugging required separating three independent failure modes — see
+  commit message for the inverted-jump story
+- scrollback ring published; scrollback viewing verified visually
+- selection copy transcribed from termcore — byte-identical extraction;
+  soft-wrap joins are degraded (hard newlines at wrap points) until wrap
+  flags reach the protocol
+- REMAINING protocol extensions: wrap flags (easy — one bitmask row
+  region), hyperlinks table, osc52/notification/progress events (needs
+  parser→ui event stream beyond wakeup bytes — the drain logic must
+  become real message demux first), images/sixel pixel transfer (the
+  big one), prompt marks, working directory tracking, bracketed paste
+  verification of the full key matrix against the mode replica
