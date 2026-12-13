@@ -5775,6 +5775,7 @@ int niatemu_platform_run(int argc, char **argv)
     int deferred_migration_pane = -1;
     char deferred_migration_socket[X11_DOCK_SOCKET_CAPACITY] = "";
     bool pending_close = false;
+    bool window_fullscreen_target = false;
     bool pending_new_tab = false;
     bool close_after_switch = false;
     uint16_t content_columns = cfg_initial_columns;
@@ -6788,9 +6789,25 @@ int niatemu_platform_run(int argc, char **argv)
                         ordinal++;
                     }
                 } else if (key_action == UI_ACTION_FULLSCREEN_TOGGLE) {
-                    bool fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
-                    if (!SDL_SetWindowFullscreen(window, !fullscreen)) {
+                    /* toggle the app's own target state, not the sdl flags:
+                       the wm transition is asynchronous, so the flags still
+                       describe the previous state while a transition is in
+                       flight — reading them here would re-apply the ongoing
+                       transition instead of reversing it, and a quick double
+                       toggle would end where it started but desynchronized */
+                    window_fullscreen_target = !window_fullscreen_target;
+                    if (!SDL_SetWindowFullscreen(window, window_fullscreen_target)) {
                         fprintf(stderr, "failed to toggle fullscreen: %s\n", SDL_GetError());
+                        window_fullscreen_target = !window_fullscreen_target;
+                    } else {
+                        /* the wm applies fullscreen asynchronously; without
+                           synchronization a fast second toggle can land while
+                           the first transition is still in flight and get
+                           coalesced away by the windowing layer, leaving the
+                           target state and the real state disagreed forever.
+                           the toggle is a rare deliberate action, so the few
+                           milliseconds of sync cost nothing */
+                        (void)SDL_SyncWindow(window);
                     }
                 } else if (key_action == UI_ACTION_FONT_ZOOM_IN || key_action == UI_ACTION_FONT_ZOOM_OUT ||
                            key_action == UI_ACTION_FONT_ZOOM_RESET) {
