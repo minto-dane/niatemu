@@ -173,3 +173,12 @@ placement published. sdl_platform's image pipeline runs unchanged.
 REMAINING gaps: scrollback rows lack hyperlink/grapheme string offsets,
 session restore in iso mode, release-build validation, performance
 pass on per-frame scrollback republishing
+
+## update: session restore + memory cost measurement (2026-12-14)
+- ISO_MSG_REPLAY: restore bytes feed the parser state machine directly,
+  never the pty — verified end-to-end. session restore functional
+- measured cost of isolation at idle: parser ~17MiB RSS (sparse shared
+  segment + fil-c GC runtime) + ui ~26MiB — the documented price of
+  memory-safe parsing, matching the predicted +20MiB. the segment is
+  sparse: untouched rows cost no rss, so the number grows with actual
+  terminal content, not with the layout cap
