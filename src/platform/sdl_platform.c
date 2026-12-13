@@ -1670,6 +1670,9 @@ static const HamburgerItem HAMBURGER_ITEMS[] = {
     { NULL, UI_ACTION_NONE },
     { "Settings", UI_ACTION_SETTINGS_TOGGLE },
     { "Export Scrollback", UI_ACTION_EXPORT_SCROLLBACK },
+    { NULL, UI_ACTION_NONE },
+    { "View Crash Log", UI_ACTION_CRASH_LOG_VIEW },
+    { "Erase All Data", UI_ACTION_ERASE_ALL_DATA },
 };
 
 #define HAMBURGER_COUNT (sizeof(HAMBURGER_ITEMS) / sizeof(HAMBURGER_ITEMS[0]))
@@ -6376,6 +6379,69 @@ int niatemu_platform_run(int argc, char **argv)
                             fprintf(stderr, "failed to reopen closed tab\n");
                         }
                     }
+                } else if (key_action == UI_ACTION_CRASH_LOG_VIEW) {
+                    /* open the most recent crash log in a fresh tab: the
+                       terminal itself is the viewer, so no external tool
+                       is needed and the log cannot be missed */
+                    const char *state_home = getenv("XDG_STATE_HOME");
+                    char view_command[4608];
+                    /* the spawn path already wraps the command in sh -c,
+                       so pass the pipeline directly */
+                    if (state_home != NULL && state_home[0] != '\0') {
+                        snprintf(view_command, sizeof(view_command),
+                                 "cat \"%s/niatemu/crashes/last-crash.log\" 2>/dev/null || echo \"no crash log recorded\"; echo; echo \"(crash log directory: %s/niatemu/crashes)\"; exec sh",
+                                 state_home, state_home);
+                    } else {
+                        snprintf(view_command, sizeof(view_command),
+                                 "cat \"$HOME/.local/state/niatemu/crashes/last-crash.log\" 2>/dev/null || echo \"no crash log recorded\"; echo; echo \"(crash log directory: $HOME/.local/state/niatemu/crashes)\"; exec sh");
+                    }
+                    TermConfig tab_config = config;
+                    tab_config.columns = content_columns;
+                    tab_config.rows = content_rows;
+                    unsigned slot = 0;
+                    if (!create_new_tab_session(sessions, tabs, &tab_config, &ui_config,
+                                                &session_broker, &pty_hub, NULL, view_command, &slot)) {
+                        fprintf(stderr, "failed to open crash log tab\n");
+                    } else {
+                        pending_switch = (int)slot;
+                    }
+                } else if (key_action == UI_ACTION_ERASE_ALL_DATA) {
+                    /* user-requested total data wipe: crash logs, saved
+                       sessions, scrollback history — everything niatemu
+                       persists. files in use by this running instance are
+                       unlinked too; the kernel keeps the open copies alive
+                       and they vanish on close, so nothing breaks */
+                    char state_dir[4096];
+                    const char *state_home = getenv("XDG_STATE_HOME");
+                    if (state_home != NULL && state_home[0] != '\0') {
+                        snprintf(state_dir, sizeof(state_dir), "%s/niatemu", state_home);
+                    } else {
+                        const char *home = getenv("HOME");
+                        snprintf(state_dir, sizeof(state_dir), "%s/.local/state/niatemu",
+                                 home != NULL ? home : "");
+                    }
+                    char path[4352];
+                    snprintf(path, sizeof(path), "%s/crashes", state_dir);
+                    DIR *crash_dir = opendir(path);
+                    if (crash_dir != NULL) {
+                        struct dirent *entry;
+                        while ((entry = readdir(crash_dir)) != NULL) {
+                            if (entry->d_name[0] == '.') continue;
+                            char victim[4608];
+                            snprintf(victim, sizeof(victim), "%s/crashes/%s", state_dir, entry->d_name);
+                            (void)unlink(victim);
+                        }
+                        closedir(crash_dir);
+                    }
+                    snprintf(path, sizeof(path), "%s/session", state_dir);
+                    (void)unlink(path);
+                    snprintf(path, sizeof(path), "%s/workspace", state_dir);
+                    (void)unlink(path);
+                    if (ui_config.history_file[0] != '\0') {
+                        (void)unlink(ui_config.history_file);
+                    }
+                    fprintf(stderr, "niatemu: all crash logs, sessions and history erased\n");
+                    dirty = true;
                 } else if (key_action == UI_ACTION_TAB_RENAME) {
                     unsigned tab_index = active_tab_index(sessions, active_index);
                     tab_rename.active = true;

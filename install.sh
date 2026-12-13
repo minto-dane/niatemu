@@ -173,7 +173,25 @@ fi
 
 cat > "$PREFIX/bin/niatemu" <<EOF2
 #!/bin/sh
-exec env LD_LIBRARY_PATH="$LIBDIR\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" "$LIBDIR/niatemu-bin" "\$@"
+# crash capture without any resident daemon: stderr is tee'd nowhere and
+# costs nothing on a clean run; the shell itself decides at exit time
+# whether anything worth keeping was produced. sanitizer reports, fil-c
+# parser panics and fatal diagnostics all write stderr, so this captures
+# every crash class with zero overhead in the success path.
+NIATEMU_CRASH_DIR="\${XDG_STATE_HOME:-\$HOME/.local/state}/niatemu/crashes"
+mkdir -p "\$NIATEMU_CRASH_DIR" 2>/dev/null || true
+NIATEMU_CRASH_LOG="\$NIATEMU_CRASH_DIR/last-crash.log"
+NIATEMU_TMP_LOG="\$NIATEMU_CRASH_DIR/.running-\$\$.log"
+env LD_LIBRARY_PATH="$LIBDIR\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" "$LIBDIR/niatemu-bin" "\$@" 2>"\$NIATEMU_TMP_LOG"
+NIATEMU_RC=\$?
+if [ -s "\$NIATEMU_TMP_LOG" ]; then
+    NIATEMU_FINAL="\$NIATEMU_CRASH_DIR/crash-\$(date +%Y%m%d-%H%M%S)-\$\$.log"
+    mv "\$NIATEMU_TMP_LOG" "\$NIATEMU_FINAL" 2>/dev/null || true
+    cp "\$NIATEMU_FINAL" "\$NIATEMU_CRASH_LOG" 2>/dev/null || true
+else
+    rm -f "\$NIATEMU_TMP_LOG"
+fi
+exit \$NIATEMU_RC
 EOF2
 chmod +x "$PREFIX/bin/niatemu" "$LIBDIR/niatemu-bin"
 

@@ -9,7 +9,15 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: amd64
+          - runner: ubuntu-22.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -28,7 +36,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps
-          key: deps-${{ runner.os }}-${{ hashFiles('tools/build-deps.sh') }}-v1
+          key: deps-${{ matrix.arch }}-${{ runner.os }}-${{ hashFiles('tools/build-deps.sh') }}-v1
 
       - name: build vendored dependencies
         run: tools/build-deps.sh
@@ -38,7 +46,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps/filc-toolchain
-          key: filc-0.687-linux-x86_64-v1
+          key: filc-0.687-linux-${{ matrix.arch }}-v1
 
       - name: install fil-c toolchain
         if: steps.filc-cache.outputs.cache-hit != 'true'
@@ -47,8 +55,13 @@ jobs:
           # meson silently falls back and the release would ship the
           # non-isolated binary — so a download or hash failure here must
           # fail the release, not degrade it
-          wget -q https://github.com/pizlonator/fil-c/releases/download/v0.687/filc-0.687-linux-x86_64.tar.xz -O /tmp/filc.tar.xz
-          echo "aab538401f78a47ab261ee79afed8c6b99e1d4848e263ae159a75b03c1288da1  /tmp/filc.tar.xz" | sha256sum -c -
+          if [ "${{ matrix.arch }}" = arm64 ]; then
+            wget -q https://github.com/pizlonator/fil-c/releases/download/v0.687/filc-0.687-linux-aarch64.tar.xz -O /tmp/filc.tar.xz
+            echo "FILC_AARCH64_SHA256_PLACEHOLDER  /tmp/filc.tar.xz" | sha256sum -c - || { echo "::error::aarch64 fil-c hash pin not yet established — see tools/build-deps.sh"; exit 1; }
+          else
+            wget -q https://github.com/pizlonator/fil-c/releases/download/v0.687/filc-0.687-linux-x86_64.tar.xz -O /tmp/filc.tar.xz
+            echo "aab538401f78a47ab261ee79afed8c6b99e1d4848e263ae159a75b03c1288da1  /tmp/filc.tar.xz" | sha256sum -c -
+          fi
           mkdir -p .deps/filc-toolchain
           tar -xJf /tmp/filc.tar.xz -C .deps/filc-toolchain --strip-components=1
           cd .deps/filc-toolchain && sh setup.sh >/dev/null 2>&1 || true
@@ -83,7 +96,7 @@ jobs:
 
       - name: test deb in debian 13 container
         run: |
-          DEB=niatemu_${GITHUB_REF_NAME#v}_amd64.deb
+          DEB=niatemu_${GITHUB_REF_NAME#v}_${{ matrix.arch }}.deb
           docker run --rm -v "$PWD:/src:ro" debian:trixie sh -c "
             apt-get update -qq >/dev/null 2>&1
             apt-get install -y /src/$DEB >/dev/null 2>&1
@@ -93,7 +106,7 @@ jobs:
       - name: create github release
         uses: softprops/action-gh-release@v2
         with:
-          files: niatemu_*_amd64.deb
+          files: niatemu_*_${{ matrix.arch }}.deb
           generate_release_notes: true
 
       - name: update apt repository

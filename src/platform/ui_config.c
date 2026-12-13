@@ -233,6 +233,8 @@ static bool parse_action(const char *text, UiAction *action)
         {"resize_pane_taller", UI_ACTION_RESIZE_PANE_TALLER},
         {"resize_pane_shorter", UI_ACTION_RESIZE_PANE_SHORTER},
         {"new_window", UI_ACTION_NEW_WINDOW},
+        {"crash_log_view", UI_ACTION_CRASH_LOG_VIEW},
+        {"erase_all_data", UI_ACTION_ERASE_ALL_DATA},
         {"unicode_input", UI_ACTION_UNICODE_INPUT},
         {"zoom_toggle", UI_ACTION_ZOOM_TOGGLE},
         /* binding a key to none unbinds it: the entry still shadows the

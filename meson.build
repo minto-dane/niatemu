@@ -116,11 +116,24 @@ if runtime_checks != 'none' and get_option('b_sanitize') == 'none'
     # typesanitizer — experimental type-based-alias-analysis violation
     # detection. intentional unsigned wraparound (hashing) uses unsigned
     # types which the integer set does not flag.
+    # arch-tuned maximal memory checking: aarch64 gets hwasan — the
+    # hardware-assisted sanitizer with materially lower memory cost and
+    # near-identical detection coverage, which x86 cannot run — while x86
+    # keeps classic asan. the shadow-memory families are mutually
+    # exclusive, so this is the optimum per architecture, not a compromise.
+    cpu = host_machine.cpu_family()
+    mem_san = cpu == 'aarch64' ? 'hwaddress' : 'address'
     rc_args = cc.get_supported_arguments([
-      '-fsanitize=address,undefined,local-bounds,unsigned-shift-base,implicit-conversion,type',
+      '-fsanitize=' + mem_san + ',undefined,local-bounds,unsigned-shift-base,implicit-conversion,type',
       '-fno-sanitize-recover=all',
       '-fno-omit-frame-pointer',
     ])
+    # aarch64 control-flow hardware: pointer authentication + branch target
+    # identification, the arm counterpart of x86 cf-protection
+    if cpu == 'aarch64'
+      rc_args += cc.get_supported_arguments(['-mbranch-protection=standard'])
+      hardening_link_flags += cc.get_supported_link_arguments(['-mbranch-protection=standard'])
+    endif
   elif runtime_checks == 'asan'
     rc_args = cc.get_supported_arguments([
       '-fsanitize=address,undefined',

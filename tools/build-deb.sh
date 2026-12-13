@@ -17,19 +17,43 @@ mkdir -p "$STAGE/opt/niatemu" "$STAGE/usr/bin" \
          "$STAGE/DEBIAN"
 
 cp "$SRC_PREFIX"/lib/niatemu/* "$STAGE/opt/niatemu/"
+
+# the fil-c parser interpreter was rewritten by install.sh to point inside
+# the *install prefix* — but the deb relocates the tree to /opt/niatemu, so
+# the interpreter and rpath must be rewritten again for the final location,
+# or the parser would only run on the build machine. failure is fatal: a
+# deb whose memory-safe parser cannot start silently degrades to nothing.
+ARCH=$(dpkg --print-architecture 2>/dev/null || echo amd64)
+if [ -f "$STAGE/opt/niatemu/niatemu-parser" ]; then
+    patchelf --set-interpreter /opt/niatemu/fil-rt/ld-fil1-x86_64.so              --set-rpath /opt/niatemu/fil-rt              "$STAGE/opt/niatemu/niatemu-parser"
+fi
 # libdecor loads its GTK plugin by preference when present: the GTK stack
 # costs tens of megabytes of RSS and performs runtime file IO that crashes
 # under the seccomp sandbox. Point libdecor at a directory containing only
 # the cairo plugin (a symlink, resolved against the target system's own
 # plugin so ABI always matches) so decorations stay cheap and sandbox-safe.
 mkdir -p "$STAGE/opt/niatemu/libdecor-plugins"
-ln -s /usr/lib/x86_64-linux-gnu/libdecor/plugins-1/libdecor-cairo.so \
+MULTIARCH=$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || echo x86_64-linux-gnu)
+ln -s /usr/lib/$MULTIARCH/libdecor/plugins-1/libdecor-cairo.so \
     "$STAGE/opt/niatemu/libdecor-plugins/libdecor-cairo.so"
 cat > "$STAGE/usr/bin/niatemu" <<'EOF2'
 #!/bin/sh
-exec env LD_LIBRARY_PATH="/opt/niatemu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+# zero-daemon crash capture — see install.sh for the rationale
+NIATEMU_CRASH_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/niatemu/crashes"
+mkdir -p "$NIATEMU_CRASH_DIR" 2>/dev/null || true
+NIATEMU_TMP_LOG="$NIATEMU_CRASH_DIR/.running-$$.log"
+env LD_LIBRARY_PATH="/opt/niatemu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     LIBDECOR_PLUGIN_DIR=/opt/niatemu/libdecor-plugins \
-    /opt/niatemu/niatemu-bin "$@"
+    /opt/niatemu/niatemu-bin "$@" 2>"$NIATEMU_TMP_LOG"
+NIATEMU_RC=$?
+if [ -s "$NIATEMU_TMP_LOG" ]; then
+    NIATEMU_FINAL="$NIATEMU_CRASH_DIR/crash-$(date +%Y%m%d-%H%M%S)-$$.log"
+    mv "$NIATEMU_TMP_LOG" "$NIATEMU_FINAL" 2>/dev/null || true
+    cp "$NIATEMU_FINAL" "$NIATEMU_CRASH_DIR/last-crash.log" 2>/dev/null || true
+else
+    rm -f "$NIATEMU_TMP_LOG"
+fi
+exit $NIATEMU_RC
 EOF2
 chmod 755 "$STAGE/usr/bin/niatemu" "$STAGE/opt/niatemu/niatemu-bin"
 cp "$SRC_PREFIX/share/icons/hicolor/256x256/apps/niatemu.png" \
@@ -43,7 +67,7 @@ Package: niatemu
 Version: $VERSION
 Section: x11
 Priority: optional
-Architecture: amd64
+Architecture: $ARCH
 Installed-Size: $INSTALLED_SIZE
 Maintainer: niatemu contributors
 Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
@@ -54,6 +78,6 @@ Description: low-memory security-hardened terminal emulator
  parsing. Memory footprint is a fraction of GPU terminal emulators.
 EOF2
 
-OUT="$ROOT/niatemu_${VERSION}_amd64.deb"
+OUT="$ROOT/niatemu_${VERSION}_${ARCH}.deb"
 dpkg-deb --build --root-owner-group "$STAGE" "$OUT"
 echo "built: $OUT"
