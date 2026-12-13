@@ -129,7 +129,11 @@ static bool receive_fd(int socket, int *fd, void *bytes, size_t length)
     message.msg_controllen = sizeof(control);
     ssize_t received;
     do {
+        #ifdef MSG_CMSG_CLOEXEC
+        received = recvmsg(socket, &message, MSG_CMSG_CLOEXEC);
+#else
         received = recvmsg(socket, &message, 0);
+#endif
     } while (received < 0 && errno == EINTR);
     if (received != (ssize_t)length) return false;
     struct cmsghdr *header = CMSG_FIRSTHDR(&message);
@@ -230,7 +234,11 @@ static bool read_request_maybe_fd(int socket, SessionBrokerRequest *request, int
     message.msg_controllen = sizeof(control);
     ssize_t received;
     do {
+        #ifdef MSG_CMSG_CLOEXEC
+        received = recvmsg(socket, &message, MSG_CMSG_CLOEXEC);
+#else
         received = recvmsg(socket, &message, 0);
+#endif
     } while (received < 0 && errno == EINTR);
     if (received != (ssize_t)sizeof(*request)) return false;
     *fd_out = -1;
@@ -244,6 +252,13 @@ static bool read_request_maybe_fd(int socket, SessionBrokerRequest *request, int
 
 static void broker_loop(int socket, const char *shell)
 {
+    /* the broker forks window/shell children and never waitpid()s them —
+       without SA_NOCLDWAIT they accumulate as zombies for the broker's
+       lifetime (the audit's S-9) */
+    struct sigaction reap = {0};
+    reap.sa_handler = SIG_IGN;
+    reap.sa_flags = SA_NOCLDWAIT;
+    (void)sigaction(SIGCHLD, &reap, NULL);
     /* window spawning must only ever re-exec niatemu itself. the socket is
        reachable by any same-uid process, and the terminal-side client is a
        seccomp-confined process for which this broker is the only exec

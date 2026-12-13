@@ -1,5 +1,7 @@
+#define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 
+#include <fcntl.h>
 #include "platform/url_broker.h"
 
 #include <errno.h>
@@ -92,7 +94,11 @@ void url_broker_init(UrlBroker *broker)
 bool url_broker_start(UrlBroker *broker)
 {
     int fds[2];
+    #ifdef __linux__
+    if (pipe2(fds, O_CLOEXEC) != 0) {
+#else
     if (pipe(fds) != 0) {
+#endif
         return false;
     }
     (void)signal(SIGPIPE, SIG_IGN);

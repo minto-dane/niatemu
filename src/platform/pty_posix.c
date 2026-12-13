@@ -43,6 +43,7 @@ bool posix_pty_spawn_cwd(PosixPty *pty, const char *shell, uint16_t columns, uin
         _exit(127);
     }
 
+    (void)fcntl(pty->master, F_SETFD, FD_CLOEXEC);
     int flags = fcntl(pty->master, F_GETFL, 0);
     if (flags >= 0) {
         (void)fcntl(pty->master, F_SETFL, flags | O_NONBLOCK);
@@ -70,6 +71,7 @@ bool posix_pty_spawn_command(PosixPty *pty, const char *command, uint16_t column
         execlp("/bin/sh", "sh", "-c", command != NULL ? command : "cat", (char *)NULL);
         _exit(127);
     }
+    (void)fcntl(pty->master, F_SETFD, FD_CLOEXEC);
     int flags = fcntl(pty->master, F_GETFL, 0);
     if (flags >= 0) (void)fcntl(pty->master, F_SETFL, flags | O_NONBLOCK);
     pty->child = child;

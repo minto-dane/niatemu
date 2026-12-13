@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 
 #include "platform/control_server.h"
@@ -73,7 +74,12 @@ static void *control_server_main(void *argument)
             break;
         }
         if (result == 0 || (descriptor.revents & POLLIN) == 0) continue;
+        #ifdef __linux__
+        int connection = accept4(server->listener, NULL, NULL, SOCK_CLOEXEC);
+#else
         int connection = accept(server->listener, NULL, NULL);
+        if (connection >= 0) (void)fcntl(connection, F_SETFD, FD_CLOEXEC);
+#endif
         if (connection < 0) continue;
 
         /* the first byte decides the framing: 'A' is a binary adopt request
@@ -89,7 +95,11 @@ static void *control_server_main(void *argument)
             message.msg_iovlen = 1;
             message.msg_control = control_buf;
             message.msg_controllen = sizeof(control_buf);
+            #ifdef MSG_CMSG_CLOEXEC
+            ssize_t received = recvmsg(connection, &message, MSG_CMSG_CLOEXEC);
+#else
             ssize_t received = recvmsg(connection, &message, 0);
+#endif
             if (received == 1 && first == 'A') {
                 int passed[2] = {-1, -1};
                 unsigned found = 0;
@@ -214,7 +224,13 @@ bool control_server_start(ControlServer *server, const char *explicit_socket_pat
                               directory, (long)getpid());
         if (length < 0 || (size_t)length >= sizeof(server->socket_path)) return false;
     }
+    #ifdef SOCK_CLOEXEC
+    if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, server->pipefd) != 0) return false;
+#else
     if (socketpair(AF_UNIX, SOCK_DGRAM, 0, server->pipefd) != 0) return false;
+    (void)fcntl(server->pipefd[0], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(server->pipefd[1], F_SETFD, FD_CLOEXEC);
+#endif
     if (!make_nonblocking(server->pipefd[0])) goto failure;
     server->listener = socket(AF_UNIX, SOCK_STREAM, 0);
     if (server->listener < 0) goto failure;

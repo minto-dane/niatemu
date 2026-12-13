@@ -206,7 +206,6 @@ m_dep = cc.find_library('m', required: false)
     'src/platform/ui_config.c',
     'src/platform/ui_strings.c',
     'src/platform/url_broker.c',
-    'src/platform/file_broker.c',
     'src/platform/image_child.c',
     'src/platform/workspace.c',
     'src/platform/x11_dock.c',

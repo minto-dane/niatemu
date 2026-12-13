@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 
 #include "platform/pty_hub.h"
@@ -6,6 +7,7 @@
 #include <poll.h>
 #include <string.h>
 #include <time.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 static void hub_notify_slot(PtyHub *hub, PtyHubSlot *slot)
@@ -141,7 +143,15 @@ bool pty_hub_start(PtyHub *hub, PtyHubWake wake, void *wake_userdata)
     hub->wake_userdata = wake_userdata;
     atomic_init(&hub->running, true);
     atomic_init(&hub->deactivate_epoch, 0);
+    #ifdef __linux__
+    if (pipe2(hub->wake_pipe, O_CLOEXEC) != 0 || pipe2(hub->ack_pipe, O_CLOEXEC) != 0) {
+#else
     if (pipe(hub->wake_pipe) != 0 || pipe(hub->ack_pipe) != 0) {
+#endif
+    (void)fcntl(hub->wake_pipe[0], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(hub->wake_pipe[1], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(hub->ack_pipe[0], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(hub->ack_pipe[1], F_SETFD, FD_CLOEXEC);
         atomic_store(&hub->running, false);
         if (hub->wake_pipe[0] >= 0) close(hub->wake_pipe[0]);
         if (hub->wake_pipe[1] >= 0) close(hub->wake_pipe[1]);

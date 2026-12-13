@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include "platform/sandbox.h"
 
 #include <stdlib.h>
@@ -350,6 +351,10 @@ SandboxResult platform_sandbox_enter(void)
 {
     const char *disabled = getenv("NIATEMU_DISABLE_SANDBOX");
     if (disabled != NULL && disabled[0] != '\0' && disabled[0] != '0') {
+        /* fail-open must never be silent: a terminal processing untrusted
+           output without its syscall filter is a materially different
+           security posture than the documented one */
+        fprintf(stderr, "niatemu: WARNING: sandbox disabled by NIATEMU_DISABLE_SANDBOX — terminal output is processed without syscall filtering\n");
         return SANDBOX_DISABLED;
     }
 #if defined(__linux__)
