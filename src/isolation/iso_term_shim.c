@@ -515,12 +515,17 @@ const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t l
     return &shim->scrollback_line[column];
 }
 
+static size_t iso_copy_range(const TermTerminal *terminal, uint32_t, uint16_t, uint32_t, uint16_t, bool, uint8_t *, size_t);
 size_t term_line_copy_text(const TermTerminal *terminal, uint32_t line_index,
                             uint8_t *destination, size_t capacity)
 {
-    (void)terminal; (void)line_index;
-    if (capacity != 0 && destination != NULL) destination[0] = '\0';
-    return 0;
+    /* one logical line, full width, trailing blanks trimmed — exactly what
+       iso_copy_range produces for a single-row stream copy */
+    if (terminal == NULL) return 0;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    if (shim == NULL) return 0;
+    return iso_copy_range(terminal, line_index, 0, line_index, (uint16_t)(shim->view.columns - 1),
+                          false, destination, capacity);
 }
 
 /* image transport: bulk bytes arrive in a memfd passed over the control
