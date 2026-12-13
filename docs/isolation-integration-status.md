@@ -83,3 +83,23 @@ long-term this becomes the only binary once feature parity is reached.
    the fixed segment size caps growth — choose: over-allocate max
    geometry at spawn (simple, memory cost per user policy acceptable)
    or respawn protocol
+
+## update: first working session (2026-12-13)
+startup crash root-caused: shim violated the never-null term_title
+contract. fixed. VERIFIED WORKING END-TO-END: shell prompt renders,
+keyboard input round-trips through the bridge (echo test visible in
+frames), tab strip + title tracking live.
+
+### known visible bug: horizontal displacement artifact
+glyphs land at wrong x positions after window geometry differs from the
+parser's spawn geometry — suspect columns/stride desync between the
+spawn-time segment sizing, the resize protocol path, and the shadow
+geometry cache in iso_view_refresh. investigate: does iso_client_resize
+reach the parser; does the segment cap reject the resize (spawn size
+fixed!); does state->columns track header->columns correctly through
+the realloc path.
+
+### process hygiene note
+repeated test runs leak parser processes (each ~19mb gc heap) — teardown
+path (term_free → iso_client_destroy) needs verification: does destroy
+reliably kill+reap the child?
