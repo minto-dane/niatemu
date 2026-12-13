@@ -1128,8 +1128,6 @@ static void *iso_mux_main(void *opaque)
             if ((pair_revents & (POLLIN | POLLHUP)) != 0) {
                 ssize_t got = read(bridge->pair_fd, buffer, sizeof(buffer));
                 if (got > 0) {
-                    static unsigned fwd = 0;
-                    if (fwd < 40) { fwd++; fprintf(stderr, "muxfwd %zd %02x\n", got, buffer[0]); }
                     (void)iso_client_input(bridge->client, buffer, (size_t)got);
                 }
             }

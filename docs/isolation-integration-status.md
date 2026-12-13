@@ -232,3 +232,26 @@ through a self-pipe. alternative considered and rejected: allowing clone
 in the sandbox (would defeat the fork restriction — the exact primitive
 the sandbox exists to deny). alternative 2: hub-direct polling — requires
 reframing the input path, larger change.
+
+## debugging state part 4 (2026-12-14) — wakeup loop fixed, tab2 black-screen OPEN
+FIXED AND PUSHED: the multi-khz frame spin — mirrored wakeup bytes were
+pumped by read_hub_stream into term_write → ISO_MSG_REPLAY → parser →
+republish → wakeup — infinite feedback loop plus control-byte injection
+into terminal state. read_hub_stream now discards hub bytes entirely in
+the isolated build. idle frame rate verified 0fps.
+VERIFIED WORKING post-fix: gui_scrollback_pager, gui_tabs on legacy,
+mux input forwarding for both tabs (keystrokes reach mux and forward),
+event flow both directions (wakeup mirrors + ISO_MSG_EVENT_STATE masks
+6/22 observed arriving), parser2 publishes correct cells + titles into
+its memfd (verified by direct /proc/pid/fd reads: row0 contains the
+shell prompt), window title updates for tab2 on switch.
+OPEN BUG: second tab renders completely black despite all of the above
+— the shim/renderer path for the second terminal never paints cells.
+printf titles set in tab2 do not take effect either (window title falls
+back to cwd-derived form). input forwarding is confirmed at the mux but
+unverified end-to-end at the shell — one untested hypothesis: focus/
+activation routing sends keystrokes to tab1's session. another: the
+view shadow-copy path for the adopted (broker-spawned) memfd mapping
+differs from the direct-spawned first terminal. debug prints were left
+out of the committed tree; reproduce with xdotool type into a
+ctrl+shift+t tab on Xvfb :77.
