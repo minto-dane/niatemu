@@ -133,7 +133,7 @@ try:
 finally:
     subprocess.run(["pkill", "-f", "sleep 9871"], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.run(["pkill", "-x", "niatemu"], check=False,
+    subprocess.run(["pkill", "-x", application.name], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         process.terminate()
