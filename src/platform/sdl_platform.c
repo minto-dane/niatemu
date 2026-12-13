@@ -4279,20 +4279,25 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             bool hot = g_winbtn_hover == (int)which;
             if (hot) {
                 if (which == WINBTN_CLOSE) {
-                    term_renderer_fill_rounded_rect(renderer, bx + 2, tab_row_y + 2, bw - 4,
-                                                    cell_height - 2, 5, 200, 74, 68, 255);
+                    term_renderer_fill_rounded_rect(renderer, bx + 2, tab_row_y + 3, bw - 4,
+                                                    strip_h - 5, 5, 200, 74, 68, 255);
                 } else {
-                    term_renderer_fill_rounded_rect(renderer, bx + 2, tab_row_y + 2, bw - 4,
-                                                    cell_height - 2, 5, CHROME_TAB_HOVER_BG, 255);
+                    term_renderer_fill_rounded_rect(renderer, bx + 2, tab_row_y + 3, bw - 4,
+                                                    strip_h - 5, 5, CHROME_TAB_HOVER_BG, 255);
                 }
             }
             uint8_t cr = g_chrome.icon[0], cg = g_chrome.icon[1], cb = g_chrome.icon[2];
             if (hot && which == WINBTN_CLOSE) { cr = 255; cg = 240; cb = 238; }
+            /* geometry is centered in the full strip height, not the text
+               cell height — the strip is 1.5 cells tall and centering on
+               cell_height left the glyphs floating in the upper two
+               thirds. glyph size is half the strip height so the controls
+               read as first-class buttons rather than faint marks */
             int cx = bx + bw / 2;
-            int cy = tab_row_y + cell_height / 2;
-            int s = cell_height * 2 / 5;
-            if (s < 6) s = 6;
-            int thick = cell_height / 9;
+            int cy = tab_row_y + strip_h / 2;
+            int s = strip_h / 2;
+            if (s < 8) s = 8;
+            int thick = strip_h / 10;
             if (thick < 2) thick = 2;
             if (which == WINBTN_MIN) {
                 term_renderer_blend_rect(renderer, cx - s / 2, cy + s / 3, s, thick, cr, cg, cb, 255);
@@ -4304,12 +4309,16 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                 term_renderer_blend_rect(renderer, x0, y0, thick, s, cr, cg, cb, 255);
                 term_renderer_blend_rect(renderer, x0 + s - thick, y0, thick, s, cr, cg, cb, 255);
             } else {
-                /* close glyph rendered as text: the multiplication sign is a
-                   proper antialiased vector in the ui font, far cleaner than
-                   any stepwise pixel diagonal */
-                int text_y3 = tab_row_y + 1 + (cell_height - term_renderer_cell_height(renderer)) / 2;
-                term_renderer_draw_text(renderer, cx - term_renderer_cell_width(renderer) / 2,
-                                        text_y3 + 1, "\xc3\x97", cr, cg, cb);
+                /* close glyph: two diagonal strokes with the same weight as
+                   the other controls. a text multiply sign renders at text
+                   size — visibly smaller and thinner than its neighbors,
+                   and its ink depends on the ui font's glyph coverage */
+                int x0 = cx - s / 2;
+                int y0 = cy - s / 2;
+                for (int i = 0; i < s; i++) {
+                    term_renderer_blend_rect(renderer, x0 + i, y0 + i, thick, thick, cr, cg, cb, 255);
+                    term_renderer_blend_rect(renderer, x0 + s - thick - i, y0 + i, thick, thick, cr, cg, cb, 255);
+                }
             }
         }
     }
@@ -4394,8 +4403,25 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             } else {
                 vr = g_chrome.text_primary[0]; vg = g_chrome.text_primary[1]; vb = g_chrome.text_primary[2];
             }
-            term_renderer_draw_text(renderer, menu_x + menu_width - value_width - 20, text_y, value,
-                                    vr, vg, vb);
+            if (settings_entry_choice_count(index) == 0) {
+                /* numeric entries: explicit −/+ steppers at the row's right
+                   end. plain row clicks only ever cycle forward, which made
+                   decreasing a value impossible by mouse alone */
+                int plus_x = menu_x + menu_width - 12 - cell_width;
+                int minus_x = plus_x - cell_width - 6;
+                int value_x = minus_x - 8 - value_width;
+                uint8_t sr = g_chrome.text_secondary[0], sg = g_chrome.text_secondary[1],
+                        sb = g_chrome.text_secondary[2];
+                if (selected) {
+                    sr = g_chrome.accent_text[0]; sg = g_chrome.accent_text[1]; sb = g_chrome.accent_text[2];
+                }
+                term_renderer_draw_text(renderer, value_x, text_y, value, vr, vg, vb);
+                term_renderer_draw_text(renderer, minus_x, text_y, "\xe2\x88\x92", sr, sg, sb);
+                term_renderer_draw_text(renderer, plus_x, text_y, "+", sr, sg, sb);
+            } else {
+                term_renderer_draw_text(renderer, menu_x + menu_width - value_width - 20, text_y, value,
+                                        vr, vg, vb);
+            }
             /* expandable entries carry a disclosure marker */
             if (settings_entry_choice_count(index) != 0) {
                 bool open = settings->expanded == (int)index;
@@ -6403,11 +6429,21 @@ int niatemu_platform_run(int argc, char **argv)
                                 settings_overlay.expanded = (int)row;
                                 int cur = settings_entry_current_choice(&ui_config, row);
                                 settings_overlay.expanded_hover = cur >= 0 ? (unsigned)cur : 0u;
-                            } else if (settings_cycle_entry(&ui_config, row, true)) {
-                                apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
-                                                &content_columns, &content_rows, ui_config.font_size);
-                                g_pad_x = ui_config.window_padding_x;
-                                g_pad_y = ui_config.window_padding_y;
+                            } else {
+                                /* stepper hit zones mirror the row rendering:
+                                   '+' at the right edge, '−' one cell left of
+                                   it; anywhere else on the row cycles forward
+                                   as before */
+                                int cell_w2 = term_renderer_cell_width(renderer);
+                                int plus_x = mx + mw - 12 - cell_w2;
+                                int minus_x = plus_x - cell_w2 - 6;
+                                bool forward = cx < minus_x - 4 || cx >= plus_x - 4;
+                                if (settings_cycle_entry(&ui_config, row, forward)) {
+                                    apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
+                                                    &content_columns, &content_rows, ui_config.font_size);
+                                    g_pad_x = ui_config.window_padding_x;
+                                    g_pad_y = ui_config.window_padding_y;
+                                }
                             }
                         }
                     } else if (cx < mx || cx >= mx + mw || cy < my || cy >= my + th) {

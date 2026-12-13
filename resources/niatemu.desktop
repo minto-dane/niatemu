@@ -8,3 +8,4 @@ Terminal=false
 Categories=System;TerminalEmulator;
 Keywords=terminal;emulator;shell;
 StartupNotify=true
+StartupWMClass=niatemu

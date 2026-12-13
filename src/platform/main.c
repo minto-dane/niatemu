@@ -11,6 +11,11 @@ int main(int argc, char **argv)
         image_decoder_helper_main(atoi(argv[2]), atoi(argv[3]));
         return 1;
     }
+    /* the installed binary is niatemu-bin behind a library-path wrapper, so
+       the kernel comm would otherwise be "niatemu-bin" in system monitors
+       and task managers. rename to the product name — cosmetic only, no
+       security surface (comm is writable by the process itself regardless) */
+    (void)prctl(PR_SET_NAME, "niatemu", 0, 0, 0);
     /* diagnostic escape hatch for memory analysis: profiling tools read
        /proc/pid/smaps through ptrace access checks, which the non-dumpable
        flag blocks. the opt-in env var is checked before any state exists,
