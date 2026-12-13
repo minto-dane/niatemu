@@ -5934,6 +5934,10 @@ int niatemu_platform_run(int argc, char **argv)
             } else if (event.type == SDL_EVENT_TEXT_EDITING_CANDIDATES) {
                 ime.candidate_count = 0;
                 int count = event.edit_candidates.num_candidates;
+                /* defensive: SDL contracts say non-negative, but a negative
+                   value would convert to a huge size_t below and the render
+                   loop would read far out of bounds — clamp both ends */
+                if (count < 0) count = 0;
                 if (count > (int)IME_MAX_CANDIDATES) count = (int)IME_MAX_CANDIDATES;
                 for (int i = 0; i < count; i++) {
                     const char *candidate = event.edit_candidates.candidates != NULL ? event.edit_candidates.candidates[i] : NULL;

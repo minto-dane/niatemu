@@ -266,10 +266,10 @@ typedef struct TermReflowRow {
     uint8_t wrapped;
 } TermReflowRow;
 
-static void reflow_snapshot_free(TermTerminal *terminal, TermReflowRow *rows, uint16_t count)
+static void reflow_snapshot_free(TermTerminal *terminal, TermReflowRow *rows, uint32_t count)
 {
     if (rows == NULL) return;
-    for (uint16_t row = 0; row < count; row++) {
+    for (uint32_t row = 0; row < count; row++) {
         for (uint16_t column = 0; column < rows[row].width; column++) {
             terminal_cell_unref(terminal, rows[row].cells[column]);
         }
@@ -278,16 +278,19 @@ static void reflow_snapshot_free(TermTerminal *terminal, TermReflowRow *rows, ui
     free(rows);
 }
 
-static TermReflowRow *reflow_snapshot_normal(TermTerminal *terminal, uint16_t *count_out)
+static TermReflowRow *reflow_snapshot_normal(TermTerminal *terminal, uint32_t *count_out)
 {
-    uint16_t count = (uint16_t)(terminal->scrollback_count + terminal->rows);
+    /* uint32: scrollback_limit + rows can exceed UINT16_MAX when large
+       scrollback limits are configured — truncating the count here would
+       silently drop rows from the reflow input */
+    uint32_t count = (uint32_t)terminal->scrollback_count + terminal->rows;
     TermReflowRow *rows = calloc(count == 0 ? 1u : count, sizeof(*rows));
     if (rows == NULL) return NULL;
     size_t total_cells = 0;
-    for (uint16_t row = 0; row < count; row++) {
+    for (uint32_t row = 0; row < count; row++) {
         uint16_t width;
         if (row < terminal->scrollback_count) {
-            uint16_t slot = (uint16_t)((terminal->scrollback_start + row) % terminal->scrollback_limit);
+            uint16_t slot = (uint16_t)(((uint32_t)terminal->scrollback_start + row) % terminal->scrollback_limit);
             width = terminal->scrollback_length[slot];
         } else {
             width = terminal->columns;
@@ -307,12 +310,12 @@ static TermReflowRow *reflow_snapshot_normal(TermTerminal *terminal, uint16_t *c
         return rows;
     }
     size_t offset = 0;
-    for (uint16_t row = 0; row < count; row++) {
+    for (uint32_t row = 0; row < count; row++) {
         rows[row].cells = cells + offset;
         offset += rows[row].width;
         const TermCell *source;
         if (row < terminal->scrollback_count) {
-            uint16_t slot = (uint16_t)((terminal->scrollback_start + row) % terminal->scrollback_limit);
+            uint16_t slot = (uint16_t)(((uint32_t)terminal->scrollback_start + row) % terminal->scrollback_limit);
             source = terminal->scrollback[slot];
             rows[row].wrapped = terminal->scrollback_wrapped[slot];
         } else {
@@ -343,8 +346,8 @@ static TermReflowRow *reflow_snapshot_normal(TermTerminal *terminal, uint16_t *c
 
 /* iterate the linear cell stream of a wrapped unit: rows in a unit chain
    are concatenated into one logical stream, skipping fully consumed rows */
-static bool reflow_next_cell(TermReflowRow *input, uint16_t row_end,
-                             uint16_t *input_row, uint16_t *input_column, TermCell *out)
+static bool reflow_next_cell(TermReflowRow *input, uint32_t row_end,
+                             uint32_t *input_row, uint16_t *input_column, TermCell *out)
 {
     while (*input_row < row_end && *input_column >= input[*input_row].length) {
         (*input_row)++;
@@ -360,10 +363,10 @@ static bool reflow_next_cell(TermReflowRow *input, uint16_t row_end,
    for padding: a width-2 head must never straddle the wrap boundary, so when
    it would land on the last column a blank pad cell takes that column and the
    pair starts on the next row (xterm/kitty behavior) */
-static uint32_t reflow_unit_positions(TermReflowRow *input, uint16_t first, uint16_t row_end,
+static uint32_t reflow_unit_positions(TermReflowRow *input, uint32_t first, uint32_t row_end,
                                       uint16_t columns)
 {
-    uint16_t input_row = first;
+    uint32_t input_row = first;
     uint16_t input_column = 0;
     uint32_t position = 0;
     TermCell cell;
@@ -377,12 +380,12 @@ static uint32_t reflow_unit_positions(TermReflowRow *input, uint16_t first, uint
     return position;
 }
 
-static uint32_t reflow_measure(TermReflowRow *rows, uint16_t count, uint16_t columns)
+static uint32_t reflow_measure(TermReflowRow *rows, uint32_t count, uint16_t columns)
 {
     uint32_t output_row = 0;
-    uint16_t row = 0;
+    uint32_t row = 0;
     while (row < count) {
-        uint16_t first = row;
+        uint32_t first = row;
         uint32_t length = 0;
         bool continues;
         do {
@@ -392,7 +395,7 @@ static uint32_t reflow_measure(TermReflowRow *rows, uint16_t count, uint16_t col
         } while (continues && row < count);
         uint32_t positions = length == 0 ? 0 : reflow_unit_positions(rows, first, row, columns);
         uint32_t output_rows = positions == 0 || columns == 0 ? 1u : (positions + columns - 1u) / columns;
-        for (uint16_t i = first; i < row; i++) {
+        for (uint32_t i = first; i < row; i++) {
             rows[i].unit_output_row = output_row;
         }
         output_row += output_rows;
@@ -434,7 +437,7 @@ static void reflow_write_cell(TermTerminal *terminal, TermCell *screen_copy,
 static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint16_t rows,
                                  TermCellPoint *mapped_cursor)
 {
-    uint16_t input_count = 0;
+    uint32_t input_count = 0;
     TermReflowRow *input = reflow_snapshot_normal(terminal, &input_count);
     if (input == NULL) return false;
     if (input_count == 0) {
@@ -444,9 +447,8 @@ static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint1
 
     TermCellPoint old_cursor = terminal->active_screen == TERM_SCREEN_NORMAL
         ? terminal->cursor : terminal->normal_cursor;
-    uint32_t cursor_input_row_wide = (uint32_t)terminal->scrollback_count +
+    uint32_t cursor_input_row = (uint32_t)terminal->scrollback_count +
         (old_cursor.row < terminal->rows ? old_cursor.row : (uint16_t)(terminal->rows - 1u));
-    uint16_t cursor_input_row = cursor_input_row_wide > UINT16_MAX ? UINT16_MAX : (uint16_t)cursor_input_row_wide;
     if (cursor_input_row < input_count && old_cursor.column + 1u > input[cursor_input_row].length) {
         input[cursor_input_row].length = old_cursor.column + 1u <= input[cursor_input_row].width
             ? (uint16_t)(old_cursor.column + 1u) : input[cursor_input_row].width;
@@ -459,7 +461,7 @@ static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint1
      * content was erased but which still carries shared cells (a composed
      * grapheme or hyperlink in a non-drawn cell) would otherwise leak one
      * reference per cell and corrupt the pool accounting */
-    uint16_t snapshot_count = input_count;
+    uint32_t snapshot_count = input_count;
     while (input_count > cursor_input_row + 1u && input_count > 1u) {
         const TermReflowRow *tail = &input[input_count - 1u];
         if (tail->length != 0 || tail->wrapped != 0) break;
@@ -499,9 +501,9 @@ static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint1
         scrollback_line_release(terminal, slot);
     }
 
-    uint16_t row = 0;
+    uint32_t row = 0;
     while (row < input_count) {
-        uint16_t first = row;
+        uint32_t first = row;
         uint32_t length = 0;
         bool continues;
         do {
@@ -512,7 +514,7 @@ static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint1
         uint32_t positions = length == 0 ? 0 : reflow_unit_positions(input, first, row, columns);
         uint32_t output_rows = positions == 0 || columns == 0 ? 1u : (positions + columns - 1u) / columns;
         uint32_t unit_output_row = input[first].unit_output_row;
-        uint16_t input_row = first;
+        uint32_t input_row = first;
         uint16_t input_column = 0;
         uint32_t positions_total = output_rows * columns;
         uint32_t position = 0;
@@ -579,10 +581,10 @@ static bool reflow_normal_screen(TermTerminal *terminal, uint16_t columns, uint1
     free(screen_copy);
     free(screen_wrapped);
 
-    uint16_t unit_start = cursor_input_row;
+    uint32_t unit_start = cursor_input_row;
     while (unit_start > 0 && input[unit_start - 1u].wrapped != 0) unit_start--;
     uint32_t offset = 0;
-    for (uint16_t i = unit_start; i < cursor_input_row && i < input_count; i++) offset += input[i].length;
+    for (uint32_t i = unit_start; i < cursor_input_row && i < input_count; i++) offset += input[i].length;
     if (cursor_input_row < input_count) {
         uint16_t width = input[cursor_input_row].width;
         uint16_t column = old_cursor.column < width ? old_cursor.column : (uint16_t)(width - 1u);
@@ -1364,7 +1366,12 @@ unsigned term_format_key_mode(const TermTerminal *terminal, unsigned category)
 
 unsigned term_modify_other_keys(const TermTerminal *terminal)
 {
-    return (unsigned)term_modify_key_mode(terminal, 4u);
+    /* the internal mode can be -1 (CSI >4n disables the category); the
+       unsigned accessor must not leak that sentinel — callers compare
+       against 1/2/3 and UINT_MAX would spuriously enable encoding of
+       even unmodified keys. disabled means 0 to the outside */
+    int mode = term_modify_key_mode(terminal, 4u);
+    return mode < 0 ? 0u : (unsigned)mode;
 }
 
 unsigned term_modify_other_keys_ignore(const TermTerminal *terminal)

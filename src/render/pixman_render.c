@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <string.h>
 
 struct TermRenderer {
@@ -83,6 +84,10 @@ struct TermRenderer {
         uint64_t key;
         struct fcft_text_run *run;
         size_t source_length;
+        /* the hash is only a hint: a 64-bit fnv collision between two
+           different runs would otherwise display the wrong glyphs.
+           the source scalars are stored alongside and compared on hit */
+        uint32_t *scalars;
     } run_cache[128];
 };
 
@@ -393,6 +398,7 @@ void term_renderer_free(TermRenderer *renderer)
     if (renderer->font != NULL) fcft_destroy(renderer->font);
     for (unsigned i = 0; i < 128u; i++) {
         fcft_text_run_destroy(renderer->run_cache[i].run);
+        free(renderer->run_cache[i].scalars);
     }
     pixman_region32_fini(&renderer->damage);
     free(renderer->pixels);
@@ -478,14 +484,41 @@ static void damage_add(TermRenderer *renderer, int x, int y, int width, int heig
 
 static void fill_cell(TermRenderer *renderer, int x, int y, int width, int height, pixman_color_t color)
 {
-    pixman_rectangle16_t rect = {
-        .x = (int16_t)(x + renderer->origin_x),
-        .y = (int16_t)(y + renderer->origin_y),
-        .width = (uint16_t)width,
-        .height = (uint16_t)height,
-    };
-    pixman_image_fill_rectangles(PIXMAN_OP_SRC, renderer->image, &color, 1, &rect);
-    damage_add(renderer, rect.x, rect.y, width, height);
+    int fx = x + renderer->origin_x;
+    int fy = y + renderer->origin_y;
+    if (width <= 0 || height <= 0) return;
+    if (fx >= INT16_MIN && fx <= INT16_MAX && fy >= INT16_MIN && fy <= INT16_MAX &&
+        width <= UINT16_MAX && height <= UINT16_MAX) {
+        pixman_rectangle16_t rect = {
+            .x = (int16_t)fx,
+            .y = (int16_t)fy,
+            .width = (uint16_t)width,
+            .height = (uint16_t)height,
+        };
+        pixman_image_fill_rectangles(PIXMAN_OP_SRC, renderer->image, &color, 1, &rect);
+        damage_add(renderer, fx, fy, width, height);
+        return;
+    }
+    /* pixman_image_fill_rectangles is inherently 16-bit: beyond 32767px the
+       casts would wrap and paint at mirrored positions. fall back to direct
+       pixel writes for surfaces that exceed what the pixman fill API can
+       represent (x11 itself caps window dimensions at 32767, so this path
+       exists for correctness, not reachability) */
+    int cx = fx < 0 ? 0 : fx;
+    int cy = fy < 0 ? 0 : fy;
+    int ex = fx + width > renderer->width ? renderer->width : fx + width;
+    int ey = fy + height > renderer->height ? renderer->height : fy + height;
+    if (cx >= ex || cy >= ey) return;
+    damage_add(renderer, cx, cy, ex - cx, ey - cy);
+    ink_track(renderer, cy, ey - cy);
+    uint32_t packed = 0xff000000u |
+        ((uint32_t)(color.red >> 8u) << 16u) |
+        ((uint32_t)(color.green >> 8u) << 8u) |
+        (uint32_t)(color.blue >> 8u);
+    for (int row = cy; row < ey; row++) {
+        uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)row * renderer_target_stride(renderer) + (size_t)cx;
+        for (int column = cx; column < ex; column++) pixel[column - cx] = packed;
+    }
 }
 
 static struct fcft_font *font_for_attrs(TermRenderer *renderer, uint16_t attrs)
@@ -792,7 +825,9 @@ static void draw_ascii_text_run(TermRenderer *renderer, const TermCellView *view
     bool cached = false;
     if (renderer->run_cache[slot].key == key &&
         renderer->run_cache[slot].source_length == count &&
-        renderer->run_cache[slot].run != NULL) {
+        renderer->run_cache[slot].run != NULL &&
+        renderer->run_cache[slot].scalars != NULL &&
+        memcmp(renderer->run_cache[slot].scalars, scalars, count * sizeof(uint32_t)) == 0) {
         run = renderer->run_cache[slot].run;
         cached = true;
     } else {
@@ -808,11 +843,17 @@ static void draw_ascii_text_run(TermRenderer *renderer, const TermCellView *view
            the dominant cost of full-screen redraws. cap run size so a few
            very long rows cannot exhaust memory through the cache. */
         if (count <= 512u) {
-            fcft_text_run_destroy(renderer->run_cache[slot].run);
-            renderer->run_cache[slot].key = key;
-            renderer->run_cache[slot].run = run;
-            renderer->run_cache[slot].source_length = count;
-            cached = true;
+            uint32_t *scalars_copy = malloc(count * sizeof(uint32_t));
+            if (scalars_copy != NULL) {
+                memcpy(scalars_copy, scalars, count * sizeof(uint32_t));
+                fcft_text_run_destroy(renderer->run_cache[slot].run);
+                free(renderer->run_cache[slot].scalars);
+                renderer->run_cache[slot].key = key;
+                renderer->run_cache[slot].run = run;
+                renderer->run_cache[slot].source_length = count;
+                renderer->run_cache[slot].scalars = scalars_copy;
+                cached = true;
+            }
         }
     }
     for (size_t index = 0; index < run->count; index++) {

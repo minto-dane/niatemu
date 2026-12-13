@@ -1,4 +1,8 @@
+#if defined(__linux__)
+#define _GNU_SOURCE
+#else
 #define _POSIX_C_SOURCE 200809L
+#endif
 
 #include "platform/font_broker.h"
 
@@ -16,6 +20,11 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <linux/memfd.h>
+#include <linux/openat2.h>
+#include <sys/syscall.h>
+#endif
 
 #define FONT_BROKER_MAGIC 0x41474642u
 #define FONT_BROKER_RESPONSE_MAGIC 0x41474652u
@@ -147,10 +156,75 @@ static bool approved_font_path(const char *path)
     return length > 0 && (size_t)length < sizeof(prefix) && memcmp(path, prefix, (size_t)length) == 0;
 }
 
+#if defined(__linux__)
+static int open_no_symlinks(const char *path)
+{
+    /* openat2 with RESOLVE_NO_SYMLINKS covers intermediate components too —
+       O_NOFOLLOW alone only guards the final element, so a symlinked font
+       directory could redirect the read outside the approved tree */
+    struct open_how how = {
+        .flags = O_RDONLY | O_CLOEXEC,
+        .resolve = RESOLVE_NO_SYMLINKS,
+    };
+    return (int)syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof(how));
+}
+#endif
+
+/* copy the font into a sealed memfd and hand THAT to the client. mapping a
+   shared file leaves the client exposed to SIGBUS if the file is truncated
+   after the size check; a memfd has no external writers, so truncation of
+   the original font file can never fault the mapping. seals close the memfd
+   itself against shrinking too */
+static int copy_to_memfd(int source, uint64_t size)
+{
+#if defined(__linux__)
+    int memfd = (int)syscall(SYS_memfd_create, "niatemu-font", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (memfd < 0) return -1;
+    char buffer[65536];
+    uint64_t remaining = size;
+    while (remaining != 0) {
+        size_t want = remaining < sizeof(buffer) ? (size_t)remaining : sizeof(buffer);
+        ssize_t got = read(source, buffer, want);
+        if (got <= 0) {
+            if (got < 0 && errno == EINTR) continue;
+            close(memfd);
+            return -1;
+        }
+        const char *position = buffer;
+        ssize_t left = got;
+        while (left != 0) {
+            ssize_t written = write(memfd, position, (size_t)left);
+            if (written < 0) {
+                if (errno == EINTR) continue;
+                close(memfd);
+                return -1;
+            }
+            position += written;
+            left -= written;
+        }
+        remaining -= (uint64_t)got;
+    }
+    (void)fcntl(memfd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SEAL);
+    if (lseek(memfd, 0, SEEK_SET) < 0) {
+        close(memfd);
+        return -1;
+    }
+    return memfd;
+#else
+    (void)source;
+    (void)size;
+    return -1;
+#endif
+}
+
 static int open_approved_font(const char *path)
 {
     if (!approved_font_path(path)) return -1;
+#if defined(__linux__)
+    int fd = open_no_symlinks(path);
+#else
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+#endif
     if (fd < 0) return -1;
     struct stat status;
     if (fstat(fd, &status) != 0 || !S_ISREG(status.st_mode) || status.st_size <= 0 ||
@@ -158,7 +232,9 @@ static int open_approved_font(const char *path)
         close(fd);
         return -1;
     }
-    return fd;
+    int memfd = copy_to_memfd(fd, (uint64_t)status.st_size);
+    close(fd);
+    return memfd;
 }
 
 static void font_broker_loop(int socket)
