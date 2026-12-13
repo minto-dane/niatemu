@@ -438,14 +438,16 @@ bool term_cursor_blink(const TermTerminal *terminal)
 
 const char *term_title(const TermTerminal *terminal)
 {
-    if (terminal == NULL) return NULL;
+    if (terminal == NULL) return "";
     IsoShimTerminal *shim = ISO_CACHE(terminal);
     const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&shim->client);
-    if (header == NULL || header->title_off == 0) return NULL;
+    if (header == NULL || header->title_off == 0) return "";
     /* the returned pointer lives in shared memory — callers treat it as
        ephemeral. safe against malicious mutation in the memory-safety
-       sense (bounded region), though content can obviously lie */
-    return iso_client_string((IsoClient *)(void *)(uintptr_t)(const void *)&shim->client, header->title_off);
+       sense (bounded region), though content can obviously lie. the
+       legacy contract is never-null, hence the empty-string fallback */
+    const char *title = iso_client_string((IsoClient *)(void *)(uintptr_t)(const void *)&shim->client, header->title_off);
+    return title != NULL ? title : "";
 }
 
 void term_set_initial_colors(TermTerminal *terminal, const uint8_t foreground[3], const uint8_t background[3],
