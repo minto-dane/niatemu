@@ -61,6 +61,7 @@ static void sanitize_and_submit(ControlServer *server, const uint8_t *bytes, siz
     command[out++] = '\n';
     ssize_t written = write(server->pipefd[CONTROL_PIPE_WRITE_END], command, out);
     (void)written;
+    if (server->wake_callback != NULL) server->wake_callback(server->wake_opaque);
 }
 
 static void *control_server_main(void *argument)
@@ -147,6 +148,7 @@ static void *control_server_main(void *argument)
                     if (length_out > 0 && (size_t)length_out < sizeof(forward)) {
                         ssize_t written = write(server->pipefd[CONTROL_PIPE_WRITE_END], forward, (size_t)length_out);
                         (void)written;
+                        if (server->wake_callback != NULL) server->wake_callback(server->wake_opaque);
                     }
                 } else {
                     for (unsigned i = 0; i < found; i++) {
@@ -310,6 +312,13 @@ void control_server_stop(ControlServer *server)
 int control_server_command_fd(const ControlServer *server)
 {
     return server->pipefd[CONTROL_PIPE_READ_END];
+}
+
+void control_server_set_wake_callback(ControlServer *server, void (*callback)(void *), void *opaque)
+{
+    if (server == NULL) return;
+    server->wake_callback = callback;
+    server->wake_opaque = opaque;
 }
 
 void control_server_publish_state(ControlServer *server, const char *state)

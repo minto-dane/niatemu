@@ -367,6 +367,23 @@ static int control_hex_value(uint8_t byte)
    small responses involved in those windows */
 static PtyHub *g_output_hub = NULL;
 
+/* control server thread → SDL main loop wakeup: commands queued in the
+   control pipe must be noticed immediately, not whenever the next x event
+   happens to arrive. SDL_PushEvent is documented thread-safe */
+static void control_wake_push_event(void *opaque)
+{
+    (void)opaque;
+    static Uint32 user_event_type = 0;
+    if (user_event_type == 0) {
+        Uint32 registered = SDL_RegisterEvents(1);
+        user_event_type = registered == (Uint32)-1 ? SDL_EVENT_USER : registered;
+    }
+    SDL_Event event;
+    SDL_zero(event);
+    event.type = user_event_type;
+    (void)SDL_PushEvent(&event);
+}
+
 static void write_bytes(PosixPty *pty, const void *bytes, size_t length)
 {
     if (pty->master >= 0 && length != 0) {
@@ -5355,6 +5372,7 @@ int niatemu_platform_run(int argc, char **argv)
             term_free(terminal);
             return 1;
         }
+        control_server_set_wake_callback(&control_server, control_wake_push_event, NULL);
         control_server_enabled = true;
     }
     {
@@ -5683,12 +5701,12 @@ int niatemu_platform_run(int argc, char **argv)
         terminal = sessions[active_index].terminal;
         pty = sessions[active_index].pty;
         ui = sessions[active_index].ui;
-        if (!control_server_enabled)        if (control_server_enabled) {
+        if (control_server_enabled) {
             uint8_t command_buffer[CONTROL_COMMAND_CAPACITY];
             for (unsigned command_count = 0; command_count < 8; command_count++) {
                 if (pending_close || pending_switch >= 0) break;
                 ssize_t command_length = read(control_server_command_fd(&control_server), command_buffer, sizeof(command_buffer));
-                if (command_length > 0)                if (command_length <= 0) break;
+                if (command_length <= 0) break;
                 uint8_t *newline = memchr(command_buffer, '\n', (size_t)command_length);
                 size_t length = newline != NULL ? (size_t)(newline - command_buffer) : (size_t)command_length;
                 if (length == 0) continue;
@@ -5806,9 +5824,10 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                 } else if (command_buffer[0] == 'V' || command_buffer[0] == 'H') {
                     unsigned slot = 0;
-                    if (split_active_pane(sessions, tabs, active_index, command_buffer[0] == 'V',
+                    bool split_ok = split_active_pane(sessions, tabs, active_index, command_buffer[0] == 'V',
                                           &config, &ui_config, &session_broker, &pty_hub,
-                                          content_columns, content_rows, &slot)) {
+                                          content_columns, content_rows, &slot);
+                    if (split_ok) {
                         pending_switch = (int)slot;
                     }
                 } else if (command_buffer[0] == 'P') {
