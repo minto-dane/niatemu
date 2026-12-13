@@ -22,6 +22,24 @@
 #include <pty.h>
 #include <unistd.h>
 
+
+/* stream sockets do not guarantee read() returns the requested length —
+   a control message can arrive fragmented. looping is the only correct
+   framing; a short read must never desync the opcode stream */
+static ssize_t iso_read_full(int fd, void *buffer, size_t length)
+{
+    size_t collected = 0;
+    while (collected < length) {
+        ssize_t part = read(fd, (uint8_t *)buffer + collected, length - collected);
+        if (part <= 0) {
+            if (part < 0 && errno == EINTR) continue;
+            return part == 0 ? 0 : -1;
+        }
+        collected += (size_t)part;
+    }
+    return (ssize_t)collected;
+}
+
 static size_t iso_segment_size(uint16_t columns, uint16_t rows)
 {
     size_t cells = (size_t)columns * (size_t)rows * sizeof(IsoCell);
@@ -193,12 +211,12 @@ int main(int argc, char **argv)
             if (got == 1) {
                 if (opcode == ISO_MSG_INPUT) {
                     uint32_t length = 0;
-                    if (read(control_fd, &length, sizeof(length)) == (ssize_t)sizeof(length) &&
+                    if (iso_read_full(control_fd, &length, sizeof(length)) == (ssize_t)sizeof(length) &&
                         length != 0 && length <= 65536u) {
                         uint8_t buffer[4096];
                         while (length != 0) {
                             size_t chunk = length < sizeof(buffer) ? length : sizeof(buffer);
-                            ssize_t part = read(control_fd, buffer, chunk);
+                            ssize_t part = iso_read_full(control_fd, buffer, chunk);
                             if (part <= 0) break;
                             ssize_t written = write(master, buffer, (size_t)part);
                             (void)written;
@@ -207,7 +225,7 @@ int main(int argc, char **argv)
                     }
                 } else if (opcode == ISO_MSG_RESIZE) {
                     IsoResizeMsg resize;
-                    if (read(control_fd, &resize, sizeof(resize)) == (ssize_t)sizeof(resize) &&
+                    if (iso_read_full(control_fd, &resize, sizeof(resize)) == (ssize_t)sizeof(resize) &&
                         resize.columns != 0 && resize.columns <= ISO_MAX_COLUMNS &&
                         resize.rows != 0 && resize.rows <= ISO_MAX_ROWS) {
                         (void)term_resize(terminal, resize.columns, resize.rows);
@@ -261,9 +279,13 @@ int main(int argc, char **argv)
         __sync_synchronize();
         header->seqlock_hi++;
 
-        /* notify the ui that a fresh frame exists */
+        /* notify the ui that a fresh frame exists. the byte is a pure
+           edge-trigger hint — the ui polls readability and drains lazily,
+           so a full socket buffer must never block the parser: skipping a
+           wakeup is safe because the ui treats readability as a hint and
+           re-reads the seqlocked frame counter regardless */
         uint8_t wake = ISO_MSG_WAKEUP;
-        ssize_t sent = write(control_fd, &wake, 1);
+        ssize_t sent = send(control_fd, &wake, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
         (void)sent;
     }
 

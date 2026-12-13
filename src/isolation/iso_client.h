@@ -47,7 +47,38 @@ bool iso_client_resize(IsoClient *client, uint16_t columns, uint16_t rows);
 /* pollable fd: readable when the parser published a frame or died */
 int iso_client_poll_fd(const IsoClient *client);
 
+/* drain wakeup bytes from the control channel. note: this discards any
+   parser-to-ui message — once the protocol gains replies (scrollback),
+   draining must be replaced by real message demultiplexing */
+void iso_client_drain(IsoClient *client);
 bool iso_client_alive(IsoClient *client);
 void iso_client_destroy(IsoClient *client);
 
 #endif
+
+/* --- renderer-facing view provider -------------------------------------
+   converts frames into the TermCellView interface consumed by the drawing
+   pipeline. owns a shadow copy of the frame in TermCell form, refreshed
+   once per frame by iso_view_refresh; access is pointer-stable until the
+   next refresh. lives in the ui process — the shadow is plain data with
+   no pointers into the shared segment, so even malicious parser output
+   cannot corrupt the ui through this layer beyond wrong pixels. */
+
+#include "core/term.h"
+#include "render/render.h"
+
+typedef struct IsoViewState {
+    IsoClient *client;
+    TermCell *shadow;        /* columns*rows cells in renderer form */
+    IsoCell *raw;            /* matching iso cells — grapheme decoding needs offsets */
+    uint16_t columns;
+    uint16_t rows;
+    uint16_t scroll_offset;
+} IsoViewState;
+
+bool iso_view_init(IsoViewState *state, IsoClient *client, uint16_t columns, uint16_t rows);
+/* copy the newest consistent frame into the shadow. returns false when no
+   consistent frame was available — keep showing the previous one */
+bool iso_view_refresh(IsoViewState *state);
+TermCellView iso_view_frame(IsoViewState *state);
+void iso_view_destroy(IsoViewState *state);

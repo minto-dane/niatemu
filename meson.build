@@ -146,6 +146,36 @@ test('image placement semantics', image_test)
 progress_test = executable('progress-test', 'tests/progress_test.c', dependencies: termcore_dep)
 test('progress reporting semantics', progress_test)
 
+# memory-safe parser process: compiled with fil-c (invisicaps + concurrent
+# gc — memory errors are structurally impossible inside). built as a custom
+# target because meson's compiler model cannot represent a second toolchain
+# for one object set. sources mirror the termcore library plus the parser
+# main; flags match the proven manual build.
+filcc = find_program('/opt/fil/bin/filcc', required: false)
+if filcc.found()
+  iso_parser_inputs = [
+    'src/isolation/parser_main.c',
+    'src/isolation/iso_protocol.h',
+    'src/core/parser.c', 'src/core/grid.c', 'src/core/terminal.c',
+    'src/core/unicode.c', 'src/core/input.c', 'src/core/sixel.c',
+    'third_party/utf8proc/utf8proc.c', 'third_party/utf8proc/utf8proc.h',
+    'third_party/utf8proc/utf8proc_data.c',
+  ]
+  iso_parser = custom_target('niatemu-parser',
+    output: 'niatemu-parser',
+    input: iso_parser_inputs,
+    command: [filcc, '-O2', '-std=c17',
+      '-I', meson.project_source_root() / 'src',
+      '-I', meson.project_source_root() / 'third_party' / 'utf8proc',
+      '-o', '@OUTPUT@', '@INPUT0@',
+      '@INPUT2@', '@INPUT3@', '@INPUT4@', '@INPUT5@', '@INPUT6@', '@INPUT7@',
+      '@INPUT8@',
+      '-lm', '-lutil'],
+    build_by_default: true,
+    install: true,
+    install_dir: get_option('libexecdir') / 'niatemu')
+endif
+
 transcript_exe = executable('term-transcript',
   'tools/transcript.c',
   dependencies: termcore_dep,
@@ -220,6 +250,7 @@ m_dep = cc.find_library('m', required: false)
     'src/platform/image_child.c',
     'src/platform/workspace.c',
     'src/platform/x11_dock.c',
+    'src/isolation/iso_client.c',
     'src/render/image_decode.c',
     'src/render/pixman_render.c',
     dependencies: [termcore_dep, sdl3, fcft, pixman, util_lib, threads_dep, m_dep, xcb_dep],

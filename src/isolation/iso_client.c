@@ -165,6 +165,18 @@ int iso_client_poll_fd(const IsoClient *client)
     return client->control_fd;
 }
 
+/* drain pending wakeup bytes — they carry no information beyond
+   readability, and leaving them would eventually fill the socket buffer */
+void iso_client_drain(IsoClient *client)
+{
+    uint8_t buffer[256];
+    for (;;) {
+        ssize_t got = recv(client->control_fd, buffer, sizeof(buffer), MSG_DONTWAIT);
+        if (got <= 0) break;
+        if ((size_t)got < sizeof(buffer)) break;
+    }
+}
+
 bool iso_client_alive(IsoClient *client)
 {
     if (client->child <= 0) return false;
@@ -183,4 +195,149 @@ void iso_client_destroy(IsoClient *client)
     if (client->shm_fd >= 0) close(client->shm_fd);
     client->control_fd = -1;
     client->shm_fd = -1;
+}
+
+/* --- renderer-facing view provider -------------------------------------- */
+
+/* decode the next utf8 scalar strictly — never advances past end, treats
+   malformed input as end-of-string. the utf8 came from the parser process
+   over shared memory and is untrusted input even in the ui process. */
+static uint32_t iso_utf8_decode(const char *bytes, size_t length, size_t *consumed)
+{
+    if (length == 0) { *consumed = 0; return 0; }
+    const uint8_t *u = (const uint8_t *)bytes;
+    if (u[0] < 0x80) { *consumed = 1; return u[0]; }
+    uint32_t scalar; size_t need;
+    if ((u[0] & 0xe0) == 0xc0) { scalar = u[0] & 0x1f; need = 2; }
+    else if ((u[0] & 0xf0) == 0xe0) { scalar = u[0] & 0x0f; need = 3; }
+    else if ((u[0] & 0xf8) == 0xf0) { scalar = u[0] & 0x07; need = 4; }
+    else { *consumed = 0; return 0; }
+    if (need > length) { *consumed = 0; return 0; }
+    for (size_t i = 1; i < need; i++) {
+        if ((u[i] & 0xc0) != 0x80) { *consumed = 0; return 0; }
+        scalar = (scalar << 6) | (u[i] & 0x3f);
+    }
+    if (scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff)) { *consumed = 0; return 0; }
+    *consumed = need;
+    return scalar;
+}
+
+static const TermCell *iso_view_cell_at(const void *opaque, uint16_t row, uint16_t column, uint16_t scroll_offset)
+{
+    const IsoViewState *state = opaque;
+    (void)scroll_offset; /* scrollback viewing not yet wired — parser protocol extension */
+    if (row >= state->rows || column >= state->columns) return NULL;
+    return &state->shadow[(size_t)row * state->columns + column];
+}
+
+static size_t iso_view_grapheme(const void *opaque, const TermCell *cell, uint32_t *scalars_out, size_t capacity)
+{
+    const IsoViewState *state = opaque;
+    if (cell == NULL || capacity == 0) return 0;
+    /* locate the matching raw cell to reach the grapheme string offset */
+    size_t index = (size_t)(cell - state->shadow);
+    if (cell < state->shadow || index >= (size_t)state->columns * state->rows) {
+        scalars_out[0] = cell->scalar;
+        return 1;
+    }
+    const IsoCell *raw = &state->raw[index];
+    if (raw->grapheme_off == 0u) {
+        scalars_out[0] = cell->scalar;
+        return 1;
+    }
+    const char *text = iso_client_string(state->client, raw->grapheme_off);
+    if (text == NULL) { scalars_out[0] = cell->scalar; return 1; }
+    /* the string region is bounded — cap the walk at the region size */
+    size_t count = 0;
+    size_t remaining = ISO_STRING_REGION_BYTES - raw->grapheme_off;
+    const char *p = text;
+    while (count < capacity && remaining > 0 && *p != '\0') {
+        size_t consumed = 0;
+        uint32_t scalar = iso_utf8_decode(p, remaining, &consumed);
+        if (consumed == 0) break;
+        scalars_out[count++] = scalar;
+        p += consumed;
+        remaining -= consumed;
+    }
+    if (count == 0) { scalars_out[0] = cell->scalar; return 1; }
+    return count;
+}
+
+bool iso_view_init(IsoViewState *state, IsoClient *client, uint16_t columns, uint16_t rows)
+{
+    size_t count = (size_t)columns * rows;
+    state->shadow = calloc(count, sizeof(TermCell));
+    state->raw = calloc(count, sizeof(IsoCell));
+    if (state->shadow == NULL || state->raw == NULL) {
+        free(state->shadow); free(state->raw);
+        state->shadow = NULL; state->raw = NULL;
+        return false;
+    }
+    state->client = client;
+    state->columns = columns;
+    state->rows = rows;
+    state->scroll_offset = 0;
+    return true;
+}
+
+bool iso_view_refresh(IsoViewState *state)
+{
+    const IsoHeader *header = iso_client_header(state->client);
+    size_t needed = (size_t)header->columns * header->rows;
+    size_t have = (size_t)state->columns * state->rows;
+    if (needed != have) {
+        /* resize the shadow to match the parser's geometry — resize protocol
+           is capped by the fixed segment size, so this only shrinks/grows
+           within bounded cost */
+        TermCell *shadow = realloc(state->shadow, needed * sizeof(TermCell));
+        IsoCell *raw = realloc(state->raw, needed * sizeof(IsoCell));
+        if (shadow == NULL || raw == NULL || needed == 0) return false;
+        state->shadow = shadow;
+        state->raw = raw;
+        state->columns = header->columns;
+        state->rows = header->rows;
+        have = needed;
+    }
+    size_t cells = (size_t)header->columns * header->rows;
+    if (cells > have) cells = have;
+    if (!iso_client_read_frame(state->client, state->raw, cells)) return false;
+    for (size_t i = 0; i < cells; i++) {
+        TermCell *out = &state->shadow[i];
+        const IsoCell *in = &state->raw[i];
+        out->scalar = in->scalar;
+        out->width = in->width;
+        out->continuation = in->continuation != 0;
+        out->drawn = in->scalar != 0 || in->grapheme_off != 0u;
+        out->attrs = in->attrs;
+        out->hyperlink = 0; /* indices are parser-local — hyperlink ui wiring is a protocol extension */
+        out->foreground = in->foreground;
+        out->background = in->background;
+    }
+    return true;
+}
+
+TermCellView iso_view_frame(IsoViewState *state)
+{
+    const IsoHeader *header = iso_client_header(state->client);
+    TermCellView view = {
+        .opaque = state,
+        .cell_at = iso_view_cell_at,
+        .grapheme = iso_view_grapheme,
+        .columns = state->columns,
+        .rows = state->rows,
+        .modes = header->modes,
+        .cursor_row = header->cursor_row,
+        .cursor_column = header->cursor_column,
+        .cursor_style = header->cursor_style,
+        .cursor_blink = header->cursor_blink != 0,
+    };
+    return view;
+}
+
+void iso_view_destroy(IsoViewState *state)
+{
+    free(state->shadow);
+    free(state->raw);
+    state->shadow = NULL;
+    state->raw = NULL;
 }
