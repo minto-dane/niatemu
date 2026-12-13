@@ -38,6 +38,14 @@ bool posix_pty_spawn_cwd(PosixPty *pty, const char *shell, uint16_t columns, uin
         if (working_directory != NULL && working_directory[0] != '\0' && chdir(working_directory) != 0) {
             _exit(127);
         }
+        /* drop every inherited descriptor: forkpty already dup2()ed the
+           slave onto 0/1/2, and nothing else the terminal process holds —
+           control sockets, broker connections, wake pipes, shared-memory
+           fds — belongs in the user's shell, where any child process could
+           read them or hold them open past their lifetime */
+#ifdef __linux__
+        closefrom(3);
+#endif
         prctl(PR_SET_DUMPABLE, 1, 0, 0, 0);
         execlp(program, program, (char *)NULL);
         _exit(127);
@@ -67,6 +75,9 @@ bool posix_pty_spawn_command(PosixPty *pty, const char *command, uint16_t column
         setenv("TERM", "xterm-256color", 1);
         setenv("COLORTERM", "truecolor", 1);
         if (working_directory != NULL && working_directory[0] != '\0' && chdir(working_directory) != 0) _exit(127);
+#ifdef __linux__
+        closefrom(3);
+#endif
         prctl(PR_SET_DUMPABLE, 1, 0, 0, 0);
         execlp("/bin/sh", "sh", "-c", command != NULL ? command : "cat", (char *)NULL);
         _exit(127);
