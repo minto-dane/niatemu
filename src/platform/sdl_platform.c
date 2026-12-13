@@ -4462,9 +4462,12 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                             hb = g_chrome.tab_hover_bg[2];
                     int shift = g_chrome.light ? -26 : 26;
                     int sr2 = hr + shift, sg2 = hg + shift, sb2 = hb + shift;
-                    if (sr2 < 0) sr2 = 0; if (sr2 > 255) sr2 = 255;
-                    if (sg2 < 0) sg2 = 0; if (sg2 > 255) sg2 = 255;
-                    if (sb2 < 0) sb2 = 0; if (sb2 > 255) sb2 = 255;
+                    if (sr2 < 0) sr2 = 0;
+                    if (sr2 > 255) sr2 = 255;
+                    if (sg2 < 0) sg2 = 0;
+                    if (sg2 > 255) sg2 = 255;
+                    if (sb2 < 0) sb2 = 0;
+                    if (sb2 > 255) sb2 = 255;
                     term_renderer_fill_rounded_rect(renderer, bx + 2, tab_row_y + 3, bw - 4,
                                                     strip_h - 5, 5, (uint8_t)sr2, (uint8_t)sg2, (uint8_t)sb2, 255);
                 }
@@ -7576,6 +7579,11 @@ int niatemu_platform_run(int argc, char **argv)
             have_event = SDL_PollEvent(&event);
         } while (have_event);
 
+        /* event handlers can release the active session mid-iteration (tab
+           close, detach, merge) — re-read rather than trusting the loop-top
+           copy, which would point at freed memory */
+        terminal = sessions[active_index].terminal;
+
         for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
             if (sessions[session_index].active && sessions[session_index].hub_slot >= 0) {
                 pty_hub_clear_notification(&pty_hub, (unsigned)sessions[session_index].hub_slot);
@@ -7602,15 +7610,17 @@ int niatemu_platform_run(int argc, char **argv)
         ui.attention = false;
         uint32_t events = ui.pending_events;
         ui.pending_events = 0;
-        uint16_t current_scrollback_count = term_scrollback_count(terminal);
-        uint32_t current_scrollback_epoch = term_scrollback_epoch(terminal);
+        uint16_t current_scrollback_count = terminal != NULL ? term_scrollback_count(terminal) : 0;
+        uint32_t current_scrollback_epoch = terminal != NULL ? term_scrollback_epoch(terminal) : 0;
         uint32_t pushes = current_scrollback_epoch - previous_scrollback_epoch;
         int32_t count_delta = (int32_t)current_scrollback_count - (int32_t)previous_scrollback_count;
         uint32_t evictions = 0;
         if (pushes != 0 && count_delta >= 0 && (uint32_t)count_delta <= pushes) {
             evictions = pushes - (uint32_t)count_delta;
         }
-        export_scrollback_history(terminal, history_file, pushes, current_scrollback_count);
+        if (terminal != NULL) {
+            export_scrollback_history(terminal, history_file, pushes, current_scrollback_count);
+        }
         if (scroll_offset != 0 && pushes != 0) {
             uint32_t anchored = (uint32_t)scroll_offset + pushes;
             scroll_offset = anchored > current_scrollback_count ? current_scrollback_count : (uint16_t)anchored;
