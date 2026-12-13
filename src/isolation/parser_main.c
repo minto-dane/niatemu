@@ -291,6 +291,7 @@ int main(int argc, char **argv)
 
     /* main loop: multiplex pty input and the control channel */
     uint32_t frame = 0;
+    bool resize_seen = false;
     for (;;) {
         struct pollfd fds[2] = {
             {.fd = master, .events = POLLIN, .revents = 0},
@@ -328,6 +329,7 @@ int main(int argc, char **argv)
                             (void)term_resize(terminal, resize_columns, resize_rows);
                             header->columns = resize_columns;
                             header->rows = resize_rows;
+                            resize_seen = true;
                             dirty = true;
                         }
                     }
@@ -353,6 +355,11 @@ int main(int argc, char **argv)
             if (count == 0) break; /* shell exited */
         }
         if (!dirty) continue;
+
+        /* events are taken once per frame, before publishing: the bits
+           describe what changed since the previous frame and drive both
+           selective republishing and the transient event forwarding */
+        uint32_t events = term_take_events(terminal);
 
         /* publish the frame inside a seqlock write section */
         header->seqlock_lo++;
@@ -421,11 +428,25 @@ int main(int argc, char **argv)
            exactly as term_scrollback_cell_at indexes them — the ui reads
            them for scrollback viewing, search and selection. rows beyond
            the live width stay zero (blank), matching the visible region */
-        IsoCell *scrollback = (IsoCell *)(base + ISO_SCROLLBACK_OFF);
-        uint16_t scrollback_count = term_scrollback_count(terminal);
-        for (uint16_t line = 0; line < scrollback_count && line < ISO_SCROLLBACK_ROWS; line++) {
-            iso_write_row(base, header, scrollback + (size_t)line * ISO_LAYOUT_COLUMNS, terminal,
-                          iso_scrollback_row_at, line, columns, 0);
+        /* the ring is republished only when it actually changed — at the
+           cap every new line shifts all positions, but typing at the
+           prompt (the common case) invalidates nothing and skips the
+           up-to-1024-row copy entirely. resize reflows content, so it
+           forces a republish as well */
+        static uint16_t last_published_count = UINT16_MAX;
+        uint16_t current_count = term_scrollback_count(terminal);
+        bool scrollback_dirty = (events & TERM_EVENT_SCROLLBACK_CHANGED) != 0 ||
+                                resize_seen || frame == 1 ||
+                                current_count != last_published_count;
+        resize_seen = false;
+        if (scrollback_dirty) {
+            IsoCell *scrollback = (IsoCell *)(base + ISO_SCROLLBACK_OFF);
+            uint16_t scrollback_count = term_scrollback_count(terminal);
+            for (uint16_t line = 0; line < scrollback_count && line < ISO_SCROLLBACK_ROWS; line++) {
+                iso_write_row(base, header, scrollback + (size_t)line * ISO_LAYOUT_COLUMNS, terminal,
+                              iso_scrollback_row_at, line, columns, 0);
+            }
+            last_published_count = current_count;
         }
         IsoPlacement *placements = (IsoPlacement *)(base + ISO_PLACEMENTS_OFF);
         size_t placement_count = term_image_placement_count(terminal);
@@ -460,7 +481,6 @@ int main(int argc, char **argv)
         (void)sent;
 
         /* forward transient events the ui cannot derive from frame state */
-        uint32_t events = term_take_events(terminal);
         if ((events & TERM_EVENT_BELL) != 0) {
             uint8_t frame_out[5] = {ISO_MSG_EVENT_BELL, 0, 0, 0, 0};
             (void)send(control_fd, frame_out, sizeof(frame_out), MSG_DONTWAIT | MSG_NOSIGNAL);
