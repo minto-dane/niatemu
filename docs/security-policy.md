@@ -17,7 +17,7 @@ and enforced at a single decision point rather than ad hoc.
 | kitty image shm medium | local READ | never implemented |
 | info queries (DA1/DA2/XTVERSION/DECRQM) | disclose | allowed — normal terminal operation, no sensitive content |
 | color/palette queries | disclose | allowed — theme colors only |
-| working directory (OSC7) | disclose | local only, no action taken on it |
+| working directory (OSC7) | disclose | local only — used as the starting directory for new tabs/splits spawned afterward; never executed or written anywhere |
 
 ## Invariants
 

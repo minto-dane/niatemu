@@ -6237,10 +6237,16 @@ int niatemu_platform_run(int argc, char **argv)
                     if (event.key.key == SDLK_ESCAPE) {
                         url_hints.active = false;
                     } else if (event.key.key >= 'a' && event.key.key < (uint32_t)('a' + url_hints.count)) {
+                        /* same confirmation path as ctrl-click: the displayed
+                           text and the OSC8 target can differ, so opening
+                           must never be a single keystroke */
                         unsigned index = (unsigned)(event.key.key - 'a');
-                        if (!url_broker_open(&url_broker, url_hints.entries[index].uri)) {
-                            fprintf(stderr, "unable to open hinted hyperlink\n");
-                        }
+                        const char *uri = url_hints.entries[index].uri;
+                        size_t length = strlen(uri);
+                        if (length >= sizeof(hyperlink_prompt.uri)) length = sizeof(hyperlink_prompt.uri) - 1u;
+                        memcpy(hyperlink_prompt.uri, uri, length);
+                        hyperlink_prompt.uri[length] = '\0';
+                        hyperlink_prompt.active = true;
                         url_hints.active = false;
                     }
                     dirty = true;
