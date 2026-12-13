@@ -15,9 +15,11 @@
 
 static size_t iso_segment_size_for(uint16_t columns, uint16_t rows)
 {
+    /* fixed-layout segment — see iso_protocol.h ISO_LAYOUT_* notes */
+    (void)columns; (void)rows;
     return sizeof(IsoHeader) +
-           (size_t)columns * (size_t)rows * sizeof(IsoCell) +
-           (size_t)ISO_SCROLLBACK_ROWS * (size_t)columns * sizeof(IsoCell) +
+           (size_t)ISO_LAYOUT_COLUMNS * ISO_LAYOUT_ROWS * sizeof(IsoCell) +
+           (size_t)ISO_SCROLLBACK_ROWS * ISO_LAYOUT_COLUMNS * sizeof(IsoCell) +
            ISO_STRING_REGION_BYTES + 4096u;
 }
 
@@ -117,8 +119,17 @@ bool iso_client_read_frame(IsoClient *client, IsoCell *out, size_t cell_capacity
     if (needed > cell_capacity) return false;
     uint32_t stamp;
     if (!iso_seqlock_stable(header, &stamp)) return false;
+    /* the shared layout uses a fixed stride (ISO_LAYOUT_COLUMNS) while the
+       output buffer is densely packed at the live width — copy row by row */
     const IsoCell *cells = (const IsoCell *)(client->base + header->cell_region_off);
-    memcpy(out, cells, needed * sizeof(IsoCell));
+    uint16_t live_columns = header->columns;
+    uint16_t live_rows = header->rows;
+    if ((size_t)live_columns * live_rows > cell_capacity) return false;
+    for (uint16_t row = 0; row < live_rows; row++) {
+        memcpy(out + (size_t)row * live_columns,
+               cells + (size_t)row * ISO_LAYOUT_COLUMNS,
+               (size_t)live_columns * sizeof(IsoCell));
+    }
     __sync_synchronize();
     /* verify no write overlapped the copy */
     uint32_t after = header->seqlock_hi;

@@ -42,9 +42,15 @@ static ssize_t iso_read_full(int fd, void *buffer, size_t length)
 
 static size_t iso_segment_size(uint16_t columns, uint16_t rows)
 {
-    size_t cells = (size_t)columns * (size_t)rows * sizeof(IsoCell);
-    /* scrollback ring uses the same cell format */
-    size_t scrollback = (size_t)ISO_SCROLLBACK_ROWS * (size_t)columns * sizeof(IsoCell);
+    /* the layout is fixed at the geometry cap regardless of spawn
+       dimensions: resizing must never move regions or require regrowth.
+       the memfd is sparse — untouched rows cost no resident memory —
+       so this is a layout constant, not a memory commitment. NOTE the
+       header-only memset below: zeroing the whole segment would defeat
+       sparseness by touching every page */
+    (void)columns; (void)rows;
+    size_t cells = (size_t)ISO_LAYOUT_COLUMNS * ISO_LAYOUT_ROWS * sizeof(IsoCell);
+    size_t scrollback = (size_t)ISO_SCROLLBACK_ROWS * ISO_LAYOUT_COLUMNS * sizeof(IsoCell);
     return sizeof(IsoHeader) + cells + scrollback + ISO_STRING_REGION_BYTES + 4096u;
 }
 
@@ -148,15 +154,15 @@ int main(int argc, char **argv)
         return 2;
     }
     IsoHeader *header = (IsoHeader *)base;
-    memset(base, 0, segment_size);
+    memset(base, 0, sizeof(IsoHeader));
     header->magic = ISO_MAGIC;
     header->version = ISO_VERSION;
     header->columns = columns;
     header->rows = rows;
     header->cell_region_off = sizeof(IsoHeader);
     /* layout: header | visible cells | scrollback cells | strings */
-    size_t visible_bytes = (size_t)columns * (size_t)rows * sizeof(IsoCell);
-    size_t scrollback_bytes = (size_t)ISO_SCROLLBACK_ROWS * (size_t)columns * sizeof(IsoCell);
+    size_t visible_bytes = (size_t)ISO_LAYOUT_COLUMNS * ISO_LAYOUT_ROWS * sizeof(IsoCell);
+    size_t scrollback_bytes = (size_t)ISO_SCROLLBACK_ROWS * ISO_LAYOUT_COLUMNS * sizeof(IsoCell);
     header->string_region_off = (uint32_t)(sizeof(IsoHeader) + visible_bytes + scrollback_bytes);
 
     /* spawn the shell on a fresh pty */
@@ -226,8 +232,8 @@ int main(int argc, char **argv)
                 } else if (opcode == ISO_MSG_RESIZE) {
                     IsoResizeMsg resize;
                     if (iso_read_full(control_fd, &resize, sizeof(resize)) == (ssize_t)sizeof(resize) &&
-                        resize.columns != 0 && resize.columns <= ISO_MAX_COLUMNS &&
-                        resize.rows != 0 && resize.rows <= ISO_MAX_ROWS) {
+                        resize.columns != 0 && resize.columns <= ISO_LAYOUT_COLUMNS &&
+                        resize.rows != 0 && resize.rows <= ISO_LAYOUT_ROWS) {
                         (void)term_resize(terminal, resize.columns, resize.rows);
                         header->columns = resize.columns;
                         header->rows = resize.rows;
@@ -281,7 +287,7 @@ int main(int argc, char **argv)
 
         IsoCell *cells = (IsoCell *)(base + header->cell_region_off);
         for (uint16_t row = 0; row < rows; row++) {
-            iso_write_row(base, header, cells + (size_t)row * columns, terminal,
+            iso_write_row(base, header, cells + (size_t)row * ISO_LAYOUT_COLUMNS, terminal,
                           iso_visible_row_at, row, columns, 0);
         }
         header->damage_row_lo = 0;

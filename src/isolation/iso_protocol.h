@@ -17,6 +17,13 @@
 #define ISO_MAGIC 0x4e49534fu /* "NISO" */
 #define ISO_MAX_COLUMNS 2048u
 #define ISO_MAX_ROWS 512u
+/* geometry cap for the shared segment layout: the cell region uses this
+   fixed stride regardless of the live dimensions, so resizing never moves
+   regions and never requires segment regrowth. the memfd is sparse —
+   untouched rows cost no resident memory, so the cap is a layout constant
+   rather than a memory commitment */
+#define ISO_LAYOUT_COLUMNS 512u
+#define ISO_LAYOUT_ROWS 200u
 #define ISO_STRING_REGION_BYTES (256u * 1024u)
 #define ISO_SCROLLBACK_ROWS 1024u
 
