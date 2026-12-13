@@ -1032,7 +1032,10 @@ static void iso_mux_signal(void)
 {
     if (g_mux_pipe[1] >= 0) {
         uint8_t byte = 1;
-        (void)write(g_mux_pipe[1], &byte, 1);
+        /* best-effort wakeup: the byte content is irrelevant, and a full or
+           closed pipe simply means the mux thread is already awake or gone */
+        ssize_t written = write(g_mux_pipe[1], &byte, 1);
+        (void)written;
     }
 }
 
@@ -1139,7 +1142,8 @@ static void *iso_mux_main(void *opaque)
         }
         if ((fds[0].revents & POLLIN) != 0) {
             uint8_t drain[64];
-            (void)read(g_mux_pipe[0], drain, sizeof(drain));
+            ssize_t drained = read(g_mux_pipe[0], drain, sizeof(drain));
+            (void)drained;
             continue; /* rebuild the set */
         }
         int index = 1;
