@@ -17,6 +17,8 @@
 #include <stddef.h>
 #include <sys/prctl.h>
 #include <sys/mman.h>
+#include <sys/ioctl.h>
+#include <termios.h>
 #include <sys/syscall.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
@@ -179,7 +181,17 @@ static bool install_seccomp_filter(void)
 #ifdef SYS_getuid
         ALLOW_SYSCALL(SYS_getuid),
 #endif
-#ifdef SYS_ioctl
+#if defined(SYS_ioctl) && defined(TIOCSWINSZ)
+        /* ioctl is a post-exploitation swiss army knife — TIOCSTI alone is
+           terminal input injection. only the winsize ioctls are legitimate
+           here (pty resize propagation); everything else is EPERM. the
+           request argument is inspected: args[1] low word on little-endian */
+        BPF_JUMP(BPF_JMP + BPF_JEQ + BPF_K, (unsigned)SYS_ioctl, 0, 4),
+        BPF_STMT(BPF_LD + BPF_W + BPF_ABS, (unsigned)offsetof(struct seccomp_data, args[1])),
+        BPF_JUMP(BPF_JMP + BPF_JEQ + BPF_K, (unsigned)TIOCSWINSZ, 1, 0),
+        BPF_JUMP(BPF_JMP + BPF_JEQ + BPF_K, (unsigned)TIOCGWINSZ, 0, 1),
+        BPF_STMT(BPF_RET + BPF_K, SECCOMP_RET_ALLOW),
+#elif defined(SYS_ioctl)
         ALLOW_SYSCALL(SYS_ioctl),
 #endif
 #ifdef SYS_kill

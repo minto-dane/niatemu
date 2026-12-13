@@ -587,6 +587,15 @@ if java_prog.found() and fs.is_file(meson.project_source_root() / '.deps/tla/tla
   )
 endif
 
+coqc_prog = find_program('coqc', required: false)
+if coqc_prog.found()
+  test('Coq UTF-8 decoder machine-checked proof',
+    coqc_prog,
+    args: [meson.project_source_root() / 'verification/coq/Utf8Decoder.v'],
+    timeout: 120,
+  )
+endif
+
 weston_prog = find_program('weston', required: false)
 if weston_prog.found() and sdl3.found() and fcft.found() and pixman.found()
   wayland_env = environment()
@@ -602,7 +611,7 @@ tmux_prog = find_program('tmux', required: false)
 if python3_prog.found() and tmux_prog.found()
   test('tmux differential terminal behavior',
     python3_prog,
-    args: [meson.project_source_root() / 'tests/differential_tmux.py'],
+    args: [meson.project_source_root() / 'tests/differential_tmux.py', transcript_exe],
     timeout: 30,
   )
 endif

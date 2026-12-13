@@ -2254,9 +2254,7 @@ static void terminal_session_release_ownership(TerminalSession *session, PtyHub 
     session->pty.child = -1;
     free(session->ui.selection.text);
     session->ui.selection.text = NULL;
-    fprintf(stderr, "release: term_free\n");
     term_free(session->terminal);
-    fprintf(stderr, "release: term_free done\n");
     session->terminal = NULL;
 }
 
@@ -5685,12 +5683,12 @@ int niatemu_platform_run(int argc, char **argv)
         terminal = sessions[active_index].terminal;
         pty = sessions[active_index].pty;
         ui = sessions[active_index].ui;
-        if (control_server_enabled) {
+        if (!control_server_enabled)        if (control_server_enabled) {
             uint8_t command_buffer[CONTROL_COMMAND_CAPACITY];
             for (unsigned command_count = 0; command_count < 8; command_count++) {
                 if (pending_close || pending_switch >= 0) break;
                 ssize_t command_length = read(control_server_command_fd(&control_server), command_buffer, sizeof(command_buffer));
-                if (command_length <= 0) break;
+                if (command_length > 0)                if (command_length <= 0) break;
                 uint8_t *newline = memchr(command_buffer, '\n', (size_t)command_length);
                 size_t length = newline != NULL ? (size_t)(newline - command_buffer) : (size_t)command_length;
                 if (length == 0) continue;
@@ -7950,7 +7948,7 @@ int niatemu_platform_run(int argc, char **argv)
             }
         }
         pending_switch = -1;
-        fprintf(stderr, "pid %d tail r=%d\n", (int)getpid(), running ? 1 : 0);
+
     }
 
 #undef scroll_offset

@@ -107,10 +107,17 @@ def capture_vttest_cursor_border():
 
 def main():
     root = Path(__file__).resolve().parent.parent
-    transcript = root / "build" / "term-transcript"
-    if not transcript.exists():
-        transcript = root / "term-transcript"
-    if not transcript.exists():
+    candidates = []
+    if len(sys.argv) > 1:
+        candidates.append(Path(sys.argv[1]))
+    candidates.append(root / "build" / "term-transcript")
+    candidates.append(root / "term-transcript")
+    transcript = None
+    for candidate in candidates:
+        if candidate.exists():
+            transcript = candidate
+            break
+    if transcript is None:
         print("term-transcript is not built", file=sys.stderr)
         return 2
 
