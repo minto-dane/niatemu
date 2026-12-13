@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <pthread.h>
 #include <sys/socket.h>
+#include <sys/mman.h>
 #include <errno.h>
 #include <poll.h>
 #include <unistd.h>
@@ -38,6 +39,13 @@ typedef struct IsoShimTerminal {
     IsoViewState view;
     IsoInputBridge *bridge;
     bool spawned;
+    /* scrollback conversion cache: cells are vended as pointers into this
+       single-line buffer, refilled when the requested line changes. the
+       ui consumes scrollback strictly line-by-line (copy/search/selection
+       all scan linearly), so one line of cache suffices — documented
+       constraint, not a coincidence */
+    TermCell scrollback_line[ISO_LAYOUT_COLUMNS];
+    int scrollback_line_index;
 } IsoShimTerminal;
 
 static IsoShimTerminal *iso_shim(TermTerminal *terminal)
@@ -101,6 +109,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
         return NULL;
     }
     (void)iso_view_refresh(&shim->view);
+    shim->scrollback_line_index = -1;
     shim->spawned = true;
     return (TermTerminal *)shim;
 }
@@ -192,8 +201,19 @@ const TermCell *term_view_cell_at(const TermTerminal *terminal, uint16_t row, ui
     if (terminal == NULL) return NULL;
     IsoShimTerminal *shim = ISO_CACHE(terminal);
     iso_refresh_if_needed(shim);
-    /* scrollback rows are a protocol extension — until then scroll_offset
-       beyond the visible screen yields blanks */
+    if (scroll_offset != 0) {
+        /* mirror termcore semantics exactly: the view window slides up
+           into the scrollback ring by scroll_offset lines */
+        uint16_t scrollback_count = term_scrollback_count(terminal);
+        if (scroll_offset > scrollback_count) return NULL;
+        int32_t total_lines = (int32_t)scrollback_count + shim->view.rows;
+        int32_t source = total_lines - shim->view.rows - scroll_offset + row;
+        if (source < 0) return NULL;
+        if (source < (int32_t)scrollback_count) {
+            return term_scrollback_cell_at(terminal, (uint16_t)source, column);
+        }
+        return iso_view_cell_at(&shim->view, (uint16_t)(source - (int32_t)scrollback_count), column, 0);
+    }
     return iso_view_cell_at(&shim->view, row, column, scroll_offset);
 }
 
@@ -270,10 +290,34 @@ bool term_last_command_output_range(const TermTerminal *terminal, uint32_t *star
 
 const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t line_index, uint16_t column)
 {
-    (void)line_index; (void)column;
-    if (terminal == NULL) return NULL;
-    /* scrollback rows are not yet published — treat as blank */
-    return NULL;
+    if (terminal == NULL || column >= ISO_LAYOUT_COLUMNS) return NULL;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&shim->client);
+    if (header == NULL || header->magic != ISO_MAGIC) return NULL;
+    if (line_index >= header->scrollback_count || line_index >= ISO_SCROLLBACK_ROWS) return NULL;
+    if ((int)line_index != shim->scrollback_line_index) {
+        /* convert the whole line in one pass — reads are direct from the
+           shared segment. tearing can produce transient wrong glyphs but
+           never memory-unsafe access: bounds are layout constants */
+        IsoClient *client = (IsoClient *)(void *)(uintptr_t)(const void *)&shim->client;
+        if (client->base == NULL || client->base == MAP_FAILED) return NULL;
+        const IsoCell *source = (const IsoCell *)(void *)(uintptr_t)(const void *)(client->base + ISO_SCROLLBACK_OFF)
+            + (size_t)line_index * ISO_LAYOUT_COLUMNS;
+        for (uint16_t index = 0; index < ISO_LAYOUT_COLUMNS; index++) {
+            TermCell *out = &shim->scrollback_line[index];
+            const IsoCell *in = &source[index];
+            out->scalar = in->scalar;
+            out->width = in->width;
+            out->continuation = in->continuation != 0;
+            out->drawn = in->scalar != 0;
+            out->attrs = in->attrs;
+            out->hyperlink = 0;
+            out->foreground = in->foreground;
+            out->background = in->background;
+        }
+        shim->scrollback_line_index = (int)line_index;
+    }
+    return &shim->scrollback_line[column];
 }
 
 size_t term_line_copy_text(const TermTerminal *terminal, uint32_t line_index,

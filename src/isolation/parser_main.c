@@ -160,11 +160,8 @@ int main(int argc, char **argv)
     header->version = ISO_VERSION;
     header->columns = columns;
     header->rows = rows;
-    header->cell_region_off = sizeof(IsoHeader);
-    /* layout: header | visible cells | scrollback cells | strings */
-    size_t visible_bytes = (size_t)ISO_LAYOUT_COLUMNS * ISO_LAYOUT_ROWS * sizeof(IsoCell);
-    size_t scrollback_bytes = (size_t)ISO_SCROLLBACK_ROWS * ISO_LAYOUT_COLUMNS * sizeof(IsoCell);
-    header->string_region_off = (uint32_t)(sizeof(IsoHeader) + visible_bytes + scrollback_bytes);
+    header->cell_region_off = ISO_VISIBLE_OFF;
+    header->string_region_off = ISO_STRINGS_OFF;
 
     /* spawn the shell on a fresh pty */
     int master = -1;
@@ -290,6 +287,31 @@ int main(int argc, char **argv)
         for (uint16_t row = 0; row < rows; row++) {
             iso_write_row(base, header, cells + (size_t)row * ISO_LAYOUT_COLUMNS, terminal,
                           iso_visible_row_at, row, columns, 0);
+        }
+        /* scrollback ring: publish the logical lines newest-region-first
+           exactly as term_scrollback_cell_at indexes them — the ui reads
+           them for scrollback viewing, search and selection. rows beyond
+           the live width stay zero (blank), matching the visible region */
+        IsoCell *scrollback = (IsoCell *)(base + ISO_SCROLLBACK_OFF);
+        uint16_t scrollback_count = term_scrollback_count(terminal);
+        for (uint16_t line = 0; line < scrollback_count && line < ISO_SCROLLBACK_ROWS; line++) {
+            IsoCell *target_row = scrollback + (size_t)line * ISO_LAYOUT_COLUMNS;
+            for (uint16_t column = 0; column < columns; column++) {
+                const TermCell *cell = term_scrollback_cell_at(terminal, line, column);
+                IsoCell *target = &target_row[column];
+                if (cell == NULL) {
+                    memset(target, 0, sizeof(*target));
+                    continue;
+                }
+                target->scalar = cell->scalar;
+                target->width = cell->width;
+                target->continuation = cell->continuation ? 1u : 0u;
+                target->attrs = cell->attrs;
+                target->foreground = cell->foreground;
+                target->background = cell->background;
+                target->grapheme_off = 0;
+                target->hyperlink_off = 0;
+            }
         }
         header->damage_row_lo = 0;
         header->damage_row_hi = rows;

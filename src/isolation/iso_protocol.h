@@ -41,6 +41,16 @@ typedef struct IsoCell {
     uint8_t continuation;   /* wide-char continuation cell */
 } IsoCell;
 
+/* shared layout arithmetic — both sides must agree exactly. layout:
+   header | visible cells (ISO_LAYOUT_ROWS rows at ISO_LAYOUT_COLUMNS
+   stride) | scrollback ring (ISO_SCROLLBACK_ROWS rows at the same
+   stride) | string region | slack */
+#define ISO_VISIBLE_BYTES ((size_t)ISO_LAYOUT_COLUMNS * ISO_LAYOUT_ROWS * sizeof(IsoCell))
+#define ISO_SCROLLBACK_BYTES ((size_t)ISO_SCROLLBACK_ROWS * ISO_LAYOUT_COLUMNS * sizeof(IsoCell))
+#define ISO_VISIBLE_OFF ((uint32_t)sizeof(IsoHeader))
+#define ISO_SCROLLBACK_OFF ((uint32_t)(sizeof(IsoHeader) + ISO_VISIBLE_BYTES))
+#define ISO_STRINGS_OFF ((uint32_t)(sizeof(IsoHeader) + ISO_VISIBLE_BYTES + ISO_SCROLLBACK_BYTES))
+
 typedef struct IsoHeader {
     volatile uint32_t seqlock_lo;  /* even = stable, odd = writer active */
     volatile uint32_t seqlock_hi;
