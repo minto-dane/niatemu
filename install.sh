@@ -143,9 +143,15 @@ if [ -x build-release/niatemu-iso ] && [ -x build-release/niatemu-parser ]; then
                 ""|*" ")[ -z "$(printf '%s' "$TODO" | tr -d ' ')" ] && break ;;
             esac
         done
-        if need_cmd patchelf && [ -f "$LIBDIR/fil-rt/ld-fil1-x86_64.so" ]; then
+        if [ -f "$LIBDIR/fil-rt/ld-fil1-x86_64.so" ]; then
+            if ! need_cmd patchelf; then
+                echo "error: patchelf is required to relocate the fil-c parser runtime." >&2
+                echo "       install it (apt/dnf/pacman: patchelf) or the parser would" >&2
+                echo "       silently depend on /opt/fil existing on this machine." >&2
+                exit 1
+            fi
             patchelf --set-interpreter "$LIBDIR/fil-rt/ld-fil1-x86_64.so" \
-                     --set-rpath "$LIBDIR/fil-rt" "$LIBDIR/niatemu-parser" 2>/dev/null || true
+                     --set-rpath "$LIBDIR/fil-rt" "$LIBDIR/niatemu-parser"
         fi
     fi
 else

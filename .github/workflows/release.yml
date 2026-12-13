@@ -22,7 +22,7 @@ jobs:
             libpixman-1-dev libxkbcommon-dev libwayland-dev wayland-protocols \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
             libxi-dev libxtst-dev libxss-dev libgl1-mesa-dev libegl1-mesa-dev \
-            libdbus-1-dev libibus-1.0-dev fcitx5-frontend-gtk3 dpkg-dev apt-utils gpg
+            libdbus-1-dev libibus-1.0-dev fcitx5-frontend-gtk3 dpkg-dev apt-utils gpg patchelf xz-utils
 
       - name: cache vendored dependencies
         uses: actions/cache@v4
@@ -33,6 +33,26 @@ jobs:
       - name: build vendored dependencies
         run: tools/build-deps.sh
 
+      - name: cache fil-c toolchain
+        id: filc-cache
+        uses: actions/cache@v4
+        with:
+          path: .deps/filc-toolchain
+          key: filc-0.687-linux-x86_64-v1
+
+      - name: install fil-c toolchain
+        if: steps.filc-cache.outputs.cache-hit != 'true'
+        run: |
+          # the memory-safe parser requires the fil-c compiler. without it
+          # meson silently falls back and the release would ship the
+          # non-isolated binary — so a download or hash failure here must
+          # fail the release, not degrade it
+          wget -q https://github.com/pizlonator/fil-c/releases/download/v0.687/filc-0.687-linux-x86_64.tar.xz -O /tmp/filc.tar.xz
+          echo "aab538401f78a47ab261ee79afed8c6b99e1d4848e263ae159a75b03c1288da1  /tmp/filc.tar.xz" | sha256sum -c -
+          mkdir -p .deps/filc-toolchain
+          tar -xJf /tmp/filc.tar.xz -C .deps/filc-toolchain --strip-components=1
+          cd .deps/filc-toolchain && sh setup.sh >/dev/null 2>&1 || true
+
       - name: build release binary
         env:
           CC: clang
@@ -40,6 +60,11 @@ jobs:
           export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
           meson setup build-release --buildtype=release -Dwerror=true
           ninja -C build-release
+
+      - name: verify fil-c parser built
+        run: |
+          export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
+          test -x build-release/niatemu-parser || { echo "::error::niatemu-parser missing — refusing to ship non-isolated release"; exit 1; }
 
       - name: stage install tree
         env:
