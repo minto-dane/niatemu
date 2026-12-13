@@ -42,6 +42,24 @@ def start_private_xserver(width=1280, height=800):
         time.sleep(0.05)
     env = dict(os.environ)
     env["DISPLAY"] = display
+    # real desktop sessions always have a dbus session bus; without one,
+    # libdbus autolaunch races when two terminals start at the same time —
+    # the loser of the autolaunch race kills its redundant dbus-daemon and
+    # eats a multi-second retry sleep inside the platform libraries, which
+    # made concurrently started windows map seconds late. provide the bus
+    # a real session would have instead of testing an environment no user
+    # ever runs.
+    bus_pid = None
+    if subprocess.run(["sh", "-c", "command -v dbus-daemon"],
+                      stdout=subprocess.DEVNULL, check=False).returncode == 0:
+        probe = subprocess.run(
+            ["dbus-daemon", "--session", "--print-address", "--fork", "--print-pid"],
+            stdout=subprocess.PIPE, text=True, env=env, check=False)
+        parts = probe.stdout.split()
+        if probe.returncode == 0 and len(parts) >= 2:
+            os.environ["DBUS_SESSION_BUS_ADDRESS"] = parts[0]
+            env["DBUS_SESSION_BUS_ADDRESS"] = parts[0]
+            bus_pid = int(parts[1])
     wm = None
     openbox = subprocess.run(["sh", "-c", "command -v openbox"],
                              stdout=subprocess.DEVNULL, check=False).returncode == 0
@@ -61,10 +79,13 @@ def start_private_xserver(width=1280, height=800):
     for key in ("ctrl", "shift", "alt", "super"):
         subprocess.run(["xdotool", "keyup", key], env=env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-    return display, xvfb, wm
+    return display, xvfb, wm, bus_pid
 
 
-def stop_private_xserver(display, xvfb, wm):
+def stop_private_xserver(display, xvfb, wm, bus_pid=None):
+    if bus_pid is not None:
+        subprocess.run(["kill", str(bus_pid)], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for proc in (wm, xvfb):
         if proc is not None and proc.poll() is None:
             proc.terminate()
@@ -87,12 +108,13 @@ class private_display:
         self.display = None
         self.xvfb = None
         self.wm = None
+        self.bus_pid = None
 
     def __enter__(self):
-        self.display, self.xvfb, self.wm = start_private_xserver()
+        self.display, self.xvfb, self.wm, self.bus_pid = start_private_xserver()
         os.environ["DISPLAY"] = self.display
         return self.display
 
     def __exit__(self, exc_type, exc, tb):
-        stop_private_xserver(self.display, self.xvfb, self.wm)
+        stop_private_xserver(self.display, self.xvfb, self.wm, self.bus_pid)
         return False
