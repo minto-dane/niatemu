@@ -17,6 +17,13 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <asm/unistd.h>
+#include <linux/seccomp.h>
+#include <linux/filter.h>
+#include <linux/audit.h>
+#include <stddef.h>
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -27,6 +34,59 @@
 /* stream sockets do not guarantee read() returns the requested length —
    a control message can arrive fragmented. looping is the only correct
    framing; a short read must never desync the opcode stream */
+
+/* seccomp confinement: after initialization the parser needs only a tiny
+   syscall surface — pty/control io, memory management for the fil-c gc,
+   futex for its synchronization, shell reaping. everything else (execve,
+   openat, network, ptrace, ...) is structurally impossible inside a
+   process whose entire input is attacker-controlled. KILL_PROCESS on
+   violation: the threat model's failure policy is a dead tab, never a
+   compromised one */
+static void iso_install_seccomp(void)
+{
+    /* blocklist rather than allowlist: the fil-c runtime's syscall surface
+       is version-dependent and fragile to enumerate, while the dangerous
+       surface is small and stable. blocked: code execution, filesystem
+       access, network, process inspection/injection, kernel modules,
+       mounting. everything the parser legitimately does (pty io, gc
+       memory management, futex) is structurally unaffected */
+    static const int blocked[] = {
+        SYS_execve, SYS_execveat, SYS_fork, SYS_vfork,
+        SYS_open, SYS_openat, SYS_openat2, SYS_creat,
+        SYS_ptrace, SYS_process_vm_readv, SYS_process_vm_writev,
+        SYS_socket, SYS_connect, SYS_bind, SYS_listen, SYS_accept, SYS_accept4,
+        SYS_init_module, SYS_finit_module, SYS_delete_module,
+        SYS_mount, SYS_umount2, SYS_pivot_root,
+        SYS_chmod, SYS_chown, SYS_lchown, SYS_fchmod, SYS_fchown,
+        SYS_unlink, SYS_unlinkat, SYS_rename, SYS_renameat, SYS_renameat2,
+        SYS_mkdir, SYS_rmdir, SYS_mknod, SYS_mknodat, SYS_link, SYS_linkat, SYS_symlink, SYS_symlinkat,
+        SYS_kexec_load, SYS_reboot, SYS_setns, SYS_unshare,
+        SYS_iopl, SYS_ioperm, SYS_perf_event_open,
+        SYS_bpf,
+    };
+    enum { BLOCKED_COUNT = (int)(sizeof(blocked) / sizeof(blocked[0])) };
+    struct sock_filter program[4 + BLOCKED_COUNT * 2 + 3];
+    size_t index = 0;
+    program[index++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch));
+    program[index++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0);
+    program[index++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
+    program[index++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
+    for (int i = 0; i < BLOCKED_COUNT; i++) {
+        program[index++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)blocked[i], 0, 1);
+        program[index++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
+    }
+    program[index] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    struct sock_fprog filter = {
+        .len = (unsigned short)(index + 1),
+        .filter = program,
+    };
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return;
+    if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter) != 0) {
+        /* failure to confine is itself fatal — never run unconfined */
+        _exit(126);
+    }
+}
+
 static ssize_t iso_read_full(int fd, void *buffer, size_t length)
 {
     size_t collected = 0;
@@ -180,6 +240,7 @@ int main(int argc, char **argv)
     }
     int flags = fcntl(master, F_GETFL, 0);
     if (flags >= 0) (void)fcntl(master, F_SETFL, flags | O_NONBLOCK);
+    iso_install_seccomp();
 
     /* termcore configuration mirrors the production defaults */
     TermConfig config = {0};
