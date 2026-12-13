@@ -694,6 +694,32 @@ static bool grid_grow_backing_impl(TermTerminal *terminal, uint16_t columns, uin
         grow_one_screen_prepare(terminal->alternate_screen, terminal->alternate_order, terminal->alternate_wrapped,
                                 old_cols, old_rows, new_cols, new_rows,
                                 &alternate_cells, &alternate_order_new, &alternate_wrapped_new);
+    if (terminal->alternate_screen == NULL) {
+        /* the order/wrapped arrays exist from term_new even while the cell
+           buffer is lazily unallocated, and they must track max_rows just
+           the same: terminal_ensure_alternate_screen later allocates the
+           cells at the grown stride, so a stale short order array makes the
+           very first alternate-screen write index out of bounds — the btop
+           crash. grow them here even though there are no cells to move */
+        alternate_ok = false;
+        alternate_order_new = calloc(new_rows, sizeof(uint16_t));
+        alternate_wrapped_new = calloc(new_rows, sizeof(uint8_t));
+        if (alternate_order_new == NULL || alternate_wrapped_new == NULL) {
+            free(alternate_order_new);
+            free(alternate_wrapped_new);
+            alternate_order_new = NULL;
+            alternate_wrapped_new = NULL;
+        } else {
+            for (uint16_t row = 0; row < old_rows; row++) {
+                alternate_order_new[row] = terminal->alternate_order[row];
+                alternate_wrapped_new[row] = terminal->alternate_wrapped[row];
+            }
+            for (uint16_t row = old_rows; row < new_rows; row++) {
+                alternate_order_new[row] = row;
+            }
+            alternate_ok = true;
+        }
+    }
     if (!alternate_ok) {
         free(normal_cells);
         free(normal_order_new);
@@ -709,9 +735,11 @@ static bool grid_grow_backing_impl(TermTerminal *terminal, uint16_t columns, uin
     terminal->normal_wrapped = normal_wrapped_new;
     if (terminal->alternate_screen != NULL) {
         free(terminal->alternate_screen);
+        terminal->alternate_screen = alternate_cells;
+    }
+    if (alternate_order_new != NULL) {
         free(terminal->alternate_order);
         free(terminal->alternate_wrapped);
-        terminal->alternate_screen = alternate_cells;
         terminal->alternate_order = alternate_order_new;
         terminal->alternate_wrapped = alternate_wrapped_new;
     }

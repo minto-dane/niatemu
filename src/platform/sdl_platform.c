@@ -2186,9 +2186,30 @@ static bool create_new_tab_session(TerminalSession sessions[PTY_HUB_MAX_SESSIONS
 {
     unsigned slot = PTY_HUB_MAX_SESSIONS;
     unsigned tab_slot = PTY_HUB_MAX_SESSIONS;
+    /* display order follows slot order, so recycling the lowest free tab
+       slot makes a fresh tab pop in wherever a long-dead tab used to be —
+       close tab 1 of 3 and the next new tab appears at the FRONT. chrome
+       appends new tabs at the end: prefer the first free slot beyond the
+       highest active one, and only fall back to holes once the tail is
+       exhausted */
+    int highest_active_tab = -1;
+    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+        if (tabs[index].active) highest_active_tab = (int)index;
+    }
     for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
         if (!sessions[index].active && slot == PTY_HUB_MAX_SESSIONS) slot = index;
-        if (!tabs[index].active && tab_slot == PTY_HUB_MAX_SESSIONS) tab_slot = index;
+        if (!tabs[index].active && tab_slot == PTY_HUB_MAX_SESSIONS &&
+            (int)index > highest_active_tab) {
+            tab_slot = index;
+        }
+    }
+    if (tab_slot == PTY_HUB_MAX_SESSIONS) {
+        for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
+            if (!tabs[index].active) {
+                tab_slot = index;
+                break;
+            }
+        }
     }
     if (slot == PTY_HUB_MAX_SESSIONS || tab_slot == PTY_HUB_MAX_SESSIONS) return false;
     if (!terminal_session_create(&sessions[slot], config, ui_config, broker, hub,
@@ -7985,7 +8006,11 @@ int niatemu_platform_run(int argc, char **argv)
             dirty = true;
         }
         if ((events & TERM_EVENT_TITLE_CHANGED) != 0) {
-            (void)SDL_SetWindowTitle(window, term_title(terminal));
+            /* fresh shells have no title until the first OSC sequence; an
+               empty window title reads as a broken window in taskbars and
+               window lists — use the same fallback the tab strip does */
+            unsigned wt_tab = active_tab_index(sessions, active_index);
+            (void)SDL_SetWindowTitle(window, tab_display_title(tabs, sessions, wt_tab, (int)active_index));
         }
         if ((events & TERM_EVENT_PROGRESS) != 0) {
             dirty = true;

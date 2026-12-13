@@ -685,6 +685,33 @@ static void test_synchronized_output_mode_state_and_completion_event(void)
     term_free(terminal);
 }
 
+static void test_resize_growth_before_first_alternate_screen_entry(void)
+{
+    /* the alternate screen cell buffer is lazily allocated, but its
+       order/wrapped arrays exist from term_new — growth with the buffer
+       still unallocated must grow those arrays too, or the first 1049h
+       after enlarging the window writes out of bounds (the btop crash) */
+    TermTerminal *terminal = make_terminal(10, 4);
+    CHECK(term_resize(terminal, 120, 40));
+    write_text(terminal, "\x1b[?1049h");
+    CHECK(term_validate_invariants(terminal));
+    write_text(terminal, "alternate-screen-write-after-growth");
+    CHECK(term_validate_invariants(terminal));
+    char text[1024];
+    collect_visible_terminal_text(terminal, text, sizeof(text));
+    CHECK(strstr(text, "alternate-screen-write-after-growth") != NULL);
+    /* and the reverse order: allocated first, then grown while inactive */
+    write_text(terminal, "\x1b[?1049l");
+    CHECK(term_resize(terminal, 150, 70));
+    write_text(terminal, "\x1b[?1049h");
+    CHECK(term_validate_invariants(terminal));
+    write_text(terminal, "second-entry");
+    collect_visible_terminal_text(terminal, text, sizeof(text));
+    CHECK(strstr(text, "second-entry") != NULL);
+    write_text(terminal, "\x1b[?1049l");
+    term_free(terminal);
+}
+
 static void test_repeated_horizontal_reflow_preserves_text_order(void)
 {
     TermTerminal *terminal = make_terminal(10, 4);
@@ -2062,6 +2089,7 @@ int main(void)
     test_mode66_controls_application_keypad();
     test_mode1046_gates_alternate_screen_switching();
     test_synchronized_output_mode_state_and_completion_event();
+    test_resize_growth_before_first_alternate_screen_entry();
     test_repeated_horizontal_reflow_preserves_text_order();
     test_deccolm_requires_permission_and_reports_size_change();
     test_deccolm_no_clear_mode_preserves_content();
