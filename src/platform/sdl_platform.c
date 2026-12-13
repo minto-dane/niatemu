@@ -2254,7 +2254,9 @@ static void terminal_session_release_ownership(TerminalSession *session, PtyHub 
     session->pty.child = -1;
     free(session->ui.selection.text);
     session->ui.selection.text = NULL;
+    fprintf(stderr, "release: term_free\n");
     term_free(session->terminal);
+    fprintf(stderr, "release: term_free done\n");
     session->terminal = NULL;
 }
 
@@ -2894,6 +2896,29 @@ static size_t serialize_tab_migration(const TerminalSession *session, char **out
     return length;
 }
 
+#ifdef NIATEMU_ISOLATED
+/* rebuild a migration blob as [IsoHandoffHeader][workspace serialization] —
+   the iso target reads pid/dims from the header and may still use the
+   snapshot text for the tab title; terminal content itself never serializes */
+static char *iso_handoff_wrap(const char *serialized, size_t serialized_length,
+                              pid_t child, uint16_t columns, uint16_t rows, size_t *out_length)
+{
+    if (serialized == NULL || serialized_length == 0) return NULL;
+    size_t total = sizeof(IsoHandoffHeader) + serialized_length;
+    char *wrapped = malloc(total);
+    if (wrapped == NULL) return NULL;
+    IsoHandoffHeader *header = (IsoHandoffHeader *)(void *)wrapped;
+    memset(header, 0, sizeof(*header));
+    memcpy(header->magic, ISO_HANDOFF_MAGIC, 8);
+    header->child_pid = (int32_t)child;
+    header->columns = columns;
+    header->rows = rows;
+    memcpy(wrapped + sizeof(IsoHandoffHeader), serialized, serialized_length);
+    *out_length = total;
+    return wrapped;
+}
+#endif
+
 /* hand the single-pane tab owning `pane` to the niatemu window listening on
    target_socket: serialize, fd-pass through the session broker, then release
    local ownership on success. the caller decides what happens to this window
@@ -2909,9 +2934,34 @@ static bool migrate_tab_into_socket(TerminalSession sessions[PTY_HUB_MAX_SESSION
     if (!sessions[pane].active || sessions[pane].pty.master < 0) return false;
     char *state_blob = NULL;
     size_t state_length = serialize_tab_migration(&sessions[pane], &state_blob);
-    bool migrated = state_length != 0 &&
+    bool migrated = false;
+#ifdef NIATEMU_ISOLATED
+    /* iso handoff: the terminal state lives in the parser process, so the
+       parser itself migrates — pass its control socket and shm memfd. the
+       workspace blob still travels (it carries title/cwd and now the iso
+       handoff header) but nothing is replayed on the target */
+    int iso_control = -1, iso_shm = -1;
+    pid_t iso_child = -1;
+    uint16_t iso_cols = 0, iso_rows = 0;
+    if (iso_shim_steal(sessions[pane].terminal, &iso_control, &iso_shm,
+                       &iso_child, &iso_cols, &iso_rows)) {
+        size_t wrapped_length = 0;
+        char *wrapped = iso_handoff_wrap(state_blob, state_length, iso_child, iso_cols, iso_rows, &wrapped_length);
+        if (wrapped != NULL) {
+            migrated = session_broker_adopt_into_window_iso(broker, target_socket, wrapped, wrapped_length,
+                                                            iso_control, iso_shm);
+            free(wrapped);
+        }
+        if (!migrated) {
+            close(iso_control);
+            close(iso_shm);
+        }
+    }
+#else
+    migrated = state_length != 0 &&
         session_broker_adopt_into_window(broker, target_socket, state_blob, state_length,
                                          sessions[pane].pty.master);
+#endif
     free(state_blob);
     if (!migrated) return false;
     terminal_session_release_ownership(&sessions[pane], hub);
@@ -2946,16 +2996,38 @@ static bool adopt_migrated_tab(TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
 
     char working_directory[1024] = "";
     char title[256] = "";
+    bool skip_replay = false;
+#ifdef NIATEMU_ISOLATED
+    /* the iso handoff blob is [header][snapshot]; the parser kept its own
+       state, so the scrollback must not replay (it would duplicate). only
+       the title/cwd metadata is worth extracting */
+    skip_replay = true;
+#endif
     char *serialized = malloc(1u << 20);
     if (serialized != NULL) {
+        (void)lseek(state_fd, 0, SEEK_SET);
         ssize_t length = read(state_fd, serialized, (1u << 20) - 1u);
         if (length > 0) {
+#ifdef NIATEMU_ISOLATED
+            /* skip the fixed handoff header before parsing the snapshot */
+            size_t parse_offset = 0;
+            if ((size_t)length >= sizeof(IsoHandoffHeader) &&
+                memcmp(serialized, ISO_HANDOFF_MAGIC, 8) == 0) {
+                parse_offset = sizeof(IsoHandoffHeader);
+            }
+#endif
             WorkspaceSnapshot snapshot;
             workspace_snapshot_init(&snapshot);
-            if (workspace_snapshot_parse(&snapshot, serialized, (size_t)length)) {
+#ifdef NIATEMU_ISOLATED
+            bool parsed = length > (ssize_t)parse_offset &&
+                workspace_snapshot_parse(&snapshot, serialized + parse_offset, (size_t)length - parse_offset);
+#else
+            bool parsed = workspace_snapshot_parse(&snapshot, serialized, (size_t)length);
+#endif
+            if (parsed) {
                 for (unsigned scan = 0; scan < WORKSPACE_MAX_PANES; scan++) {
                     if (!snapshot.panes[scan].present) continue;
-                    workspace_replay_scrollback(terminal, &snapshot.panes[scan]);
+                    if (!skip_replay) workspace_replay_scrollback(terminal, &snapshot.panes[scan]);
                     if (snapshot.panes[scan].working_directory[0] != '\0') {
                         snprintf(working_directory, sizeof(working_directory), "%s",
                                  snapshot.panes[scan].working_directory);
@@ -2977,7 +3049,17 @@ static bool adopt_migrated_tab(TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
     memset(session, 0, sizeof(*session));
     session->terminal = terminal;
     session->pty = (PosixPty){.master = master_fd, .child = -1};
-    session->hub_slot = pty_hub_attach(hub, master_fd);
+#ifdef NIATEMU_ISOLATED
+    /* master_fd here is the parser control socket owned by the shim — the
+       session must bind to the shim's input bridge and parser pid instead */
+    session->pty.master = iso_shim_input_fd(terminal);
+    session->pty.child = iso_shim_child_pid(terminal);
+    if (session->pty.master < 0) {
+        term_free(terminal);
+        return false;
+    }
+#endif
+    session->hub_slot = pty_hub_attach(hub, session->pty.master);
     if (session->hub_slot < 0) {
         term_free(terminal);
         return false;
@@ -4855,6 +4937,10 @@ int niatemu_platform_run(int argc, char **argv)
     (void)argc;
     int adopt_fd = -1;
     int adopt_state_fd = -1;
+    int adopt_shm_fd = -1;
+#ifndef NIATEMU_ISOLATED
+    (void)adopt_shm_fd;
+#endif
     const char *adopt_state = NULL;
     const char *shell = getenv("SHELL");
     for (int argi = 1; argi < argc; argi++) {
@@ -4862,6 +4948,8 @@ int niatemu_platform_run(int argc, char **argv)
             adopt_fd = atoi(argv[argi] + 11);
         } else if (strncmp(argv[argi], "--adopt-state-fd=", 17) == 0) {
             adopt_state_fd = atoi(argv[argi] + 17);
+        } else if (strncmp(argv[argi], "--adopt-shm-fd=", 15) == 0) {
+            adopt_shm_fd = atoi(argv[argi] + 15);
         } else if (strncmp(argv[argi], "--adopt-state=", 14) == 0) {
             adopt_state = argv[argi] + 14;
         } else if (argv[argi][0] != '-') {
@@ -5001,6 +5089,26 @@ int niatemu_platform_run(int argc, char **argv)
                               initial_working_directory);
 #endif
     TermError error = TERM_ERROR_NONE;
+#ifdef NIATEMU_ISOLATED
+    /* iso handoff adopt: the state memfd carries the handoff header (pid and
+       dimensions); the shm memfd and control socket arrived as inherited fds.
+       preset the shim so term_new below adopts the migrating parser instead
+       of spawning a fresh one — the terminal appears exactly as it was,
+       scrollback and screen state intact, and nothing is replayed */
+    bool iso_adopting = false;
+    if (adopt_shm_fd >= 0 && adopt_fd >= 0 && adopt_state_fd >= 0) {
+        IsoHandoffHeader handoff;
+        (void)lseek(adopt_state_fd, 0, SEEK_SET);
+        ssize_t header_read = read(adopt_state_fd, &handoff, sizeof(handoff));
+        if (header_read == (ssize_t)sizeof(handoff) && memcmp(handoff.magic, ISO_HANDOFF_MAGIC, 8) == 0) {
+            iso_shim_set_adopt(adopt_fd, adopt_shm_fd, (pid_t)handoff.child_pid,
+                               handoff.columns, handoff.rows);
+            iso_adopting = true;
+        } else {
+            (void)lseek(adopt_state_fd, 0, SEEK_SET);
+        }
+    }
+#endif
     TermTerminal *terminal = term_new(&config, &error);
     if (terminal == NULL) {
         fprintf(stderr, "failed to create terminal core: %d\n", (int)error);
@@ -5036,13 +5144,16 @@ int niatemu_platform_run(int argc, char **argv)
         /* adopt mode: this window hosts a tab migrated from another window;
            the PTY master fd was inherited from the spawning process and the
            shell keeps running undisturbed */
-        pty.master = adopt_fd;
-        pty.child = -1;
+#ifdef NIATEMU_ISOLATED
+        if (adopt_shm_fd < 0)
+#endif
+        {
+            pty.master = adopt_fd;
+            pty.child = -1;
+        }
         initial_spawned = true;
         if (fcntl(adopt_fd, F_GETFD) < 0) {
             fprintf(stderr, "adopt: fd %d invalid: %s\n", adopt_fd, strerror(errno));
-        } else {
-            fprintf(stderr, "adopt: fd %d ok\n", adopt_fd);
         }
     } else if (ui_config.serial_device[0] != '\0') {
         initial_spawned = session_broker_available &&
@@ -5282,6 +5393,48 @@ int niatemu_platform_run(int argc, char **argv)
     sessions[0].ui.previous_scrollback_epoch = term_scrollback_epoch(terminal);
     snprintf(sessions[0].fallback_working_directory, sizeof(sessions[0].fallback_working_directory),
              "%s", initial_working_directory);
+#ifdef NIATEMU_ISOLATED
+    if (iso_adopting) {
+        /* the parser kept its own state — replaying the scrollback would
+           duplicate content it already holds. only the tab title and cwd
+           metadata are worth lifting out of the post-header snapshot */
+        size_t remaining = 0;
+        IsoHandoffHeader already_read;
+        (void)lseek(adopt_state_fd, 0, SEEK_SET);
+        ssize_t again = read(adopt_state_fd, &already_read, sizeof(already_read));
+        if (again == (ssize_t)sizeof(already_read)) {
+            char *snapshot_text = malloc(1u << 20);
+            if (snapshot_text != NULL) {
+                ssize_t text_length = read(adopt_state_fd, snapshot_text, (1u << 20) - 1u);
+                if (text_length > 0) {
+                    remaining = (size_t)text_length;
+                    WorkspaceSnapshot adopt_snapshot;
+                    workspace_snapshot_init(&adopt_snapshot);
+                    if (workspace_snapshot_parse(&adopt_snapshot, snapshot_text, remaining)) {
+                        for (unsigned scan = 0; scan < WORKSPACE_MAX_PANES; scan++) {
+                            if (!adopt_snapshot.panes[scan].present) continue;
+                            if (adopt_snapshot.panes[scan].working_directory[0] != '\0') {
+                                snprintf(sessions[0].fallback_working_directory,
+                                         sizeof(sessions[0].fallback_working_directory), "%s",
+                                         adopt_snapshot.panes[scan].working_directory);
+                            }
+                            break;
+                        }
+                        for (unsigned scan = 0; scan < WORKSPACE_MAX_TABS; scan++) {
+                            if (adopt_snapshot.tabs[scan].present && adopt_snapshot.tabs[scan].title[0] != '\0') {
+                                session_restore_title(&sessions[0], adopt_snapshot.tabs[scan].title);
+                                break;
+                            }
+                        }
+                    }
+                }
+                free(snapshot_text);
+            }
+        }
+        close(adopt_state_fd);
+        adopt_state_fd = -1;
+    }
+#endif
     if (adopt_state_fd >= 0) {
         /* state arrives in an inherited anonymous fd (memfd) so the sandboxed
            process never needs open() to receive it */
@@ -5531,17 +5684,25 @@ int niatemu_platform_run(int argc, char **argv)
                        server thread and remain valid in this process */
                     int adopt_master = 0;
                     int adopt_statefd = 0;
+                    int adopt_shmfd = 0;
                     bool master_seen = false;
                     bool state_seen = false;
+                    bool shm_seen = false;
+#ifndef NIATEMU_ISOLATED
+                    (void)shm_seen;
+                    (void)adopt_shmfd;
+#endif
                     int *fd_target = &adopt_master;
                     for (unsigned fd_scan = 1; fd_scan < length; fd_scan++) {
                         uint8_t fd_digit = command_buffer[fd_scan];
                         if (fd_digit >= '0' && fd_digit <= '9') {
                             *fd_target = *fd_target * 10 + (fd_digit - '0');
                             if (fd_target == &adopt_master) master_seen = true;
-                            else state_seen = true;
+                            else if (fd_target == &adopt_statefd) state_seen = true;
+                            else shm_seen = true;
                         } else if (fd_digit == ':') {
-                            fd_target = &adopt_statefd;
+                            if (fd_target == &adopt_master) fd_target = &adopt_statefd;
+                            else fd_target = &adopt_shmfd;
                         }
                     }
                     if (!master_seen || !state_seen) {
@@ -5549,6 +5710,22 @@ int niatemu_platform_run(int argc, char **argv)
                         adopt_statefd = -1;
                     }
                     if (adopt_master >= 0 && adopt_statefd >= 0) {
+#ifdef NIATEMU_ISOLATED
+                        if (shm_seen && adopt_shmfd >= 0) {
+                            /* isolated handoff: the parser process migrates
+                               wholesale — read the handoff header for pid and
+                               dimensions, preset the shim and let the regular
+                               adopt path's term_new pick it up */
+                            IsoHandoffHeader handoff;
+                            (void)lseek(adopt_statefd, 0, SEEK_SET);
+                            ssize_t got_header = read(adopt_statefd, &handoff, sizeof(handoff));
+                            if (got_header == (ssize_t)sizeof(handoff) &&
+                                memcmp(handoff.magic, ISO_HANDOFF_MAGIC, 8) == 0) {
+                                iso_shim_set_adopt(adopt_master, adopt_shmfd, (pid_t)handoff.child_pid,
+                                                   handoff.columns, handoff.rows);
+                            }
+                        }
+#endif
                         TermConfig adopt_config = config;
                         adopt_config.columns = content_columns;
                         adopt_config.rows = content_rows;
@@ -6169,10 +6346,34 @@ int niatemu_platform_run(int argc, char **argv)
                                 /* the sandboxed terminal process cannot fork+exec
                                    itself; the broker (outside the sandbox) performs
                                    the spawn and fd transfer */
-                                bool spawned_detach = session_broker_available &&
+                                bool spawned_detach = false;
+#ifdef NIATEMU_ISOLATED
+                                int iso_control = -1, iso_shm = -1;
+                                pid_t iso_child = -1;
+                                uint16_t iso_cols = 0, iso_rows = 0;
+                                if (iso_shim_steal(sessions[pane].terminal, &iso_control, &iso_shm,
+                                                   &iso_child, &iso_cols, &iso_rows)) {
+                                    size_t wrapped_length = 0;
+                                    char *wrapped = iso_handoff_wrap(state_blob, state_length, iso_child,
+                                                                     iso_cols, iso_rows, &wrapped_length);
+                                    if (wrapped != NULL) {
+                                        spawned_detach = session_broker_available &&
+                                            session_broker_spawn_detached_window_iso(&session_broker, executable_path,
+                                                                                     wrapped, wrapped_length,
+                                                                                     iso_control, iso_shm);
+                                        free(wrapped);
+                                    }
+                                    if (!spawned_detach) {
+                                        close(iso_control);
+                                        close(iso_shm);
+                                    }
+                                }
+#else
+                                spawned_detach = session_broker_available &&
                                     session_broker_spawn_detached_window(&session_broker, executable_path,
                                                                          state_blob, state_length,
                                                                          sessions[pane].pty.master);
+#endif
                                 free(state_blob);
                                 if (spawned_detach) {
                                     /* the new window owns the master now; drop our copy
@@ -7717,6 +7918,7 @@ int niatemu_platform_run(int argc, char **argv)
             }
         }
         pending_switch = -1;
+        fprintf(stderr, "pid %d tail r=%d\n", (int)getpid(), running ? 1 : 0);
     }
 
 #undef scroll_offset

@@ -27,6 +27,12 @@ bool session_broker_spawn_serial(SessionBroker *broker, PosixPty *pty, uint16_t 
 bool session_broker_spawn_window(SessionBroker *broker, const char *executable_path);
 unsigned session_broker_enumerate_windows(SessionBroker *broker, const char *self_socket_name,
                                           char sockets[][256], char labels[][96], unsigned capacity);
+bool session_broker_spawn_detached_window_iso(SessionBroker *broker, const char *executable_path,
+                                              const char *state_blob, size_t state_length,
+                                              int control_fd, int shm_fd);
+bool session_broker_adopt_into_window_iso(SessionBroker *broker, const char *target_socket,
+                                          const char *state_blob, size_t state_length,
+                                          int control_fd, int shm_fd);
 bool session_broker_adopt_into_window(SessionBroker *broker, const char *target_socket,
                                       const char *state_blob, size_t state_length, int master_fd);
 bool session_broker_spawn_detached_window(SessionBroker *broker, const char *executable_path,

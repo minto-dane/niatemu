@@ -101,25 +101,40 @@ static void *control_server_main(void *argument)
             ssize_t received = recvmsg(connection, &message, 0);
 #endif
             if (received == 1 && first == 'A') {
-                int passed[2] = {-1, -1};
+                int passed[3] = {-1, -1, -1};
                 unsigned found = 0;
                 for (struct cmsghdr *header = CMSG_FIRSTHDR(&message);
-                     header != NULL && found < 2;
+                     header != NULL && found < 3;
                      header = CMSG_NXTHDR(&message, header)) {
                     if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) continue;
                     int *fds = (int *)CMSG_DATA(header);
                     unsigned count = (unsigned)((header->cmsg_len - CMSG_LEN(0)) / sizeof(int));
-                    for (unsigned i = 0; i < count && found < 2; i++) {
+                    for (unsigned i = 0; i < count && found < 3; i++) {
                         passed[found++] = fds[i];
                     }
                 }
                 /* the master fd must actually be a terminal — adopting an
                    arbitrary fd would let a same-uid process feed controlled
                    bytes into the terminal parser through a channel that was
-                   never a pty (the audit's S-8) */
-                if (found == 2 && passed[0] >= 0 && passed[1] >= 0 && isatty(passed[0])) {
-                    char forward[64];
-                    int length_out = snprintf(forward, sizeof(forward), "A%d:%d\n", passed[0], passed[1]);
+                   never a pty (the audit's S-8). isolated builds instead pass
+                   the parser control socket plus the shm memfd as a third fd:
+                   the socket must really be a unix-domain socketpair end */
+                bool legacy_valid = found == 2 && passed[0] >= 0 && passed[1] >= 0 && isatty(passed[0]);
+                bool iso_valid = false;
+                if (found == 3 && passed[0] >= 0 && passed[1] >= 0 && passed[2] >= 0) {
+                    struct stat st;
+                    int socktype = 0;
+                    socklen_t optlen = sizeof(socktype);
+                    iso_valid = fstat(passed[0], &st) == 0 && S_ISSOCK(st.st_mode) &&
+                                getsockopt(passed[0], SOL_SOCKET, SO_TYPE, &socktype, &optlen) == 0 &&
+                                socktype == SOCK_SEQPACKET &&
+                                fstat(passed[2], &st) == 0 && S_ISREG(st.st_mode);
+                }
+                if (legacy_valid || iso_valid) {
+                    char forward[96];
+                    int length_out = iso_valid
+                        ? snprintf(forward, sizeof(forward), "A%d:%d:%d\n", passed[0], passed[1], passed[2])
+                        : snprintf(forward, sizeof(forward), "A%d:%d\n", passed[0], passed[1]);
                     if (length_out > 0 && (size_t)length_out < sizeof(forward)) {
                         ssize_t written = write(server->pipefd[CONTROL_PIPE_WRITE_END], forward, (size_t)length_out);
                         (void)written;

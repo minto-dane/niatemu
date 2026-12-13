@@ -81,7 +81,13 @@ static bool iso_client_map(IsoClient *client)
     /* generous under load: fil-c runtime startup + truncation must finish first */
     for (int attempt = 0; attempt < 500; attempt++) {
         struct stat st;
-        if (fstat(client->shm_fd, &st) == 0 && st.st_size >= (off_t)client->segment_size) {
+        if (fstat(client->shm_fd, &st) != 0) {
+            /* the fd is closed or invalid — this is never the startup race
+               (a stolen/inert client after a handoff, or a use-after-release
+               access). retrying would just stall the caller for seconds */
+            return false;
+        }
+        if (st.st_size >= (off_t)client->segment_size) {
             client->base = mmap(NULL, client->segment_size, PROT_READ, MAP_SHARED, client->shm_fd, 0);
             return client->base != MAP_FAILED;
         }

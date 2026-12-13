@@ -111,6 +111,22 @@ void iso_shim_set_shell_command(const char *command)
    serially on the ui thread, so a simple handoff is race-free */
 static const char *g_iso_next_command = NULL;
 static const char *g_iso_next_cwd = NULL;
+/* adopt preset: when control_fd >= 0 the next term_new adopts these fds
+   instead of spawning — set by the detach/merge handoff receiver */
+static int g_iso_adopt_control_fd = -1;
+static int g_iso_adopt_shm_fd = -1;
+static pid_t g_iso_adopt_child = -1;
+static uint16_t g_iso_adopt_columns = 0;
+static uint16_t g_iso_adopt_rows = 0;
+void iso_shim_set_adopt(int control_fd, int shm_fd, pid_t child,
+                        uint16_t columns, uint16_t rows)
+{
+    g_iso_adopt_control_fd = control_fd;
+    g_iso_adopt_shm_fd = shm_fd;
+    g_iso_adopt_child = child;
+    g_iso_adopt_columns = columns;
+    g_iso_adopt_rows = rows;
+}
 /* once the ui is seccomp-confined it cannot fork — parser spawning must be
    delegated to the session broker, which the ui wires up at startup */
 static void *g_iso_broker = NULL;
@@ -144,7 +160,22 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     g_iso_next_cwd = NULL;
     const char *parser = g_iso_parser_path != NULL ? g_iso_parser_path : "niatemu-parser";
     bool spawned = false;
-    if (g_iso_broker != NULL) {
+    if (g_iso_adopt_control_fd >= 0) {
+        /* cross-window migration: the parser already runs elsewhere and its
+           fds arrived by handoff — adopt them exactly like a broker spawn */
+        int control_fd = g_iso_adopt_control_fd;
+        int shm_fd = g_iso_adopt_shm_fd;
+        pid_t child = g_iso_adopt_child;
+        uint16_t adopt_columns = g_iso_adopt_columns;
+        uint16_t adopt_rows = g_iso_adopt_rows;
+        g_iso_adopt_control_fd = -1;
+        g_iso_adopt_shm_fd = -1;
+        g_iso_adopt_child = -1;
+        if (adopt_columns == 0) adopt_columns = config->columns;
+        if (adopt_rows == 0) adopt_rows = config->rows;
+        spawned = iso_client_adopt(&shim->client, control_fd, shm_fd, child,
+                                   adopt_columns, adopt_rows);
+    } else if (g_iso_broker != NULL) {
         /* post-sandbox operation: the broker forks on our behalf and passes
            the control+shm fds back — the ui never needs fork/exec */
         int control_fd = -1, shm_fd = -1;
@@ -1234,4 +1265,33 @@ pid_t iso_shim_child_pid(void *terminal)
     if (terminal == NULL) return -1;
     IsoShimTerminal *shim = (IsoShimTerminal *)terminal;
     return shim->client.child;
+}
+
+/* detach/merge handoff: extract the parser endpoints so another window
+   can adopt them. ownership of the control socket and shm memfd moves to
+   the caller — the shim is left inert: the mux stops bridging it, the
+   input pipe is closed (input routing belongs to the adopting window now)
+   and term_free will neither close the stolen fds nor kill the parser */
+bool iso_shim_steal(void *terminal, int *control_fd_out, int *shm_fd_out,
+                    pid_t *child_out, uint16_t *columns_out, uint16_t *rows_out)
+{
+    if (terminal == NULL) return false;
+    IsoShimTerminal *shim = (IsoShimTerminal *)terminal;
+    if (shim->client.control_fd < 0 || shim->client.shm_fd < 0) return false;
+    if (shim->bridge != NULL) {
+        iso_mux_unregister(shim->bridge);
+        close(shim->bridge->ui_fd);
+        close(shim->bridge->pair_fd);
+        free(shim->bridge);
+        shim->bridge = NULL;
+    }
+    if (control_fd_out != NULL) *control_fd_out = shim->client.control_fd;
+    if (shm_fd_out != NULL) *shm_fd_out = shim->client.shm_fd;
+    if (child_out != NULL) *child_out = shim->client.child;
+    if (columns_out != NULL) *columns_out = (uint16_t)shim->view.columns;
+    if (rows_out != NULL) *rows_out = (uint16_t)shim->view.rows;
+    shim->client.control_fd = -1;
+    shim->client.shm_fd = -1;
+    shim->client.child = -1;
+    return true;
 }
