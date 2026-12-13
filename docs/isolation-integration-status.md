@@ -255,3 +255,19 @@ view shadow-copy path for the adopted (broker-spawned) memfd mapping
 differs from the direct-spawned first terminal. debug prints were left
 out of the committed tree; reproduce with xdotool type into a
 ctrl+shift+t tab on Xvfb :77.
+
+## debugging state part 5 (2026-12-14) — input loss isolated to second-terminal leg
+NARROWED: tab1 is fully functional post-fixes (echo/render/events all
+verified by screenshot). for tab2: parser publishes correct cells, mux
+forwards keystroke bytes (observed), yet neither shell ever echoes the
+typed text (verified by direct memfd cell reads — both parsers' row0
+unchanged after typing). protocol-level input verified working in the
+harness (iso_client_input round-trips echo). therefore the loss is in
+the ui-to-mux or mux-to-parser leg SPECIFIC to post-sandbox sessions:
+either (a) keystroke routing never writes to tab2's ui_fd (focus/
+activation or hub write-slot issue), or (b) iso_client_input fails from
+the mux context for the adopted control socket. next step: instrument
+iso_client_input's return in the mux and the hub write return for the
+second session; check whether pty_hub_write_fd finds the slot (fd
+equality) and whether the hub thread drains output rings for unix
+socketpair fds (writable polling may assume pty semantics).
