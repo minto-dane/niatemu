@@ -421,7 +421,7 @@ void grid_insert_cells(TermTerminal *terminal, uint16_t amount)
     uint16_t width = (uint16_t)(end - column);
     amount = clamp_amount(amount, width);
 
-    TermCell original[1024];
+    TermCell original[2048]; /* max_columns is invariant-capped at 2048 (config validation) */
     memcpy(original, &terminal->screen[terminal_index(terminal, row, 0)],
            (size_t)terminal->max_columns * sizeof(TermCell));
     for (uint16_t i = 0; i < terminal->max_columns; i++) {
@@ -452,7 +452,7 @@ void grid_delete_cells(TermTerminal *terminal, uint16_t amount)
     uint16_t width = (uint16_t)(end - column);
     amount = clamp_amount(amount, width);
 
-    TermCell original[1024];
+    TermCell original[2048]; /* max_columns is invariant-capped at 2048 (config validation) */
     memcpy(original, &terminal->screen[terminal_index(terminal, row, 0)],
            (size_t)terminal->max_columns * sizeof(TermCell));
     for (uint16_t i = 0; i < terminal->max_columns; i++) {
@@ -493,7 +493,7 @@ void grid_shift_columns_at(TermTerminal *terminal, uint16_t amount, bool left, u
     amount = clamp_amount(amount, width);
 
     for (uint16_t row = terminal->scroll_top; row <= terminal->scroll_bottom; row++) {
-        TermCell original[1024];
+        TermCell original[2048]; /* max_columns is invariant-capped at 2048 (config validation) */
         memcpy(original, &terminal->screen[terminal_index(terminal, row, 0)],
                (size_t)terminal->max_columns * sizeof(TermCell));
         for (uint16_t i = 0; i < terminal->max_columns; i++) {

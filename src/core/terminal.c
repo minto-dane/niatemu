@@ -638,8 +638,14 @@ static void clamp_cursor(TermTerminal *terminal, TermCellPoint *cursor)
    Cells are moved wholesale (ownership transfers with the memory, so no
    reference counts change); rows/columns outside the old extent start as
    fresh zeroed cells exactly as in term_new. */
-static bool grow_one_screen(TermCell **buffer, uint16_t **order, uint8_t **wrapped,
-                            uint16_t old_cols, uint16_t old_rows, uint16_t new_cols, uint16_t new_rows)
+/* allocate and populate a grown screen without touching the live pointers.
+   growth is commit-phase only after every allocation has succeeded, so a
+   partial failure leaves the terminal fully consistent (the previous
+   design freed-and-replaced one screen before allocating the other, so an
+   OOM in the second left terminal->screen dangling into freed memory) */
+static bool grow_one_screen_prepare(const TermCell *buffer, const uint16_t *order, const uint8_t *wrapped,
+                                    uint16_t old_cols, uint16_t old_rows, uint16_t new_cols, uint16_t new_rows,
+                                    TermCell **out_cells, uint16_t **out_order, uint8_t **out_wrapped)
 {
     size_t new_count = (size_t)new_cols * new_rows;
     TermCell *cells = calloc(new_count, sizeof(TermCell));
@@ -652,22 +658,19 @@ static bool grow_one_screen(TermCell **buffer, uint16_t **order, uint8_t **wrapp
         return false;
     }
     for (uint16_t row = 0; row < old_rows; row++) {
-        uint16_t physical = (*order)[row];
+        uint16_t physical = order[row];
         for (uint16_t column = 0; column < old_cols; column++) {
-            cells[(size_t)row * new_cols + column] = (*buffer)[(size_t)physical * old_cols + column];
+            cells[(size_t)row * new_cols + column] = buffer[(size_t)physical * old_cols + column];
         }
         new_order[row] = row;
-        new_wrapped[row] = (*wrapped)[physical];
+        new_wrapped[row] = wrapped[physical];
     }
     for (uint16_t row = old_rows; row < new_rows; row++) {
         new_order[row] = row;
     }
-    free(*buffer);
-    free(*order);
-    free(*wrapped);
-    *buffer = cells;
-    *order = new_order;
-    *wrapped = new_wrapped;
+    *out_cells = cells;
+    *out_order = new_order;
+    *out_wrapped = new_wrapped;
     return true;
 }
 
@@ -679,11 +682,37 @@ static bool grid_grow_backing_impl(TermTerminal *terminal, uint16_t columns, uin
     uint16_t old_cols = terminal->max_columns;
     uint16_t old_rows = terminal->max_rows;
 
-    if (!grow_one_screen(&terminal->normal_screen, &terminal->normal_order, &terminal->normal_wrapped,
-                         old_cols, old_rows, new_cols, new_rows)) return false;
-    if (terminal->alternate_screen != NULL &&
-        !grow_one_screen(&terminal->alternate_screen, &terminal->alternate_order, &terminal->alternate_wrapped,
-                         old_cols, old_rows, new_cols, new_rows)) return false;
+    TermCell *normal_cells = NULL, *alternate_cells = NULL;
+    uint16_t *normal_order_new = NULL, *alternate_order_new = NULL;
+    uint8_t *normal_wrapped_new = NULL, *alternate_wrapped_new = NULL;
+    if (!grow_one_screen_prepare(terminal->normal_screen, terminal->normal_order, terminal->normal_wrapped,
+                                 old_cols, old_rows, new_cols, new_rows,
+                                 &normal_cells, &normal_order_new, &normal_wrapped_new)) return false;
+    bool alternate_ok = terminal->alternate_screen == NULL ||
+        grow_one_screen_prepare(terminal->alternate_screen, terminal->alternate_order, terminal->alternate_wrapped,
+                                old_cols, old_rows, new_cols, new_rows,
+                                &alternate_cells, &alternate_order_new, &alternate_wrapped_new);
+    if (!alternate_ok) {
+        free(normal_cells);
+        free(normal_order_new);
+        free(normal_wrapped_new);
+        return false;
+    }
+    /* commit: every allocation succeeded, no failure exit past this point */
+    free(terminal->normal_screen);
+    free(terminal->normal_order);
+    free(terminal->normal_wrapped);
+    terminal->normal_screen = normal_cells;
+    terminal->normal_order = normal_order_new;
+    terminal->normal_wrapped = normal_wrapped_new;
+    if (terminal->alternate_screen != NULL) {
+        free(terminal->alternate_screen);
+        free(terminal->alternate_order);
+        free(terminal->alternate_wrapped);
+        terminal->alternate_screen = alternate_cells;
+        terminal->alternate_order = alternate_order_new;
+        terminal->alternate_wrapped = alternate_wrapped_new;
+    }
     /* scrollback lines are variable-length allocations independent of the
        stride: positions beyond a line's length read as blank, so widening
        the grid requires no scrollback migration at all */
@@ -2901,8 +2930,10 @@ static void report_rectangle_checksum(TermTerminal *terminal)
     TermRect rect;
     if (!parse_rectangle(terminal, 2, &rect)) return;
     uint8_t mode = terminal->checksum_mode;
-    int total = 0;
-    int trimmed = 0;
+    /* the checksum is defined mod 2^16, so accumulate in unsigned wrapping
+       arithmetic — signed int overflowed on large rectangles (UB) */
+    unsigned total = 0;
+    unsigned trimmed = 0;
     for (uint16_t row = rect.top; row <= rect.bottom; row++) {
         bool first = true;
         int embedded = 0;
@@ -2927,20 +2958,20 @@ static void report_rectangle_checksum(TermTerminal *terminal)
                 if ((cell->attrs & TERM_ATTR_BOLD) != 0) value += 0x80;
             }
             if (first || value != ' ') {
-                trimmed += value + embedded;
+                trimmed += (unsigned)value + (unsigned)embedded;
                 embedded = 0;
             } else if ((mode & 0x04u) != 0) {
                 embedded += value;
             }
-            total += value;
+            total += (unsigned)value;
             first = (mode & 0x04u) != 0;
             if (column == UINT16_MAX) break;
         }
         if (row == UINT16_MAX) break;
     }
     if ((mode & 0x04u) == 0) total = trimmed;
-    if ((mode & 0x01u) == 0) total = -total;
-    unsigned checksum = (unsigned)total & 0xffffu;
+    if ((mode & 0x01u) == 0) total = 0u - total;
+    unsigned checksum = total & 0xffffu;
     char response[64];
     int length = snprintf(response, sizeof(response), "\x1bP%u!~%04X\x1b\\",
                           (unsigned)param_or(terminal, 0, 0), checksum);

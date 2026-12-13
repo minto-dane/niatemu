@@ -24,6 +24,10 @@ static bool parse_unsigned_text(const char *text, unsigned maximum, unsigned *ou
     for (const char *p = text; *p != '\0'; p++) {
         if (*p < '0' || *p > '9') return false;
         unsigned digit = (unsigned)(*p - '0');
+        /* digit must not exceed maximum or the subtraction below underflows
+           and the overflow guard passes everything (e.g. maximum 7 accepted
+           "8", "9", "99" — out-of-range tab slots) */
+        if (digit > maximum) return false;
         if (value > (maximum - digit) / 10u) return false;
         value = value * 10u + digit;
     }
@@ -244,6 +248,68 @@ bool workspace_snapshot_parse(WorkspaceSnapshot *snapshot, const char *bytes, si
             return false;
         }
         position = end < length ? end + 1u : end;
+    }
+    /* structural validation of the layout trees: node links are ints parsed
+       with a loose bound, so a crafted file could otherwise index the
+       fixed-size nodes[] out of range or form a cycle — the consumers
+       recurse over first/second without depth checks. every link must be
+       -1 or an in-range index of an active node, a node may not link to
+       itself, and parent chains must terminate within the node count. */
+    for (unsigned slot = 0; slot < WORKSPACE_MAX_TABS; slot++) {
+        const WorkspaceTabSnapshot *tab = &snapshot->tabs[slot];
+        if (!tab->present) continue;
+        for (unsigned idx = 0; idx < WORKSPACE_MAX_NODES; idx++) {
+            const WorkspaceNodeSnapshot *node = &tab->nodes[idx];
+            if (!node->active) continue;
+            int links[3] = {node->parent, node->first, node->second};
+            for (unsigned l = 0; l < 3; l++) {
+                int link = links[l];
+                /* signed comparison throughout: converting a negative link
+                   to unsigned first would wrap -1 to UINT_MAX and reject
+                   every leaf in the tree */
+                if (link < -1 || link >= (int)WORKSPACE_MAX_NODES) return false;
+                if (link == (int)idx) return false;
+                if (link >= 0 && !tab->nodes[link].active) return false;
+            }
+            /* walk the parent chain; a cycle never reaches -1 */
+            int cursor = node->parent;
+            unsigned steps = 0;
+            while (cursor >= 0) {
+                if (++steps > WORKSPACE_MAX_NODES) return false;
+                if (!tab->nodes[cursor].active) return false;
+                int next = tab->nodes[cursor].parent;
+                if (next == cursor) return false;
+                cursor = next;
+            }
+        }
+        if (tab->root < -1 || tab->root >= (int)WORKSPACE_MAX_NODES) return false;
+        if (tab->active_node < -1 || tab->active_node >= (int)WORKSPACE_MAX_NODES) return false;
+        /* child-graph acyclicity: the consumers recurse first/second without
+           depth limits, so a cycle among child links would overflow the
+           stack. iterative DFS with a visited mask — any revisit rejects.
+           only reachable structure matters; unreachable junk is inert */
+        if (tab->root >= 0) {
+            unsigned visited = 0;
+            int stack[WORKSPACE_MAX_NODES];
+            unsigned depth = 0;
+            stack[depth++] = tab->root;
+            while (depth != 0) {
+                int current = stack[--depth];
+                if (current < 0) continue;
+                unsigned bit = 1u << (unsigned)current;
+                if ((visited & bit) != 0) return false;
+                visited |= bit;
+                const WorkspaceNodeSnapshot *node = &tab->nodes[current];
+                if (node->first >= 0) {
+                    if (depth >= WORKSPACE_MAX_NODES) return false;
+                    stack[depth++] = node->first;
+                }
+                if (node->second >= 0) {
+                    if (depth >= WORKSPACE_MAX_NODES) return false;
+                    stack[depth++] = node->second;
+                }
+            }
+        }
     }
     return saw_active && snapshot->tab_count != 0 && snapshot->tabs[snapshot->active_slot].present;
 }

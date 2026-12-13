@@ -30,6 +30,7 @@
 #endif
 #pragma GCC diagnostic ignored "-Wtype-limits"
 #pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
+#define STBI_MAX_DIMENSIONS 4096
 #include "stb_image.h"
 #pragma GCC diagnostic pop
 
@@ -41,6 +42,14 @@ uint8_t *image_decode_rgba(const uint8_t *data, size_t length, int *width, int *
     int w = 0;
     int h = 0;
     int channels = 0;
+    /* validate dimensions from the header before decoding: stb_image
+       allocates w*h*4 up front, so a hostile header reaching the decoder
+       first is a memory-exhaustion vector (the 8 MiB input cap does not
+       bound the decoded size — a small PNG can claim enormous dimensions) */
+    if (!stbi_info_from_memory(data, (int)length, &w, &h, &channels) ||
+        w <= 0 || h <= 0 || w > 4096 || h > 4096) {
+        return NULL;
+    }
     unsigned char *decoded = stbi_load_from_memory(data, (int)length, &w, &h, &channels, 4);
     if (decoded == NULL || w <= 0 || h <= 0 || w > 4096 || h > 4096) {
         if (decoded != NULL) stbi_image_free(decoded);
