@@ -272,6 +272,22 @@ static bool read_request_maybe_fd(int socket, SessionBrokerRequest *request, int
 #endif
     } while (received < 0 && errno == EINTR);
     if (received != (ssize_t)sizeof(*request)) return false;
+    if ((message.msg_flags & MSG_CTRUNC) != 0) {
+        /* ancillary data was truncated — the fd set is incomplete and any
+           fd the kernel did deliver must not leak into the broker. a peer
+           sending more than two fds is malformed (or malicious); drop the
+           whole request rather than guess at framing */
+        struct cmsghdr *trunc = CMSG_FIRSTHDR(&message);
+        if (trunc != NULL && trunc->cmsg_level == SOL_SOCKET && trunc->cmsg_type == SCM_RIGHTS) {
+            size_t delivered = (trunc->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+            for (size_t scan = 0; scan < delivered && scan < 2; scan++) {
+                int leaked;
+                memcpy(&leaked, (char *)CMSG_DATA(trunc) + scan * sizeof(int), sizeof(int));
+                close(leaked);
+            }
+        }
+        return false;
+    }
     *fd_out = -1;
     if (fd2_out != NULL) *fd2_out = -1;
     struct cmsghdr *header = CMSG_FIRSTHDR(&message);
@@ -417,10 +433,36 @@ static void broker_loop(int socket, const char *shell)
                 .child = -1,
             };
             uint32_t blob_length = 0;
-            bool blob_ok = read_all(socket, &blob_length, sizeof(blob_length)) &&
-                           blob_length > 0 && blob_length <= (4u << 20);
-            char *blob = blob_ok ? malloc(blob_length) : NULL;
-            if (blob != NULL && !read_all(socket, blob, blob_length)) {
+            bool length_read = read_all(socket, &blob_length, sizeof(blob_length));
+            if (!length_read) {
+                if (passed_fd >= 0) close(passed_fd);
+                if (passed_fd2 >= 0) close(passed_fd2);
+                break;
+            }
+            if (blob_length == 0 || blob_length > (4u << 20)) {
+                /* there is no resynchronization point after a garbage length —
+                   the peer is malformed; continuing would desync every later
+                   request on this connection */
+                if (passed_fd >= 0) close(passed_fd);
+                if (passed_fd2 >= 0) close(passed_fd2);
+                break;
+            }
+            char *blob = malloc(blob_length);
+            if (blob == NULL) {
+                /* allocation failure must not desync the stream: consume and
+                   discard the payload before rejecting */
+                char discard[4096];
+                uint32_t left = blob_length;
+                while (left != 0) {
+                    size_t chunk = left < sizeof(discard) ? left : sizeof(discard);
+                    if (!read_all(socket, discard, chunk)) break;
+                    left -= (uint32_t)chunk;
+                }
+                if (passed_fd >= 0) close(passed_fd);
+                if (passed_fd2 >= 0) close(passed_fd2);
+                continue;
+            }
+            if (!read_all(socket, blob, blob_length)) {
                 free(blob);
                 blob = NULL;
             }

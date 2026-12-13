@@ -1,16 +1,9 @@
 build/
+build-debug/
+build-release/
 vendor-src/
 .deps/
 *.log
+__pycache__/
+*.pyc
 verification/coq/.Utf8Decoder.aux
-verification/coq/.lia.cache
-verification/coq/*.vo
-verification/coq/*.glob
-verification/coq/*.vos
-verification/coq/*.vok
-
-# analyzer/cache artifacts
-.frama-c/
-*.plist
-niatemu_*.deb
-verification/fuzz/seed_corpus

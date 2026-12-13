@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #include <stdio.h>
 #include "platform/platform.h"
@@ -13,6 +14,16 @@
 
 int main(int argc, char **argv)
 {
+    /* never write core dumps: a terminal's memory holds scrollback, pasted
+       credentials and everything the user ever typed — a crash artifact in
+       a world-readable location is a quiet exfiltration channel. also make
+       the process non-dumpable so /proc/pid/mem and ptrace attaches from
+       same-uid processes are refused */
+    {
+        struct rlimit no_core = {0, 0};
+        (void)setrlimit(RLIMIT_CORE, &no_core);
+        (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
     if (argc == 4 && strcmp(argv[1], "--image-decoder-helper") == 0) {
         prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
         image_decoder_helper_main(atoi(argv[2]), atoi(argv[3]));

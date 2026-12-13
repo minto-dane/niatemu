@@ -10,7 +10,7 @@
 #define SIXEL_MAX_COLORS 256u
 
 typedef struct SixelDecoder {
-    uint8_t *indices;
+    uint16_t *indices;
     uint8_t palette[SIXEL_MAX_COLORS][3];
     uint16_t width;
     uint16_t height;

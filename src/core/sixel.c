@@ -32,7 +32,7 @@ static void sixel_flush_command(SixelDecoder *decoder)
 static bool sixel_write_run(SixelDecoder *decoder, uint8_t mask, unsigned count)
 {
     if (decoder->indices == NULL) {
-        decoder->indices = calloc((size_t)SIXEL_MAX_WIDTH * SIXEL_MAX_HEIGHT, 1u);
+        decoder->indices = calloc((size_t)SIXEL_MAX_WIDTH * SIXEL_MAX_HEIGHT, sizeof(uint16_t));
         if (decoder->indices == NULL) {
             decoder->overflow = true;
             return false;
@@ -51,7 +51,7 @@ static bool sixel_write_run(SixelDecoder *decoder, uint8_t mask, unsigned count)
                 decoder->overflow = true;
                 return false;
             }
-            decoder->indices[(size_t)py * SIXEL_MAX_WIDTH + decoder->x] = (uint8_t)(decoder->current_color + 1u);
+            decoder->indices[(size_t)py * SIXEL_MAX_WIDTH + decoder->x] = (uint16_t)(decoder->current_color + 1u);
             if (py + 1u > decoder->height) decoder->height = (uint16_t)(py + 1u);
         }
         decoder->x++;
@@ -114,7 +114,7 @@ uint8_t *sixel_decoder_finish(SixelDecoder *decoder, int *width, int *height)
     for (size_t index = 0; index < count; index++) {
         unsigned px = (unsigned)(index % decoder->width);
         unsigned py = (unsigned)(index / decoder->width);
-        uint8_t stored = decoder->indices[(size_t)py * SIXEL_MAX_WIDTH + px];
+        uint16_t stored = decoder->indices[(size_t)py * SIXEL_MAX_WIDTH + px];
         uint8_t *out = rgba + index * 4u;
         if (stored == 0) {
             out[0] = 0;

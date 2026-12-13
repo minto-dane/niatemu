@@ -4393,6 +4393,7 @@ void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t l
     free(terminal->image_event_buffer);
     terminal->image_event_buffer = malloc(payload_length + 1u);
     if (terminal->image_event_buffer == NULL) {
+        terminal->image_event_length = 0;
         free(terminal->image_chunk_buffer);
         terminal->image_chunk_buffer = NULL;
         terminal->image_chunk_length = 0;
