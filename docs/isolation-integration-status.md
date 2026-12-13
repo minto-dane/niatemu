@@ -311,8 +311,12 @@ test status on niatemu-iso (Xvfb, openbox):
 - PASS: gui_tabs, gui_scrollback_pager, gui_command_output,
   gui_search_navigation, gui_image_protocol, gui_multi_window,
   gui_scrollback_export
-- FAIL (untriaged): gui_split_panes (input does not reach the sibling pane
-  after focus-next-pane), gui_tab_detach and gui_tab_merge (cross-process
+- PARTIAL: gui_split_panes — split creation, rendering, per-pane shells and
+  stty geometry all work (verified visually); input typed after a
+  focus-next-pane switch is lost entirely (appears in neither pane), while
+  input to the freshly split pane works. under investigation: the input
+  routing after active_index changes back to the first terminal
+- FAIL (untriaged): gui_tab_detach and gui_tab_merge (cross-process
   terminal migration — the migration protocol moves termcore state
   in-process in legacy; in iso the state lives in the parser process, so
   detach/merge needs a parser-handoff protocol that does not exist yet)
