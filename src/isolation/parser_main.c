@@ -243,6 +243,13 @@ int main(int argc, char **argv)
         header->scrollback_count = term_scrollback_count(terminal);
         const char *title = term_title(terminal);
         header->title_off = title != NULL ? iso_string_push(base, header, title, strlen(title)) : 0;
+        header->modes = (uint64_t)term_modes(terminal);
+        header->cursor_style = (uint8_t)term_cursor_style(terminal);
+        header->cursor_blink = term_cursor_blink(terminal) ? 1u : 0u;
+        term_cursor_color_rgb(terminal, header->cursor_rgb);
+        term_default_color_rgb(terminal, true, header->default_fg);
+        term_default_color_rgb(terminal, false, header->default_bg);
+        term_copy_palette(terminal, header->palette);
 
         IsoCell *cells = (IsoCell *)(base + header->cell_region_off);
         for (uint16_t row = 0; row < rows; row++) {

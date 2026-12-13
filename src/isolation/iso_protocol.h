@@ -53,7 +53,16 @@ typedef struct IsoHeader {
     uint32_t title_off;        /* byte offset in the string region, or 0 */
     uint32_t damage_row_lo;    /* inclusive first dirty row this frame */
     uint32_t damage_row_hi;    /* inclusive last dirty row, or 0 when none */
-    uint8_t _reserved[64];
+    uint64_t modes;            /* TermMode bitset — input encoding and ui
+                                  behavior depend on parser-owned modes */
+    uint8_t cursor_style;      /* TermCursorStyle as integer */
+    uint8_t cursor_blink;
+    uint8_t cursor_rgb[3];
+    uint8_t default_fg[3];
+    uint8_t default_bg[3];
+    uint8_t palette[16][3];
+    uint8_t color_scheme_dark;
+    uint8_t _reserved[62];
 } IsoHeader;
 
 #define ISO_VERSION 1u
