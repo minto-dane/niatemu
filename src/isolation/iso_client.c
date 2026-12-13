@@ -392,3 +392,17 @@ void iso_view_destroy(IsoViewState *state)
     state->shadow = NULL;
     state->raw = NULL;
 }
+
+/* adopt a parser spawned elsewhere (the session broker — required once the
+   ui is seccomp-confined and cannot fork). same ownership as self-spawn */
+bool iso_client_adopt(IsoClient *client, int control_fd, int shm_fd, pid_t child,
+                      uint16_t columns, uint16_t rows)
+{
+    memset(client, 0, sizeof(*client));
+    client->control_fd = control_fd;
+    client->shm_fd = shm_fd;
+    client->child = child;
+    client->segment_size = iso_segment_size_for(columns, rows);
+    client->base = MAP_FAILED;
+    return true;
+}

@@ -5,6 +5,7 @@
 
 /* set the parser executable path used by shim term_new spawns. call once
    at startup before the first session is created */
+void iso_shim_set_broker(void *broker);
 void iso_shim_set_shell_command(const char *command);
 void iso_shim_set_next_command(const char *command, const char *working_directory);
 void iso_shim_configure(const char *parser_path);

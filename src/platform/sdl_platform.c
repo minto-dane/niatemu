@@ -4864,6 +4864,11 @@ int niatemu_platform_run(int argc, char **argv)
     SessionBroker session_broker;
     session_broker_init(&session_broker);
     bool session_broker_available = session_broker_start(&session_broker, shell);
+#ifdef NIATEMU_ISOLATED
+    /* the ui is about to be seccomp-confined — all parser spawning must go
+       through the broker, which forked before the sandbox exists */
+    if (session_broker_available) iso_shim_set_broker(&session_broker);
+#endif
 
 
     UiConfig ui_config;

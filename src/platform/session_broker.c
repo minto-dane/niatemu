@@ -46,6 +46,7 @@ static int connect_control_socket(const char *path)
 
 #define SESSION_BROKER_TYPE_DETACH 4u
 #define SESSION_BROKER_TYPE_ADOPT 5u
+#define SESSION_BROKER_TYPE_PARSER 6u  /* isolated terminal: spawn niatemu-parser, pass back shm+control fds */
 #define SESSION_BROKER_TYPE_ENUMERATE 6u
 
 typedef struct SessionBrokerRequest {
@@ -554,6 +555,85 @@ static void broker_loop(int socket, const char *shell)
             (void)delivered;
             continue;
         }
+        if (request.type == SESSION_BROKER_TYPE_PARSER) {
+            /* isolated terminal architecture: the ui process is seccomp-
+               confined and cannot fork, so parser processes are spawned
+               here. the parser binary is always the sibling of our own
+               exe — the path is never attacker-influenced */
+            SessionBrokerResponse response = {
+                .magic = SESSION_BROKER_RESPONSE_MAGIC,
+                .status = -1,
+                .child = -1,
+            };
+            int shm_fd = memfd_create("niatemu-iso", 0);
+            int pair[2] = {-1, -1};
+            char exe_path[4096];
+            ssize_t exe_len = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+            bool have_path = false;
+            if (exe_len > 0) {
+                exe_path[exe_len] = '\0';
+                char *slash = strrchr(exe_path, '/');
+                if (slash != NULL) {
+                    strcpy(slash + 1, "niatemu-parser");
+                    if (access(exe_path, X_OK) == 0) have_path = true;
+                }
+            }
+            if (shm_fd < 0 || !have_path ||
+                socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) != 0) {
+                if (shm_fd >= 0) close(shm_fd);
+                (void)write_all(socket, &response, sizeof(response));
+                continue;
+            }
+            pid_t child = fork();
+            if (child == 0) {
+                char cfd[16], sfd[16], cols[8], rws[8];
+                snprintf(cfd, sizeof(cfd), "%d", pair[1]);
+                snprintf(sfd, sizeof(sfd), "%d", shm_fd);
+                snprintf(cols, sizeof(cols), "%u", (unsigned)request.columns);
+                snprintf(rws, sizeof(rws), "%u", (unsigned)request.rows);
+                (void)fcntl(pair[1], F_SETFD, 0);
+                (void)fcntl(shm_fd, F_SETFD, 0);
+                execl(exe_path, exe_path, cfd, sfd, cols, rws,
+                      request.command, request.working_directory, (char *)NULL);
+                _exit(127);
+            }
+            close(pair[1]);
+            if (child < 0) {
+                close(pair[0]);
+                close(shm_fd);
+                (void)write_all(socket, &response, sizeof(response));
+                continue;
+            }
+            response.status = 0;
+            response.child = (int32_t)child;
+            /* both fds travel in one ancillary message: control first, shm
+               second — the client adopts them exactly as if it had forked
+               the parser itself */
+            char control_buf[CMSG_SPACE(sizeof(int) * 2)];
+            struct iovec iov = {.iov_base = &response, .iov_len = sizeof(response)};
+            struct msghdr message;
+            memset(&message, 0, sizeof(message));
+            message.msg_iov = &iov;
+            message.msg_iovlen = 1;
+            message.msg_control = control_buf;
+            message.msg_controllen = sizeof(control_buf);
+            struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+            cmsg->cmsg_level = SOL_SOCKET;
+            cmsg->cmsg_type = SCM_RIGHTS;
+            cmsg->cmsg_len = CMSG_LEN(sizeof(int) * 2);
+            int fds[2] = {pair[0], shm_fd};
+            memcpy(CMSG_DATA(cmsg), fds, sizeof(fds));
+            ssize_t sent;
+            do {
+                sent = sendmsg(socket, &message, 0);
+            } while (sent < 0 && errno == EINTR);
+            close(pair[0]);
+            close(shm_fd);
+            if (sent != (ssize_t)sizeof(response)) {
+                if (kill(child, 0) == 0) kill(child, SIGHUP);
+            }
+            continue;
+        }
         if (request.columns == 0 || request.rows == 0) continue;
 
         PosixPty pty = {.master = -1, .child = -1};
@@ -865,4 +945,58 @@ void session_broker_stop(SessionBroker *broker)
         }
         broker->child = -1;
     }
+}
+
+bool session_broker_spawn_parser(SessionBroker *broker, uint16_t columns, uint16_t rows,
+                                 const char *working_directory, const char *command,
+                                 int *control_fd_out, int *shm_fd_out, pid_t *child_out)
+{
+    if (broker->socket < 0) return false;
+    SessionBrokerRequest request = {
+        .magic = SESSION_BROKER_MAGIC,
+        .columns = columns,
+        .rows = rows,
+        .type = SESSION_BROKER_TYPE_PARSER,
+    };
+    if (working_directory != NULL) {
+        size_t length = strlen(working_directory);
+        if (length >= sizeof(request.working_directory)) return false;
+        memcpy(request.working_directory, working_directory, length + 1u);
+    }
+    if (command != NULL) {
+        size_t length = strlen(command);
+        if (length >= sizeof(request.command)) return false;
+        memcpy(request.command, command, length + 1u);
+    }
+    if (!write_all(broker->socket, &request, sizeof(request))) return false;
+    /* receive the response with two fds in one ancillary message */
+    char control[CMSG_SPACE(sizeof(int) * 2)];
+    SessionBrokerResponse response;
+    struct iovec iov = {.iov_base = &response, .iov_len = sizeof(response)};
+    struct msghdr message;
+    memset(&message, 0, sizeof(message));
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    ssize_t received;
+    do {
+        received = recvmsg(broker->socket, &message, MSG_CMSG_CLOEXEC);
+    } while (received < 0 && errno == EINTR);
+    if (received != (ssize_t)sizeof(response) ||
+        response.magic != SESSION_BROKER_RESPONSE_MAGIC || response.status != 0) {
+        return false;
+    }
+    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+    if (cmsg == NULL || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
+        cmsg->cmsg_len < CMSG_LEN(sizeof(int) * 2)) {
+        return false;
+    }
+    int fds[2];
+    memcpy(fds, CMSG_DATA(cmsg), sizeof(fds));
+    if (fds[0] < 0 || fds[1] < 0) return false;
+    *control_fd_out = fds[0];
+    *shm_fd_out = fds[1];
+    *child_out = (pid_t)response.child;
+    return true;
 }

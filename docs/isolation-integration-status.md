@@ -194,3 +194,21 @@ visible). machine is heavily polluted with stale instances — xdotool
 window targeting is unreliable. NEXT STEPS: clean all niatemu processes,
 rerun with fresh Xvfb, check whether fork or view-init logging fires.
 the retry window was raised to 5s for fil-c startup under load.
+
+## debugging state part 2: broker-mediated parser spawn (2026-12-14)
+ROOT CAUSE FOUND: the ui process is itself seccomp-confined and cannot
+fork — the first parser spawns pre-sandbox, but every later terminal
+(new tabs, pager) failed with fork EPERM. this is why the pager test
+failed deterministically.
+FIX IN PROGRESS: parser spawning delegated to the session broker
+(already the architecture for shell spawning): SESSION_BROKER_TYPE_PARSER
+creates memfd+seqpacket in the broker, forks the parser there, passes
+both fds back in one SCM_RIGHTS message; shim adopts them. the parser
+path resolves as the sibling of /proc/self/exe — never client-controlled.
+CURRENT STATE: implemented end-to-end but the broker handler never runs
+(no memfd_create in strace) — client-side request path under debugging.
+the integration shell command shows correctly in the error path, so the
+shim reaches the broker call; the failure is between write_all and the
+broker loop dispatch. CHECK NEXT: whether read_request_maybe_fd expects
+a different framing for fd-carrying requests, and whether the request
+struct type field ordering matches on both sides.

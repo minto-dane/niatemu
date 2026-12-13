@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 #include "isolation/iso_client.h"
 #include "isolation/iso_term_shim.h"
+#include "platform/session_broker.h"
 #include "core/term.h"
 #include "core/unicode.h"
 #include <stdlib.h>
@@ -109,6 +110,13 @@ void iso_shim_set_shell_command(const char *command)
    serially on the ui thread, so a simple handoff is race-free */
 static const char *g_iso_next_command = NULL;
 static const char *g_iso_next_cwd = NULL;
+/* once the ui is seccomp-confined it cannot fork — parser spawning must be
+   delegated to the session broker, which the ui wires up at startup */
+static void *g_iso_broker = NULL;
+void iso_shim_set_broker(void *broker)
+{
+    g_iso_broker = broker;
+}
 void iso_shim_set_next_command(const char *command, const char *working_directory)
 {
     g_iso_next_command = command;
@@ -134,7 +142,21 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     g_iso_next_command = NULL;
     g_iso_next_cwd = NULL;
     const char *parser = g_iso_parser_path != NULL ? g_iso_parser_path : "niatemu-parser";
-    if (!iso_client_spawn(&shim->client, parser, config->columns, config->rows, shell, cwd)) {
+    bool spawned = false;
+    if (g_iso_broker != NULL) {
+        /* post-sandbox operation: the broker forks on our behalf and passes
+           the control+shm fds back — the ui never needs fork/exec */
+        int control_fd = -1, shm_fd = -1;
+        pid_t child = -1;
+        if (session_broker_spawn_parser((SessionBroker *)g_iso_broker, config->columns, config->rows,
+                                        cwd, shell, &control_fd, &shm_fd, &child)) {
+            spawned = iso_client_adopt(&shim->client, control_fd, shm_fd, child,
+                                       config->columns, config->rows);
+        }
+    } else {
+        spawned = iso_client_spawn(&shim->client, parser, config->columns, config->rows, shell, cwd);
+    }
+    if (!spawned) {
         fprintf(stderr, "iso: client spawn failed for shell '%.60s'\n", shell);
         free(shim);
         if (error_out != NULL) *error_out = TERM_ERROR_ALLOCATION;
