@@ -30,14 +30,15 @@
    parser process + one shadow view per shim instance */
 typedef struct IsoInputBridge {
     int ui_fd;        /* handed to the ui as PosixPty.master */
-    int pair_fd;      /* bridge side */
+    int pair_fd;      /* multiplexer side */
     IsoClient *client;
-    void *shim;       /* IsoShimTerminal — opaque here, demux casts it back */
-    pthread_t thread;
-    bool running;
+    void *shim;       /* IsoShimTerminal — demux casts it back */
+    bool registered;  /* live in the global multiplexer set */
 } IsoInputBridge;
-
 static bool iso_input_bridge_start(IsoInputBridge *bridge, IsoClient *client, void *shim);
+static void iso_mux_unregister(IsoInputBridge *bridge);
+static void iso_mux_unregister(IsoInputBridge *bridge);
+
 
 typedef struct IsoShimTerminal {
     IsoClient client;
@@ -195,11 +196,9 @@ void term_free(TermTerminal *terminal)
     free(shim->notification_text);
     pthread_mutex_destroy(&shim->event_lock);
     if (shim->bridge != NULL) {
-        /* close alone does not wake a poll in another thread — shutdown the
-           socketpair first so the bridge thread observes eof and exits */
-        shutdown(shim->bridge->pair_fd, SHUT_RDWR);
-        shutdown(shim->bridge->ui_fd, SHUT_RDWR);
-        pthread_join(shim->bridge->thread, NULL);
+        /* unregister first — the multiplexer stops touching the fds before
+           they close, so no poll ever observes a recycled descriptor */
+        iso_mux_unregister(shim->bridge);
         close(shim->bridge->ui_fd);
         close(shim->bridge->pair_fd);
         free(shim->bridge);
@@ -967,122 +966,216 @@ bool term_validate_invariants(const TermTerminal *terminal)
 #pragma clang diagnostic pop
 #endif
 
-/* --- input bridge ---------------------------------------------------------
-   the ui's write path pushes encoded bytes into PosixPty.master. in the
-   isolated build the parser owns the real pty, so the shim hands out one
-   end of a socketpair and forwards everything arriving there into the
-   control channel as framed ISO_MSG_INPUT messages. a dedicated thread
-   per session — cheap, and keeps the ui's write path non-blocking
-   regardless of control-channel backpressure */
+/* --- input multiplexer ------------------------------------------------------
+   one thread for every terminal. the ui sandbox denies clone/fork, so a
+   per-terminal thread can never start once confinement is active — the
+   initial terminal is created pre-sandbox and starts this thread, which
+   then lives for the process lifetime and multiplexes all parsers. a
+   self-pipe signals set changes; dead bridges are closed by the
+   multiplexer itself so no fd disappears under a live poll */
 
+#define ISO_MUX_MAX 64
+static pthread_mutex_t g_mux_lock = PTHREAD_MUTEX_INITIALIZER;
+static IsoInputBridge *g_mux_bridges[ISO_MUX_MAX];
+static int g_mux_count = 0;
+static int g_mux_pipe[2] = {-1, -1};
+static pthread_t g_mux_thread;
+static bool g_mux_started = false;
 
-/* the bridge multiplexes both directions so the ui can treat bridge->ui_fd
-   exactly like a pty master: input bytes written by the ui are framed into
-   the control channel, and parser wakeup bytes are mirrored back into the
-   socketpair so the ui's hub observes readability precisely when fresh
-   frames exist. the mirrored bytes carry no meaning — the hub discards
-   them via the shim's no-op feed */
-static void *iso_input_bridge_main(void *opaque)
+static void iso_mux_signal(void)
 {
-    IsoInputBridge *bridge = opaque;
+    if (g_mux_pipe[1] >= 0) {
+        uint8_t byte = 1;
+        (void)write(g_mux_pipe[1], &byte, 1);
+    }
+}
+
+/* demux one control-channel packet into the shim — shared by all terminals */
+static void iso_mux_control_message(IsoInputBridge *bridge, const uint8_t *packet, ssize_t got, int attached_fd)
+{
+    if (got < 5) { if (attached_fd >= 0) close(attached_fd); return; }
+    uint8_t opcode = packet[0];
+    uint32_t length = 0;
+    memcpy(&length, packet + 1, sizeof(length));
+    if ((size_t)got != 5 + length) { if (attached_fd >= 0) close(attached_fd); return; }
+    IsoShimTerminal *shim = bridge->shim;
+    if (opcode == ISO_MSG_WAKEUP) {
+        /* pure edge-trigger hint — dropping under backpressure is correct */
+        ssize_t mirrored = send(bridge->pair_fd, packet, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+        (void)mirrored;
+    } else if (opcode == ISO_MSG_EVENT_BELL) {
+        pthread_mutex_lock(&shim->event_lock);
+        shim->pending_events |= TERM_EVENT_BELL;
+        pthread_mutex_unlock(&shim->event_lock);
+    } else if (opcode == ISO_MSG_EVENT_OVERFLOW) {
+        pthread_mutex_lock(&shim->event_lock);
+        shim->pending_events |= TERM_EVENT_OUTPUT_OVERFLOW;
+        pthread_mutex_unlock(&shim->event_lock);
+    } else if (opcode == ISO_MSG_EVENT_STATE && length == 4) {
+        uint32_t mask = 0;
+        memcpy(&mask, packet + 5, sizeof(mask));
+        pthread_mutex_lock(&shim->event_lock);
+        shim->pending_events |= mask;
+        pthread_mutex_unlock(&shim->event_lock);
+    } else if (opcode == ISO_MSG_EVENT_OSC52 && length >= 1) {
+        char *copy = malloc(length);
+        if (copy != NULL) {
+            memcpy(copy, packet + 6, length - 1);
+            copy[length - 1] = '\0';
+            pthread_mutex_lock(&shim->event_lock);
+            free(shim->osc52_text);
+            shim->osc52_text = copy;
+            shim->osc52_length = length - 1;
+            shim->osc52_targets = packet[5];
+            shim->pending_events |= TERM_EVENT_OSC52;
+            pthread_mutex_unlock(&shim->event_lock);
+        }
+    } else if (opcode == ISO_MSG_EVENT_NOTIFICATION) {
+        char *copy = malloc(length + 1);
+        if (copy != NULL) {
+            memcpy(copy, packet + 5, length);
+            copy[length] = '\0';
+            pthread_mutex_lock(&shim->event_lock);
+            free(shim->notification_text);
+            shim->notification_text = copy;
+            shim->notification_length = length;
+            shim->pending_events |= TERM_EVENT_NOTIFICATION;
+            pthread_mutex_unlock(&shim->event_lock);
+        }
+    } else if (opcode == ISO_MSG_EVENT_IMAGE && length == sizeof(IsoImageEvent)) {
+        IsoImageEvent meta;
+        memcpy(&meta, packet + 5, sizeof(meta));
+        pthread_mutex_lock(&shim->event_lock);
+        if (shim->image_fd >= 0) close(shim->image_fd);
+        shim->image_fd = attached_fd;
+        shim->image_id = meta.image_id;
+        shim->image_flags = meta.flags;
+        shim->image_width = meta.width;
+        shim->image_height = meta.height;
+        if (attached_fd >= 0) shim->pending_events |= TERM_EVENT_IMAGE;
+        pthread_mutex_unlock(&shim->event_lock);
+        attached_fd = -1;
+    }
+    if (attached_fd >= 0) close(attached_fd);
+}
+
+static void *iso_mux_main(void *opaque)
+{
+    (void)opaque;
     uint8_t buffer[1024];
-    int control = iso_client_poll_fd(bridge->client);
     for (;;) {
-        struct pollfd fds[2] = {
-            {.fd = bridge->pair_fd, .events = POLLIN, .revents = 0},
-            {.fd = control, .events = POLLIN, .revents = 0},
-        };
-        int ready = poll(fds, 2, -1);
-        if (ready <= 0) {
-            if (ready < 0 && errno == EINTR) continue;
-            break;
+        /* snapshot the bridge set */
+        pthread_mutex_lock(&g_mux_lock);
+        int count = g_mux_count;
+        IsoInputBridge *snapshot[ISO_MUX_MAX];
+        for (int i = 0; i < count; i++) snapshot[i] = g_mux_bridges[i];
+        pthread_mutex_unlock(&g_mux_lock);
+
+        struct pollfd fds[1 + ISO_MUX_MAX * 2];
+        fds[0].fd = g_mux_pipe[0];
+        fds[0].events = POLLIN;
+        fds[0].revents = 0;
+        int n = 1;
+        for (int i = 0; i < count; i++) {
+            fds[n].fd = snapshot[i]->pair_fd;
+            fds[n].events = POLLIN;
+            fds[n].revents = 0;
+            n++;
+            fds[n].fd = iso_client_poll_fd(snapshot[i]->client);
+            fds[n].events = POLLIN;
+            fds[n].revents = 0;
+            n++;
         }
-        if ((fds[1].revents & (POLLIN | POLLHUP)) != 0) {
-            /* seqpacket: one recv is one whole message — demux by opcode.
-               wakeups mirror downstream; events are latched into the shim */
-            uint8_t packet[65536 + 8];
-            char ancillary[CMSG_SPACE(sizeof(int))];
-            struct iovec iov = {.iov_base = packet, .iov_len = sizeof(packet)};
-            struct msghdr message = {.msg_iov = &iov, .msg_iovlen = 1,
-                                     .msg_control = ancillary, .msg_controllen = sizeof(ancillary)};
-            ssize_t got = recvmsg(control, &message, MSG_DONTWAIT);
-            int attached_fd = -1;
-            if (got > 0) {
-                struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
-                if (cmsg != NULL && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
-                    memcpy(&attached_fd, CMSG_DATA(cmsg), sizeof(int));
+        int ready = poll(fds, (nfds_t)n, -1);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            continue;
+        }
+        if ((fds[0].revents & POLLIN) != 0) {
+            uint8_t drain[64];
+            (void)read(g_mux_pipe[0], drain, sizeof(drain));
+            continue; /* rebuild the set */
+        }
+        int index = 1;
+        for (int i = 0; i < count; i++) {
+            IsoInputBridge *bridge = snapshot[i];
+            int pair_revents = fds[index].revents;
+            int control_revents = fds[index + 1].revents;
+            index += 2;
+            /* skip bridges unregistered since the snapshot */
+            pthread_mutex_lock(&g_mux_lock);
+            bool live = bridge->registered;
+            pthread_mutex_unlock(&g_mux_lock);
+            if (!live) continue;
+
+            if ((control_revents & (POLLIN | POLLHUP)) != 0) {
+                uint8_t packet[65536 + 8];
+                char ancillary[CMSG_SPACE(sizeof(int))];
+                struct iovec iov = {.iov_base = packet, .iov_len = sizeof(packet)};
+                struct msghdr message = {.msg_iov = &iov, .msg_iovlen = 1,
+                                         .msg_control = ancillary, .msg_controllen = sizeof(ancillary)};
+                ssize_t got = recvmsg(iso_client_poll_fd(bridge->client), &message, MSG_DONTWAIT);
+                if (got == 0) continue; /* parser gone — teardown handles removal */
+                int attached_fd = -1;
+                if (got > 0) {
+                    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+                    if (cmsg != NULL && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
+                        memcpy(&attached_fd, CMSG_DATA(cmsg), sizeof(int));
+                    }
+                    iso_mux_control_message(bridge, packet, got, attached_fd);
                 }
             }
-            if (got == 0) break; /* parser gone — propagate eof downstream */
-            if (got >= 5) {
-                uint8_t opcode = packet[0];
-                uint32_t length = 0;
-                memcpy(&length, packet + 1, sizeof(length));
-                if ((size_t)got != 5 + length) continue; /* malformed */
-                IsoShimTerminal *shim = bridge->shim;
-                if (opcode == ISO_MSG_WAKEUP) {
-                    /* never block the bridge on a wakeup mirror: the byte is
-                       a pure hint and the hub re-polls regardless — dropping
-                       it under backpressure is the correct degradation */
-                    ssize_t mirrored = send(bridge->pair_fd, packet, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
-                    (void)mirrored;
-                } else if (opcode == ISO_MSG_EVENT_BELL) {
-                    pthread_mutex_lock(&shim->event_lock);
-                    shim->pending_events |= TERM_EVENT_BELL;
-                    pthread_mutex_unlock(&shim->event_lock);
-                } else if (opcode == ISO_MSG_EVENT_OVERFLOW) {
-                    pthread_mutex_lock(&shim->event_lock);
-                    shim->pending_events |= TERM_EVENT_OUTPUT_OVERFLOW;
-                    pthread_mutex_unlock(&shim->event_lock);
-                } else if (opcode == ISO_MSG_EVENT_OSC52 && length >= 1) {
-                    char *copy = malloc(length); /* length-1 text bytes + nul slot */
-                    if (copy != NULL) {
-                        memcpy(copy, packet + 6, length - 1);
-                        copy[length - 1] = '\0';
-                        pthread_mutex_lock(&shim->event_lock);
-                        free(shim->osc52_text);
-                        shim->osc52_text = copy;
-                        shim->osc52_length = length - 1;
-                        shim->osc52_targets = packet[5];
-                        shim->pending_events |= TERM_EVENT_OSC52;
-                        pthread_mutex_unlock(&shim->event_lock);
-                    }
-                } else if (opcode == ISO_MSG_EVENT_NOTIFICATION) {
-                    char *copy = malloc(length + 1);
-                    if (copy != NULL) {
-                        memcpy(copy, packet + 5, length);
-                        copy[length] = '\0';
-                        pthread_mutex_lock(&shim->event_lock);
-                        free(shim->notification_text);
-                        shim->notification_text = copy;
-                        shim->notification_length = length;
-                        shim->pending_events |= TERM_EVENT_NOTIFICATION;
-                        pthread_mutex_unlock(&shim->event_lock);
-                    }
-                } else if (opcode == ISO_MSG_EVENT_IMAGE && length == sizeof(IsoImageEvent)) {
-                    IsoImageEvent meta;
-                    memcpy(&meta, packet + 5, sizeof(meta));
-                    pthread_mutex_lock(&shim->event_lock);
-                    if (shim->image_fd >= 0) close(shim->image_fd);
-                    shim->image_fd = attached_fd;
-                    shim->image_id = meta.image_id;
-                    shim->image_flags = meta.flags;
-                    shim->image_width = meta.width;
-                    shim->image_height = meta.height;
-                    if (attached_fd >= 0) shim->pending_events |= TERM_EVENT_IMAGE;
-                    pthread_mutex_unlock(&shim->event_lock);
-                    attached_fd = -1; /* ownership moved */
+            if ((pair_revents & (POLLIN | POLLHUP)) != 0) {
+                ssize_t got = read(bridge->pair_fd, buffer, sizeof(buffer));
+                if (got > 0) {
+                    (void)iso_client_input(bridge->client, buffer, (size_t)got);
                 }
-                if (attached_fd >= 0) close(attached_fd); /* unclaimed ancillary */
             }
-        }
-        if ((fds[0].revents & (POLLIN | POLLHUP)) != 0) {
-            ssize_t got = read(bridge->pair_fd, buffer, sizeof(buffer));
-            if (got <= 0) break;
-            if (!iso_client_input(bridge->client, buffer, (size_t)got)) break;
         }
     }
     return NULL;
+}
+
+static bool iso_mux_register(IsoInputBridge *bridge)
+{
+    pthread_mutex_lock(&g_mux_lock);
+    if (g_mux_count >= ISO_MUX_MAX) {
+        pthread_mutex_unlock(&g_mux_lock);
+        return false;
+    }
+    g_mux_bridges[g_mux_count++] = bridge;
+    bridge->registered = true;
+    bool need_start = !g_mux_started;
+    pthread_mutex_unlock(&g_mux_lock);
+    if (need_start) {
+        /* first registration happens with the initial terminal, before the
+           ui sandbox exists — the only moment a thread can ever be created */
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, g_mux_pipe) != 0) return false;
+        if (pthread_create(&g_mux_thread, NULL, iso_mux_main, NULL) != 0) {
+            close(g_mux_pipe[0]);
+            close(g_mux_pipe[1]);
+            g_mux_pipe[0] = -1;
+            g_mux_pipe[1] = -1;
+            return false;
+        }
+        g_mux_started = true;
+    }
+    iso_mux_signal();
+    return true;
+}
+
+static void iso_mux_unregister(IsoInputBridge *bridge)
+{
+    pthread_mutex_lock(&g_mux_lock);
+    bridge->registered = false;
+    for (int i = 0; i < g_mux_count; i++) {
+        if (g_mux_bridges[i] == bridge) {
+            g_mux_bridges[i] = g_mux_bridges[--g_mux_count];
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_mux_lock);
+    iso_mux_signal();
 }
 
 static bool iso_input_bridge_start(IsoInputBridge *bridge, IsoClient *client, void *shim)
@@ -1093,18 +1186,16 @@ static bool iso_input_bridge_start(IsoInputBridge *bridge, IsoClient *client, vo
     bridge->pair_fd = pair[1];
     bridge->client = client;
     bridge->shim = shim;
-    bridge->running = true;
-    if (pthread_create(&bridge->thread, NULL, iso_input_bridge_main, bridge) != 0) {
+    bridge->registered = false;
+    if (!iso_mux_register(bridge)) {
         close(pair[0]);
         close(pair[1]);
-        bridge->running = false;
         return false;
     }
     return true;
 }
 
-/* exposed for the iso-build spawn wiring in sdl_platform: the fd to use
-   as a session's input sink. returns -1 when unavailable */
+/* the bridge ui_fd is the ui input sink. returns -1 when unavailable */
 int iso_shim_input_fd(void *terminal)
 {
     if (terminal == NULL) return -1;

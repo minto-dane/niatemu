@@ -378,7 +378,10 @@ int main(int argc, char **argv)
         __sync_synchronize();
         frame++;
         header->frame_counter = frame;
-        header->string_region_used = 0;
+        /* offset zero is the absent-string sentinel for every consumer,
+           so interning starts at byte 1 — otherwise the first string of a
+           frame is indistinguishable from "no string" */
+        header->string_region_used = 1;
         TermCellPoint cursor = term_cursor(terminal);
         header->cursor_row = cursor.row;
         header->cursor_column = cursor.column;
@@ -501,6 +504,21 @@ int main(int argc, char **argv)
         (void)sent;
 
         /* forward transient events the ui cannot derive from frame state */
+        /* payload-less state events travel as one mask — the ui latches them
+           into its pending-event word so title/color/progress refreshes fire
+           exactly as they would in-process */
+        {
+            uint32_t state_mask = events & (TERM_EVENT_TITLE_CHANGED | TERM_EVENT_COLOR_CHANGED |
+                                            TERM_EVENT_SIZE_CHANGED | TERM_EVENT_PROGRESS |
+                                            TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED);
+            if (state_mask != 0) {
+                uint8_t frame_out[9] = {ISO_MSG_EVENT_STATE, 0, 0, 0, 0, 0, 0, 0, 0};
+                uint32_t length = 4;
+                memcpy(frame_out + 1, &length, sizeof(length));
+                memcpy(frame_out + 5, &state_mask, sizeof(state_mask));
+                (void)send(control_fd, frame_out, sizeof(frame_out), MSG_DONTWAIT | MSG_NOSIGNAL);
+            }
+        }
         if ((events & TERM_EVENT_BELL) != 0) {
             uint8_t frame_out[5] = {ISO_MSG_EVENT_BELL, 0, 0, 0, 0};
             (void)send(control_fd, frame_out, sizeof(frame_out), MSG_DONTWAIT | MSG_NOSIGNAL);

@@ -133,6 +133,8 @@ typedef struct IsoHeader {
 #define ISO_MSG_EVENT_OSC52 9u       /* parser -> ui: [u8 targets][utf8 payload] */
 #define ISO_MSG_EVENT_NOTIFICATION 10u /* parser -> ui: [utf8 payload] */
 #define ISO_MSG_EVENT_OVERFLOW 11u   /* parser -> ui: output overflow occurred */
+#define ISO_MSG_EVENT_STATE 15u      /* parser -> ui: payload u32 mask of payload-less state events
+                                       (title/color/size/progress/screen/cursor changed) */
 #define ISO_MSG_EVENT_IMAGE 12u      /* parser -> ui: image ready; payload/pixels in memfd (SCM_RIGHTS) */
 #define ISO_MSG_SET_SPAN 13u         /* ui -> parser: image span set by the ui */
 #define ISO_MSG_REPLAY 14u           /* ui -> parser: bytes for the terminal state machine
