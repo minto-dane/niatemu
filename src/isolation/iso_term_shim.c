@@ -350,8 +350,22 @@ uint16_t term_scrollback_count(const TermTerminal *terminal)
 }
 
 uint32_t term_scrollback_epoch(const TermTerminal *terminal) { (void)terminal; return 0; }
-uint16_t term_prompt_mark_count(const TermTerminal *terminal) { (void)terminal; return 0; }
-uint32_t term_prompt_mark(const TermTerminal *terminal, uint16_t index) { (void)terminal; (void)index; return 0; }
+uint16_t term_prompt_mark_count(const TermTerminal *terminal)
+{
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    if (shim == NULL || shim->view.client == NULL || shim->view.client->base == NULL) return 0;
+    const IsoHeader *header = (const IsoHeader *)shim->view.client->base;
+    if (header->magic != ISO_MAGIC) return 0;
+    return header->prompt_mark_count;
+}
+uint32_t term_prompt_mark(const TermTerminal *terminal, uint16_t index)
+{
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    if (shim == NULL || shim->view.client == NULL || shim->view.client->base == NULL) return 0;
+    const IsoHeader *header = (const IsoHeader *)shim->view.client->base;
+    if (header->magic != ISO_MAGIC || index >= header->prompt_mark_count) return 0;
+    return header->prompt_marks[index];
+}
 bool term_last_command_output_range(const TermTerminal *terminal, uint32_t *start_row, uint32_t *end_row)
 {
     (void)terminal; (void)start_row; (void)end_row;
