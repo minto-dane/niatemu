@@ -274,7 +274,7 @@ int main(int argc, char **argv)
         setenv("COLORTERM", "truecolor", 1);
         /* the shell argument is a command line (the integration wrapper
            when enabled) — execute through sh exactly like posix spawn */
-        const char *cwd = argv[7];
+        const char *cwd = argv[6]; /* execl order: path cfd sfd cols rows shell cwd */
         if (cwd != NULL && cwd[0] != '\0') (void)chdir(cwd);
         execlp("/bin/sh", "sh", "-c", shell, (char *)NULL);
         _exit(127);
@@ -382,7 +382,10 @@ int main(int argc, char **argv)
                 }
             }
         }
-        if ((fds[0].revents & POLLIN) != 0) {
+        /* a dead shell is signalled as POLLIN|POLLHUP on linux (the master
+           stays half-open long enough to drain) — treat a bare POLLHUP the
+           same or the eof check below never runs */
+        if ((fds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
             uint8_t input[8192];
             ssize_t count;
             while ((count = read(master, input, sizeof(input))) > 0) {

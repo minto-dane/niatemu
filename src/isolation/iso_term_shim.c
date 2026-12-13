@@ -1008,11 +1008,28 @@ bool iso_shim_child_alive(void *terminal)
 {
     if (terminal == NULL) return false;
     IsoShimTerminal *shim = ISO_CACHE(terminal);
-    /* during the asynchronous spawn handshake the child slot is still zero —
-       that means "not born yet", not "dead". once a pid exists, death is
-       what iso_client_alive measures */
-    if (shim->client.child <= 0) return true;
-    return iso_client_alive(&shim->client);
+    /* the parser is not a direct child of the ui (the broker forks it),
+       so waitpid is meaningless here. parser death is instead visible as
+       end-of-stream on the control channel: the kernel closes every fd of
+       a dead process, and a socketpair peer sees that as eof/hup. during
+       the spawn handshake the fd is already connected, so there is no
+       false-positive window */
+    int fd = shim->client.control_fd;
+    if (fd < 0) return false;
+    struct pollfd probe = {.fd = fd, .events = POLLIN};
+    int ready;
+    do {
+        ready = poll(&probe, 1, 0);
+    } while (ready < 0 && errno == EINTR);
+    if (ready <= 0) return true; /* no data pending, peer alive */
+    if ((probe.revents & (POLLHUP | POLLERR)) != 0) return false;
+    if ((probe.revents & POLLIN) != 0) {
+        /* data or eof — distinguish with a peek: 0 means the peer is gone */
+        uint8_t byte;
+        ssize_t got = recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+        if (got == 0) return false;
+    }
+    return true;
 }
 
 bool term_validate_invariants(const TermTerminal *terminal)

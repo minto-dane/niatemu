@@ -8159,8 +8159,19 @@ int niatemu_platform_run(int argc, char **argv)
         if ((events & (TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCROLLBACK_CHANGED)) != 0) {
             dirty = true;
         }
-        if (sessions[active_index].hub_slot >= 0 &&
-            pty_hub_input_closed(&pty_hub, (unsigned)sessions[active_index].hub_slot)) {
+        bool shell_gone = sessions[active_index].hub_slot >= 0 &&
+            pty_hub_input_closed(&pty_hub, (unsigned)sessions[active_index].hub_slot);
+#ifdef NIATEMU_ISOLATED
+        /* the parser is forked by the broker, not the ui — waitpid cannot
+           see it, and the hub watches the input channel which outlives the
+           shell. parser death (visible as control-channel eof) is the
+           shell-death signal in this architecture */
+        if (!shell_gone && sessions[active_index].terminal != NULL &&
+            !iso_shim_child_alive(sessions[active_index].terminal)) {
+            shell_gone = true;
+        }
+#endif
+        if (shell_gone) {
             pending_close = true;
         }
         if (control_server_enabled) {
