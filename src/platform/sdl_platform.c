@@ -34,6 +34,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <malloc.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
@@ -1646,6 +1647,12 @@ static unsigned g_plus_button_cell = 0;
    teleporting. negative means uninitialized (snap on next frame). */
 static float g_tab_anim_x[PTY_HUB_MAX_SESSIONS];
 static bool g_tab_anim_valid[PTY_HUB_MAX_SESSIONS];
+/* frame clock for time-based easing, plus a flag the strip render sets
+   while any tab is still sliding — the main loop reads it to keep
+   producing frames, without which the animation only advanced when
+   unrelated input happened to arrive (the visible "jank") */
+static uint64_t g_tab_anim_clock_ms = 0;
+static bool g_tab_anim_in_progress = false;
 /* live pointer position while a tab drag is in progress; the floating drag
    pill follows this rather than the slot position */
 static float g_tab_drag_mouse_x = 0.0f;
@@ -4126,6 +4133,8 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         g_tab_title_cap = compute_tab_title_cap(tabs, avail_cells);
         g_tab_avail_cells = avail_cells;
         unsigned active_tab = active_tab_index(sessions, active_index);
+        g_tab_anim_clock_ms = SDL_GetTicks();
+        g_tab_anim_in_progress = false;
         unsigned cell_x = 0;
         unsigned ordinal = 0;
         for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
@@ -4152,14 +4161,32 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             /* slide animation: the visual position eases toward the logical
                one. ~35% per frame converges in a handful of frames — fast
                enough to feel responsive, slow enough to read as motion */
+            /* time-based easing: a fixed per-frame factor moves at
+               different speeds depending on how often frames happen to be
+               produced, which is what made reordering look janky. instead
+               converge with a time constant (~150ms to settle, matching
+               the hci guidance used for the settings panel) measured
+               against the monotonic frame clock */
             float vis_x;
+            uint64_t anim_now = SDL_GetTicks();
             if (!g_tab_anim_valid[index]) {
                 vis_x = (float)target_px;
                 g_tab_anim_valid[index] = true;
             } else {
                 float delta = (float)target_px - g_tab_anim_x[index];
-                if (delta < 0.5f && delta > -0.5f) vis_x = (float)target_px;
-                else vis_x = g_tab_anim_x[index] + delta * 0.35f;
+                if (delta < 0.5f && delta > -0.5f) {
+                    vis_x = (float)target_px;
+                } else {
+                    float dt = (float)(anim_now - g_tab_anim_clock_ms);
+                    if (dt < 1.0f) dt = 1.0f;
+                    if (dt > 100.0f) dt = 100.0f;
+                    /* exponential approach: fraction covered this frame is
+                       1 - exp(-dt/tau) with tau ~ 45ms — settles in ~150ms
+                       regardless of the frame rate */
+                    float cover = 1.0f - expf(-dt / 45.0f);
+                    vis_x = g_tab_anim_x[index] + delta * cover;
+                    g_tab_anim_in_progress = true;
+                }
             }
             g_tab_anim_x[index] = vis_x;
             int px = (int)vis_x;
@@ -4250,8 +4277,13 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     int button_x = term_renderer_pixel_width(renderer) -
                    (int)(HAMBURGER_BUTTON_CELLS + WINBTN_CELLS * WINBTN_COUNT) * cell_width;
     bool button_hot = hamburger != NULL && hamburger->active;
-    term_renderer_fill_rounded_rect(renderer, button_x + 3, tab_row_y + 2,
-                                    (int)HAMBURGER_BUTTON_CELLS * cell_width - 6, cell_height - 2, 5,
+    /* vertically centered on the full strip height — matching the window
+       controls beside it. centering on cell_height instead left the
+       button floating high inside the taller strip */
+    int strip_hh = strip_h - 5;
+    int button_y = tab_row_y + (strip_h - strip_hh) / 2 + 1;
+    term_renderer_fill_rounded_rect(renderer, button_x + 3, button_y,
+                                    (int)HAMBURGER_BUTTON_CELLS * cell_width - 6, strip_hh, 5,
                                     button_hot ? g_chrome.tab_active_bg[0] : g_chrome.tab_hover_bg[0],
                                     button_hot ? g_chrome.tab_active_bg[1] : g_chrome.tab_hover_bg[1],
                                     button_hot ? g_chrome.tab_active_bg[2] : g_chrome.tab_hover_bg[2], 255);
@@ -4265,7 +4297,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         if (bar_h < 2) bar_h = 2;
         int gap = (icon_h - 3 * bar_h) / 2;
         int icon_x = button_x + ((int)HAMBURGER_BUTTON_CELLS * cell_width - icon_w) / 2;
-        int icon_y = tab_row_y + (cell_height - icon_h) / 2 + 1;
+        int icon_y = tab_row_y + (strip_h - icon_h) / 2;
         uint8_t ir = g_chrome.icon[0], ig = g_chrome.icon[1], ib = g_chrome.icon[2];
         for (int bar = 0; bar < 3; bar++) {
             term_renderer_fill_rounded_rect(renderer, icon_x, icon_y + bar * (bar_h + gap),
@@ -4287,12 +4319,26 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                     term_renderer_fill_rounded_rect(renderer, bx + 2, tab_row_y + 3, bw - 4,
                                                     strip_h - 5, 5, 200, 74, 68, 255);
                 } else {
+                    /* the tab-hover tint is only ~4% off the strip
+                       background — invisible as feedback. window controls
+                       get a materially lighter/darker wash plus a glyph
+                       brightening so the hover state is unmissable */
+                    uint8_t hr = g_chrome.tab_hover_bg[0], hg = g_chrome.tab_hover_bg[1],
+                            hb = g_chrome.tab_hover_bg[2];
+                    int shift = g_chrome.light ? -26 : 26;
+                    int sr2 = hr + shift, sg2 = hg + shift, sb2 = hb + shift;
+                    if (sr2 < 0) sr2 = 0; if (sr2 > 255) sr2 = 255;
+                    if (sg2 < 0) sg2 = 0; if (sg2 > 255) sg2 = 255;
+                    if (sb2 < 0) sb2 = 0; if (sb2 > 255) sb2 = 255;
                     term_renderer_fill_rounded_rect(renderer, bx + 2, tab_row_y + 3, bw - 4,
-                                                    strip_h - 5, 5, CHROME_TAB_HOVER_BG, 255);
+                                                    strip_h - 5, 5, (uint8_t)sr2, (uint8_t)sg2, (uint8_t)sb2, 255);
                 }
             }
             uint8_t cr = g_chrome.icon[0], cg = g_chrome.icon[1], cb = g_chrome.icon[2];
             if (hot && which == WINBTN_CLOSE) { cr = 255; cg = 240; cb = 238; }
+            else if (hot) {
+                cr = g_chrome.text_primary[0]; cg = g_chrome.text_primary[1]; cb = g_chrome.text_primary[2];
+            }
             /* geometry is centered in the full strip height, not the text
                cell height — the strip is 1.5 cells tall and centering on
                cell_height left the glyphs floating in the upper two
@@ -4412,9 +4458,17 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                 /* numeric entries: explicit −/+ steppers at the row's right
                    end. plain row clicks only ever cycle forward, which made
                    decreasing a value impossible by mouse alone */
+                /* "− value +" with the buttons spread apart and the
+                   number sandwiched between them: adjacent glyphs were
+                   impossible to target individually by mouse */
+                /* fixed anchors independent of the value's width: minus is
+                   a constant distance left of plus, the value centers in
+                   the gap. the click handler reproduces the same split
+                   positionally, so hit-testing can never disagree with
+                   what is drawn */
                 int plus_x = menu_x + menu_width - 12 - cell_width;
-                int minus_x = plus_x - cell_width - 6;
-                int value_x = minus_x - 8 - value_width;
+                int minus_x = plus_x - 2 * cell_width - 32;
+                int value_x = minus_x + cell_width + (plus_x - (minus_x + cell_width) - value_width) / 2;
                 uint8_t sr = g_chrome.text_secondary[0], sg = g_chrome.text_secondary[1],
                         sb = g_chrome.text_secondary[2];
                 if (selected) {
@@ -6441,8 +6495,12 @@ int niatemu_platform_run(int argc, char **argv)
                                    as before */
                                 int cell_w2 = term_renderer_cell_width(renderer);
                                 int plus_x = mx + mw - 12 - cell_w2;
-                                int minus_x = plus_x - cell_w2 - 6;
-                                bool forward = cx < minus_x - 4 || cx >= plus_x - 4;
+                                int minus_x = plus_x - 2 * cell_w2 - 32;
+                                /* clicking on or left of the minus button's
+                                   cell decrements; everything else (plus
+                                   button, row body) cycles forward —
+                                   matching the drawn fixed anchors */
+                                bool forward = cx > minus_x + cell_w2 + 4;
                                 if (settings_cycle_entry(&ui_config, row, forward)) {
                                     apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
                                                     &content_columns, &content_rows, ui_config.font_size);
@@ -7454,6 +7512,9 @@ int niatemu_platform_run(int argc, char **argv)
             if (settings_overlay.active &&
                 (anim_ease_out(g_settings_opened_ms, UI_ANIM_PANEL_MS) < 1.0f ||
                  (settings_overlay.expanded >= 0 && anim_ease_out(g_popup_opened_ms, UI_ANIM_POPUP_MS) < 1.0f))) {
+                dirty = true;
+            }
+            if (g_tab_anim_in_progress) {
                 dirty = true;
             }
             if (bell_flash_frames != 0) {
