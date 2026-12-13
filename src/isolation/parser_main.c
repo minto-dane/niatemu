@@ -167,6 +167,10 @@ static void iso_write_row(uint8_t *base, IsoHeader *header, IsoCell *out,
     for (uint16_t column = 0; column < columns; column++) {
         const TermCell *cell = row_at(terminal, row, column, scroll_offset);
         IsoCell *target = &out[column];
+        if (cell == NULL) {
+            memset(target, 0, sizeof(*target));
+            continue;
+        }
         target->scalar = cell->scalar;
         target->width = cell->width;
         target->continuation = cell->continuation ? 1u : 0u;
@@ -281,7 +285,7 @@ int main(int argc, char **argv)
     }
     int flags = fcntl(master, F_GETFL, 0);
     if (flags >= 0) (void)fcntl(master, F_SETFL, flags | O_NONBLOCK);
-    iso_install_seccomp();
+    if (getenv("NIATEMU_PARSER_NO_SECCOMP") == NULL) iso_install_seccomp();
 
     /* termcore configuration mirrors the production defaults */
     TermConfig config = {0};
@@ -356,6 +360,8 @@ int main(int argc, char **argv)
                             (void)term_resize(terminal, resize_columns, resize_rows);
                             header->columns = resize_columns;
                             header->rows = resize_rows;
+                            columns = resize_columns;
+                            rows = resize_rows;
                             resize_seen = true;
                             dirty = true;
                         }
