@@ -283,3 +283,36 @@ the remaining suspects are confined to the renderer binding for the
 second session: pane-to-terminal mapping, geometry mismatch in the
 shadow realloc path, or activation state. the cell provider itself is
 proven correct (scrollback export of a second terminal passes).
+
+
+## part 7 — multi-terminal rendering fixed (2026-12-13)
+
+two root causes blocked second and later terminals, both fixed and verified:
+
+1. **initial theme colors never reached the parser** — the shim stubbed
+   term_set_initial_colors, so every parser published termcore's compiled-in
+   black default background and all default-colored cells rendered
+   black-on-black. the first terminal only appeared fine because its
+   renderer color sync happened before the first black frame publish.
+   fixed: ISO_MSG_INITIAL_COLORS carries fg/bg/palette16 over the control
+   channel; the parser applies them via term_set_initial_colors and raises
+   TERM_EVENT_COLOR_CHANGED so the ui re-syncs even mid-stream.
+2. **tab shell resolution diverged from legacy** — the shim fell back to
+   getenv("SHELL") for command-less spawns while the legacy broker uses the
+   first terminal's shell; interactive bash with the ubuntu bashrc PS1 title
+   hack then overwrote osc titles at every prompt. fixed: the shim resolves
+   exactly like the legacy path.
+
+plus: pty winsize — forkpty was invoked with a NULL winsize and resizes never
+reached the kernel pty, so stty reported 0x0 in every iso terminal. the parser
+now sets the initial winsize and applies TIOCSWINSZ on ISO_MSG_RESIZE.
+
+test status on niatemu-iso (Xvfb, openbox):
+- PASS: gui_tabs, gui_scrollback_pager, gui_command_output,
+  gui_search_navigation, gui_image_protocol, gui_multi_window,
+  gui_scrollback_export
+- FAIL (untriaged): gui_split_panes (input does not reach the sibling pane
+  after focus-next-pane), gui_tab_detach and gui_tab_merge (cross-process
+  terminal migration — the migration protocol moves termcore state
+  in-process in legacy; in iso the state lives in the parser process, so
+  detach/merge needs a parser-handoff protocol that does not exist yet)
