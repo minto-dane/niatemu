@@ -3,10 +3,10 @@ os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="niatemu-ro-")
 os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp(prefix="niatemu-ro-state-")
 sys.path.insert(0, '/home/ubuntu/repos/aegis-term/tests')
 from gui_xserver import start_private_xserver, stop_private_xserver
-display, xvfb, wm = start_private_xserver()
+display, xvfb, wm, bus_pid = start_private_xserver()
 os.environ["DISPLAY"] = display
 import atexit
-atexit.register(stop_private_xserver, display, xvfb, wm)
+atexit.register(stop_private_xserver, display, xvfb, wm, bus_pid)
 
 from pathlib import Path
 proc = subprocess.Popen([str(Path(sys.argv[1]).resolve()), '/bin/sh'],

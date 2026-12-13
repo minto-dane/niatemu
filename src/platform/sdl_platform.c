@@ -4140,10 +4140,22 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
        frames after. closing transitions invalidate once more so residue
        pixels are erased. multi-pane layouts dim inactive panes over the
        grid every frame, which is only correct over freshly rewritten rows. */
-    if (overlay_state_active || overlay_was_active || count > 1) {
+    /* the floating drag pill is overlay compositing over the grid too: it
+       alpha-blends over whatever the surface holds and moves every frame,
+       so each frame must rewrite the rows beneath before the pill lands —
+       without this the pill smears a trail of fragments across the content
+       area during tear-off drags. one extra frame after the drag ends (the
+       _was flag) erases the last position */
+    bool drag_pill_over_grid = g_tab_drag_active_pane >= 0 &&
+                               (g_tab_drag_mouse_y > (float)strip_h + 4.0f ||
+                                g_tab_drag_mouse_y < -4.0f);
+    static bool drag_pill_was_over_grid;
+    if (overlay_state_active || overlay_was_active || count > 1 ||
+        drag_pill_over_grid || drag_pill_was_over_grid) {
         term_renderer_invalidate(renderer);
     }
     overlay_was_active = overlay_state_active;
+    drag_pill_was_over_grid = drag_pill_over_grid;
 
     for (unsigned index = 0; index < count; index++) {
         int pane = rects[index].pane;
@@ -5864,11 +5876,19 @@ int niatemu_platform_run(int argc, char **argv)
                         adopt_config.columns = content_columns;
                         adopt_config.rows = content_rows;
                         unsigned adopt_slot = 0;
+                        if (getenv("NIATEMU_DEBUG_DRAG") != NULL) {
+                            fprintf(stderr, "adopt command received master=%d state=%d\n",
+                                    adopt_master, adopt_statefd);
+                        }
                         if (adopt_migrated_tab(sessions, tabs, &adopt_config, &ui_config,
                                                &pty_hub, adopt_master, adopt_statefd, &adopt_slot)) {
                             pending_switch = (int)adopt_slot;
                             dirty = true;
+                            if (getenv("NIATEMU_DEBUG_DRAG") != NULL)
+                                fprintf(stderr, "adopt succeeded slot=%u\n", adopt_slot);
                         } else {
+                            if (getenv("NIATEMU_DEBUG_DRAG") != NULL)
+                                fprintf(stderr, "adopt_migrated_tab FAILED\n");
                             close(adopt_master);
                         }
                         close(adopt_statefd);
@@ -7612,6 +7632,11 @@ int niatemu_platform_run(int argc, char **argv)
                         } else {
                             dock_target_socket[0] = '\0';
                         }
+                        if (getenv("NIATEMU_DEBUG_DRAG") != NULL) {
+                            fprintf(stderr, "dock root=(%d,%d) winpos=(%d,%d) scale=%.2f hit=%d sock=%s\n",
+                                    root_x, root_y, window_x, window_y, (double)scale,
+                                    (int)g_dock_target_valid, dock_target_socket);
+                        }
                     }
                     /* keep the target's strip highlight refreshed while hovering
                        it; clear the previous target as soon as the pointer leaves
@@ -8160,6 +8185,8 @@ int niatemu_platform_run(int argc, char **argv)
             } else {
                 fprintf(stderr, "tab migration to other window failed\n");
             }
+            if (getenv("NIATEMU_DEBUG_DRAG") != NULL)
+                fprintf(stderr, "migration dispatch done pane=%d\n", migration_pane);
         }
         if (pending_close) {
             unsigned active_count = 0;

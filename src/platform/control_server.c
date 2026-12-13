@@ -14,6 +14,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
+#include <termios.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
@@ -131,7 +133,16 @@ static void *control_server_main(void *argument)
                    never a pty (the audit's S-8). isolated builds instead pass
                    the parser control socket plus the shm memfd as a third fd:
                    the socket must really be a unix-domain socketpair end */
-                bool legacy_valid = found == 2 && passed[0] >= 0 && passed[1] >= 0 && isatty(passed[0]);
+                /* isatty() cannot answer here: it is tcgetattr(TCGETS) under
+                   the hood, and the sandboxed ioctl filter only permits the
+                   winsize ioctls — so isatty always fails in this process and
+                   every adoption was silently rejected (the drag-merge tab
+                   loss). TIOCGWINSZ is an equally strict terminal test — it
+                   succeeds on pty masters and fails with ENOTTY on anything
+                   else — and it is inside the sandbox allowlist */
+                struct winsize probe_ws;
+                bool legacy_valid = found == 2 && passed[0] >= 0 && passed[1] >= 0 &&
+                                    ioctl(passed[0], TIOCGWINSZ, &probe_ws) == 0;
                 bool iso_valid = false;
                 if (found == 3 && passed[0] >= 0 && passed[1] >= 0 && passed[2] >= 0) {
                     struct stat st;
@@ -142,6 +153,11 @@ static void *control_server_main(void *argument)
                                 socktype == SOCK_SEQPACKET &&
                                 fstat(passed[2], &st) == 0 && S_ISREG(st.st_mode);
                 }
+                if (getenv("NIATEMU_DEBUG_DRAG") != NULL) {
+                    fprintf(stderr, "control server: adopt frame found=%u legacy=%d iso=%d p0=%d p1=%d isatty=%d\n",
+                            found, (int)legacy_valid, (int)iso_valid, passed[0], passed[1],
+                            passed[0] >= 0 ? isatty(passed[0]) : -1);
+                }
                 if (legacy_valid || iso_valid) {
                     char forward[96];
                     int length_out = iso_valid
@@ -149,6 +165,8 @@ static void *control_server_main(void *argument)
                         : snprintf(forward, sizeof(forward), "A%d:%d\n", passed[0], passed[1]);
                     if (length_out > 0 && (size_t)length_out < sizeof(forward)) {
                         ssize_t written = write(server->pipefd[CONTROL_PIPE_WRITE_END], forward, (size_t)length_out);
+                        if (getenv("NIATEMU_DEBUG_DRAG") != NULL)
+                            fprintf(stderr, "control server: forwarded len=%zd\n", written);
                         (void)written;
                         if (server->wake_callback != NULL) server->wake_callback(server->wake_opaque);
                     }
