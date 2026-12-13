@@ -264,10 +264,19 @@ size_t term_write(TermTerminal *terminal, const uint8_t *bytes, size_t length)
         header[0] = ISO_MSG_REPLAY;
         uint32_t len32 = (uint32_t)chunk;
         memcpy(header + 1, &len32, sizeof(len32));
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-qual"
+#endif
         struct iovec iov[2] = {
             {.iov_base = header, .iov_len = sizeof(header)},
-            {.iov_base = memcpy(alloca(chunk), bytes + sent_total, chunk), .iov_len = chunk},
+            /* gather-write references the caller's buffer directly — posix
+               iov_base is void* though sendmsg never writes through it */
+            {.iov_base = (void *)(bytes + sent_total), .iov_len = chunk},
         };
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
         struct msghdr message = {.msg_iov = iov, .msg_iovlen = 2};
         ssize_t sent;
         do {

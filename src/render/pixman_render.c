@@ -1420,6 +1420,7 @@ static size_t termcore_view_grapheme(const void *opaque, const TermCell *cell, u
 TermCellView term_view_from_terminal(const TermTerminal *terminal)
 {
     TermCellPoint cursor = term_cursor(terminal);
+    TermCursorStyle cursor_style_value = term_cursor_style(terminal);
     TermCellView view = {
         .opaque = terminal,
         .cell_at = termcore_view_cell_at,
@@ -1429,7 +1430,7 @@ TermCellView term_view_from_terminal(const TermTerminal *terminal)
         .modes = (uint64_t)term_modes(terminal),
         .cursor_row = cursor.row,
         .cursor_column = cursor.column,
-        .cursor_style = (uint8_t)term_cursor_style(terminal),
+        .cursor_style = (uint8_t)cursor_style_value,
         .cursor_blink = term_cursor_blink(terminal),
     };
     return view;

@@ -16,7 +16,7 @@ mkdir -p "$STAGE/opt/niatemu" "$STAGE/usr/bin" \
          "$STAGE/usr/share/icons/hicolor/256x256/apps" \
          "$STAGE/DEBIAN"
 
-cp "$SRC_PREFIX"/lib/niatemu/* "$STAGE/opt/niatemu/"
+cp -r "$SRC_PREFIX"/lib/niatemu/* "$STAGE/opt/niatemu/"
 
 # the fil-c parser interpreter was rewritten by install.sh to point inside
 # the *install prefix* — but the deb relocates the tree to /opt/niatemu, so

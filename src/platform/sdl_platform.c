@@ -7721,7 +7721,8 @@ int niatemu_platform_run(int argc, char **argv)
                        root coordinates, via mouse capture) against other niatemu
                        windows' published strip rectangles for docking */
                     float strip_h = (float)g_strip_height_px;
-                    float width_f = (float)term_renderer_pixel_width(renderer);
+                    int pixel_width_value = term_renderer_pixel_width(renderer);
+                    float width_f = (float)pixel_width_value;
                     bool out_now = event.motion.y > strip_h * 2.2f || event.motion.y < -8.0f ||
                                    event.motion.x < -8.0f || event.motion.x > width_f + 8.0f;
                     tab_drag_out = out_now;
@@ -7956,7 +7957,10 @@ int niatemu_platform_run(int argc, char **argv)
                 if ((term_modes(terminal) & TERM_MODE_FOCUS_EVENTS) != 0) write_bytes(&pty, "\x1b[O", 3);
             } else if (event.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED) {
                 float new_scale = measure_window_scale(window);
-                if (new_scale != g_font_scale) {
+                /* scales are quantized to small rational steps by the
+                   compositor — an epsilon comparison is the correct
+                   equality test for them, not bitwise inequality noise */
+                if (fabsf(new_scale - g_font_scale) > 0.001f) {
                     g_font_scale = new_scale;
                     (void)apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
                                           &content_columns, &content_rows, ui_config.font_size);

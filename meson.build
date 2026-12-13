@@ -13,6 +13,9 @@ add_project_arguments('-DNIATEMU_VERSION="' + meson.project_version() + '"', lan
 
 cc = meson.get_compiler('c')
 
+# maximal warning surface, all promoted to errors below: every diagnostic
+# the compiler can produce is a build failure, not a note in a log nobody
+# reads. exceptions are documented individually — never stylistic noise
 warning_flags = cc.get_supported_arguments([
   '-Wconversion',
   '-Wsign-conversion',
@@ -26,6 +29,25 @@ warning_flags = cc.get_supported_arguments([
   '-Wnull-dereference',
   '-Wcast-qual',
   '-Wextra-semi',
+  '-Wpedantic',
+  '-Wimplicit-fallthrough',
+  '-Wcast-align=strict',
+  '-Wbad-function-cast',
+  '-Wredundant-decls',
+  '-Wstrict-overflow=5',
+  '-Walloca',
+  '-Wformat-signedness',
+  '-Wthread-safety',
+  '-Wconditional-uninitialized',
+  '-Wloop-analysis',
+  '-Wshift-overflow',
+  '-Wcomma',
+  '-Wassign-enum',
+  '-Wunreachable-code-aggressive',
+  '-Wfloat-equal',
+  '-Wpointer-arith',
+  '-Winit-self',
+  '-Wnonnull',
   '-Wno-gcc-install-dir-libstdcxx',
 ])
 
@@ -39,6 +61,9 @@ hardening_flags = cc.get_supported_arguments([
   '-ftrivial-auto-var-init=zero',
   '-fstrict-flex-arrays=3',
   '-fzero-call-used-regs=used',
+  '-fno-plt',
+  '-fno-strict-aliasing',
+  '-fno-delete-null-pointer-checks',
   '-U_FORTIFY_SOURCE',
   '-D_FORTIFY_SOURCE=3',
 ])
@@ -49,6 +74,9 @@ hardening_link_flags = cc.get_supported_link_arguments([
   '-Wl,-z,now',
   '-Wl,-z,noexecstack',
   '-Wl,-z,separate-code',
+  '-Wl,-z,defs',
+  '-Wl,-z,pack-relative-relocs',
+  '-Wl,--as-needed',
 ])
 
 runtime_checks = get_option('runtime_checks')

@@ -164,10 +164,19 @@ bool iso_client_input(IsoClient *client, const uint8_t *bytes, size_t length)
     header[0] = ISO_MSG_INPUT;
     uint32_t len32 = (uint32_t)length;
     memcpy(header + 1, &len32, sizeof(len32));
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-qual"
+#endif
     struct iovec iov[2] = {
         {.iov_base = header, .iov_len = sizeof(header)},
-        {.iov_base = memcpy(alloca(length), bytes, length), .iov_len = length},
+        /* posix iovec predates const-correctness: iov_base is void* even
+           though sendmsg never writes through it */
+        {.iov_base = (void *)bytes, .iov_len = length},
     };
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
     struct msghdr message = {.msg_iov = iov, .msg_iovlen = 2};
     ssize_t sent;
     do {
