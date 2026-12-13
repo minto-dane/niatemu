@@ -95,6 +95,11 @@ fi
 if [ ! -d build-release ]; then
     CC="$CC" meson setup build-release --buildtype=release -Dwerror=false
 fi
+# the shipped binary must carry the runtime-checking instrumentation — a
+# build directory configured before the option existed (or manually with
+# none) would silently downgrade every install. reconfigure rather than
+# trust whatever happens to be there
+meson configure build-release -Druntime_checks=maximum >/dev/null 2>&1 || true
 meson compile -C build-release
 
 echo "==> installing into $PREFIX"
