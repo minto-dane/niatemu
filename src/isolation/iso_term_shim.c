@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <alloca.h>
 #include <sys/socket.h>
 #include <sys/mman.h>
 #include <errno.h>
@@ -166,8 +167,33 @@ void term_free(TermTerminal *terminal)
    state unconditionally */
 size_t term_write(TermTerminal *terminal, const uint8_t *bytes, size_t length)
 {
-    (void)terminal; (void)bytes;
-    return length;
+    /* in the isolated build the only term_write consumer is session
+       restore — keyboard input reaches the parser through the pty. bytes
+       go to the parser's state machine via the replay channel, chunked
+       to the frame size limit */
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    if (shim == NULL || shim->client.control_fd < 0 || length == 0) return length;
+    size_t sent_total = 0;
+    while (sent_total < length) {
+        size_t chunk = length - sent_total;
+        if (chunk > 60000) chunk = 60000;
+        uint8_t header[5];
+        header[0] = ISO_MSG_REPLAY;
+        uint32_t len32 = (uint32_t)chunk;
+        memcpy(header + 1, &len32, sizeof(len32));
+        struct iovec iov[2] = {
+            {.iov_base = header, .iov_len = sizeof(header)},
+            {.iov_base = memcpy(alloca(chunk), bytes + sent_total, chunk), .iov_len = chunk},
+        };
+        struct msghdr message = {.msg_iov = iov, .msg_iovlen = 2};
+        ssize_t sent;
+        do {
+            sent = sendmsg(shim->client.control_fd, &message, MSG_NOSIGNAL);
+        } while (sent < 0 && errno == EINTR);
+        if (sent <= 0) break;
+        sent_total += chunk;
+    }
+    return sent_total;
 }
 
 bool term_resize(TermTerminal *terminal, uint16_t columns, uint16_t rows)

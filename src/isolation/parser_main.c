@@ -319,6 +319,14 @@ int main(int argc, char **argv)
                         ssize_t written = write(master, packet + 5, length);
                         (void)written;
                     }
+                } else if (opcode == ISO_MSG_REPLAY) {
+                    /* session restore: bytes feed the state machine directly,
+                       bypassing the pty — the shell must never see replayed
+                       scrollback as input */
+                    if (length != 0) {
+                        (void)term_write(terminal, packet + 5, length);
+                        dirty = true;
+                    }
                 } else if (opcode == ISO_MSG_RESIZE) {
                     if (length == 4) {
                         uint16_t resize_columns, resize_rows;

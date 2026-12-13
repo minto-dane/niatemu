@@ -131,6 +131,8 @@ typedef struct IsoHeader {
 #define ISO_MSG_EVENT_OVERFLOW 11u   /* parser -> ui: output overflow occurred */
 #define ISO_MSG_EVENT_IMAGE 12u      /* parser -> ui: image ready; payload/pixels in memfd (SCM_RIGHTS) */
 #define ISO_MSG_SET_SPAN 13u         /* ui -> parser: image span set by the ui */
+#define ISO_MSG_REPLAY 14u           /* ui -> parser: bytes for the terminal state machine
+                                        directly (session restore) — NEVER the pty */
 /* image event payload layout (the fd carries the bulk bytes):
    [u32 image_id][u8 flags bit0=direct bit1=sixel][u8 x3 pad][u32 width][u32 height] */
 typedef struct IsoImageEvent {
