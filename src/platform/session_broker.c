@@ -675,6 +675,12 @@ static void broker_loop(int socket, const char *shell)
             }
             pid_t child = fork();
             if (child == 0) {
+                /* close the ui end of the control socket BEFORE exec: the
+                   forked child inherits every broker fd, and keeping pair[0]
+                   open here means the channel never sees EOF when the ui
+                   dies — the parser would hold its own lifeline open and
+                   leak as an orphan forever */
+                close(pair[0]);
                 char cfd[16], sfd[16], cols[8], rws[8];
                 snprintf(cfd, sizeof(cfd), "%d", pair[1]);
                 snprintf(sfd, sizeof(sfd), "%d", shm_fd);
