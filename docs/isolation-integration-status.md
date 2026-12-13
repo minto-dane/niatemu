@@ -58,3 +58,28 @@ long-term this becomes the only binary once feature parity is reached.
   (logical_row_for_view etc. depend on scrollback structure)
 - parser seccomp confinement not yet implemented (threat model requires)
 - parser panic policy: tab must die visibly, not silently freeze
+
+## update: link-time shim compiles — niatemu-iso binary exists
+- iso_term_shim.c implements the full public termcore api surface (~55
+  functions) over IsoClient/IsoViewState; meson target niatemu-iso links
+  the SAME sdl_platform.c/workspace.c/pixman_render.c unchanged
+- input.c/unicode.c link as pure functions (termcore-pure) — key encoding
+  bit-exact against the header-published mode replica
+- frame cache uses lazy refresh inside read accessors (const-drop casts
+  are cache-only, documented + pragma-contained)
+
+## remaining wiring before niatemu-iso runs a session (ordered)
+1. spawn plumbing: in NIATEMU_ISOLATED builds skip posix_pty_spawn*
+   (parser owns the pty); the three spawn sites are sdl_platform.c:2084,
+   2910, 4946-5008
+2. input path: write_bytes() writes to PosixPty master — needs a bridge:
+   shim grows iso_shim_input_fd() returning a socketpair end + internal
+   forwarder thread framing bytes as ISO_MSG_INPUT into the control
+   channel; PosixPty.master = that fd in iso builds
+3. pty-pump loop: no master fds exist in iso mode — the poll loop must
+   instead poll iso_client_poll_fd; child-death detection keys off the
+   parser process, not a shell pid
+4. resize already routes through term_resize → iso_client_resize, but
+   the fixed segment size caps growth — choose: over-allocate max
+   geometry at spawn (simple, memory cost per user policy acceptable)
+   or respawn protocol

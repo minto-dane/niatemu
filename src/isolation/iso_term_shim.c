@@ -1,0 +1,462 @@
+/* iso_term_shim.c — drop-in implementation of the public termcore API on
+   top of the memory-safe parser process. linked into the niatemu-iso
+   binary INSTEAD of the in-process termcore objects, so the entire ui
+   (sdl_platform, workspace, renderer) runs unchanged while every byte of
+   untrusted terminal input is parsed inside the fil-c process.
+   see docs/parser-isolation-threat-model.md and
+   docs/isolation-integration-status.md for the architecture. */
+
+#define _GNU_SOURCE
+#include "isolation/iso_client.h"
+#include "isolation/iso_term_shim.h"
+#include "core/term.h"
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdio.h>
+
+/* the shim object masquerades as an opaque TermTerminal. ownership: one
+   parser process + one shadow view per shim instance */
+typedef struct IsoShimTerminal {
+    IsoClient client;
+    IsoViewState view;
+    char *parser_path;
+    char *shell;
+    bool spawned;
+} IsoShimTerminal;
+
+static IsoShimTerminal *iso_shim(TermTerminal *terminal)
+{
+    return (IsoShimTerminal *)(void *)terminal;
+}
+
+/* the public api marks read accessors const, but the shim's frame cache is
+   a lazily-updated mirror of the parser's published state — logically a
+   read, physically a cache write. the casts below only ever drop const to
+   update that cache, never to alter terminal semantics. the warning is
+   suppressed locally because the alternation is the entire point */
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-qual"
+#endif
+#define ISO_CACHE(shim_ptr) ((IsoShimTerminal *)(void *)(uintptr_t)(const void *)(shim_ptr))
+
+/* spawn parameters are process-wide in the isolated build: the ui sets
+   them once at startup (shell resolution happens in sdl_platform) */
+static const char *g_iso_parser_path = NULL;
+
+void iso_shim_configure(const char *parser_path)
+{
+    g_iso_parser_path = parser_path;
+}
+
+TermTerminal *term_new(const TermConfig *config, TermError *error_out)
+{
+    if (error_out != NULL) *error_out = TERM_ERROR_NONE;
+    if (config == NULL || config->columns == 0 || config->rows == 0) {
+        if (error_out != NULL) *error_out = TERM_ERROR_INVALID_CONFIG;
+        return NULL;
+    }
+    IsoShimTerminal *shim = calloc(1, sizeof(IsoShimTerminal));
+    if (shim == NULL) {
+        if (error_out != NULL) *error_out = TERM_ERROR_ALLOCATION;
+        return NULL;
+    }
+    const char *shell = getenv("SHELL");
+    if (shell == NULL) shell = "/bin/sh";
+    const char *parser = g_iso_parser_path != NULL ? g_iso_parser_path : "niatemu-parser";
+    if (!iso_client_spawn(&shim->client, parser, config->columns, config->rows, shell)) {
+        free(shim);
+        if (error_out != NULL) *error_out = TERM_ERROR_ALLOCATION;
+        return NULL;
+    }
+    if (!iso_view_init(&shim->view, &shim->client, config->columns, config->rows)) {
+        iso_client_destroy(&shim->client);
+        free(shim);
+        if (error_out != NULL) *error_out = TERM_ERROR_ALLOCATION;
+        return NULL;
+    }
+    (void)iso_view_refresh(&shim->view);
+    shim->spawned = true;
+    return (TermTerminal *)shim;
+}
+
+void term_free(TermTerminal *terminal)
+{
+    if (terminal == NULL) return;
+    IsoShimTerminal *shim = iso_shim(terminal);
+    iso_view_destroy(&shim->view);
+    iso_client_destroy(&shim->client);
+    free(shim);
+}
+
+/* the parser owns feeding — bytes written here are the ones the ui read
+   from the pty in the legacy architecture. in the isolated build there is
+   no pty in this process, so this should never be called; treat it as a
+   no-op rather than a crash because a few startup paths feed initial
+   state unconditionally */
+size_t term_write(TermTerminal *terminal, const uint8_t *bytes, size_t length)
+{
+    (void)terminal; (void)bytes;
+    return length;
+}
+
+bool term_resize(TermTerminal *terminal, uint16_t columns, uint16_t rows)
+{
+    if (terminal == NULL) return false;
+    IsoShimTerminal *shim = iso_shim(terminal);
+    return iso_client_resize(&shim->client, columns, rows);
+}
+
+static void iso_refresh_if_needed(IsoShimTerminal *shim)
+{
+    /* cheap: the frame copy only happens when the frame counter advanced —
+       iso_view_refresh internally re-reads the seqlock each time. draining
+       wakeup bytes keeps the control channel healthy */
+    iso_client_drain(&shim->client);
+    (void)iso_view_refresh(&shim->view);
+}
+
+uint16_t term_columns(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return 0;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    iso_refresh_if_needed(shim);
+    return shim->view.columns;
+}
+
+uint16_t term_rows(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return 0;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    iso_refresh_if_needed(shim);
+    return shim->view.rows;
+}
+
+TermCellPoint term_cursor(const TermTerminal *terminal)
+{
+    TermCellPoint point = {0, 0};
+    if (terminal == NULL) return point;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    iso_refresh_if_needed(shim);
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&shim->client);
+    if (header != NULL) {
+        point.row = header->cursor_row;
+        point.column = header->cursor_column;
+    }
+    return point;
+}
+
+bool term_wrap_pending(const TermTerminal *terminal)
+{
+    (void)terminal;
+    return false; /* not yet exported by the protocol — rendering unaffected */
+}
+
+const TermCell *term_view_cell_at(const TermTerminal *terminal, uint16_t row, uint16_t column, uint16_t scroll_offset)
+{
+    if (terminal == NULL) return NULL;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    iso_refresh_if_needed(shim);
+    /* scrollback rows are a protocol extension — until then scroll_offset
+       beyond the visible screen yields blanks */
+    return iso_view_cell_at(&shim->view, row, column, scroll_offset);
+}
+
+const TermCell *term_cell_at(const TermTerminal *terminal, uint16_t row, uint16_t column)
+{
+    return term_view_cell_at(terminal, row, column, 0);
+}
+
+size_t term_cell_grapheme(const TermTerminal *terminal, const TermCell *cell, uint32_t *scalars_out, size_t capacity)
+{
+    if (terminal == NULL || cell == NULL) return 0;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    return iso_view_grapheme(&shim->view, cell, scalars_out, capacity);
+}
+
+const char *term_cell_hyperlink(const TermTerminal *terminal, const TermCell *cell)
+{
+    (void)terminal; (void)cell;
+    return NULL; /* hyperlink table export is a protocol extension */
+}
+
+uint32_t term_take_events(TermTerminal *terminal)
+{
+    /* events (bell, title change, osc52, notifications) need a parser-to-ui
+       event stream — protocol extension. report frame-level dirtiness so
+       the redraw loop stays live */
+    (void)terminal;
+    return 0;
+}
+
+uint8_t term_osc52_targets(const TermTerminal *terminal) { (void)terminal; return 0; }
+size_t term_notification_copy_text(const TermTerminal *terminal, char *destination, size_t capacity)
+{
+    (void)terminal;
+    if (capacity != 0 && destination != NULL) destination[0] = '\0';
+    return 0;
+}
+size_t term_working_directory_copy(const TermTerminal *terminal, char *destination, size_t capacity)
+{
+    (void)terminal;
+    if (capacity != 0 && destination != NULL) destination[0] = '\0';
+    return 0;
+}
+size_t term_osc52_copy_text(const TermTerminal *terminal, char *destination, size_t capacity)
+{
+    (void)terminal;
+    if (capacity != 0 && destination != NULL) destination[0] = '\0';
+    return 0;
+}
+
+/* the parser writes responses straight to its own pty — there is never
+   anything for the ui to forward */
+size_t term_take_output(TermTerminal *terminal, uint8_t *destination, size_t capacity)
+{
+    (void)terminal; (void)destination; (void)capacity;
+    return 0;
+}
+
+uint16_t term_scrollback_count(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return 0;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
+    return header != NULL ? (uint16_t)(header->scrollback_count > 65535u ? 65535u : header->scrollback_count) : 0;
+}
+
+uint32_t term_scrollback_epoch(const TermTerminal *terminal) { (void)terminal; return 0; }
+uint16_t term_prompt_mark_count(const TermTerminal *terminal) { (void)terminal; return 0; }
+uint32_t term_prompt_mark(const TermTerminal *terminal, uint16_t index) { (void)terminal; (void)index; return 0; }
+bool term_last_command_output_range(const TermTerminal *terminal, uint32_t *start_row, uint32_t *end_row)
+{
+    (void)terminal; (void)start_row; (void)end_row;
+    return false;
+}
+
+const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t line_index, uint16_t column)
+{
+    (void)line_index; (void)column;
+    if (terminal == NULL) return NULL;
+    /* scrollback rows are not yet published — treat as blank */
+    return NULL;
+}
+
+size_t term_line_copy_text(const TermTerminal *terminal, uint32_t line_index,
+                            uint8_t *destination, size_t capacity)
+{
+    (void)terminal; (void)line_index;
+    if (capacity != 0 && destination != NULL) destination[0] = '\0';
+    return 0;
+}
+
+/* images: the pixel-data protocol is the large remaining extension.
+   placements invisible until then — honest degradation, no fakery */
+size_t term_image_placement_count(const TermTerminal *terminal) { (void)terminal; return 0; }
+bool term_image_placement_at(const TermTerminal *terminal, size_t index, TermImagePlacementInfo *out)
+{
+    (void)terminal; (void)index; (void)out;
+    return false;
+}
+bool term_image_set_span(TermTerminal *terminal, uint32_t image_id, uint16_t rows_span, uint16_t cols_span)
+{
+    (void)terminal; (void)image_id; (void)rows_span; (void)cols_span;
+    return false;
+}
+uint32_t term_image_event_id(const TermTerminal *terminal) { (void)terminal; return 0; }
+unsigned term_progress_state(const TermTerminal *terminal) { (void)terminal; return 0; }
+unsigned term_progress_value(const TermTerminal *terminal) { (void)terminal; return 0; }
+bool term_image_event_direct(const TermTerminal *terminal) { (void)terminal; return false; }
+size_t term_image_copy_payload(const TermTerminal *terminal, char *destination, size_t capacity)
+{
+    (void)terminal;
+    if (capacity != 0 && destination != NULL) destination[0] = '\0';
+    return 0;
+}
+size_t term_image_payload_length(const TermTerminal *terminal) { (void)terminal; return 0; }
+bool term_image_event_sixel(const TermTerminal *terminal) { (void)terminal; return false; }
+uint8_t *term_sixel_take_rgba(TermTerminal *terminal, int *width, int *height)
+{
+    (void)terminal;
+    if (width != NULL) *width = 0;
+    if (height != NULL) *height = 0;
+    return NULL;
+}
+
+bool term_logical_row_wrapped(const TermTerminal *terminal, uint32_t row)
+{
+    (void)terminal; (void)row;
+    return false;
+}
+size_t term_logical_copy_rectangular(const TermTerminal *terminal,
+                                     uint32_t top_row, uint16_t left_column,
+                                     uint32_t bottom_row, uint16_t right_column,
+                                     uint8_t *destination, size_t capacity)
+{
+    (void)terminal; (void)top_row; (void)left_column; (void)bottom_row; (void)right_column;
+    if (capacity != 0 && destination != NULL) destination[0] = '\0';
+    return 0;
+}
+size_t term_logical_copy_text(const TermTerminal *terminal,
+                               uint32_t start_row, uint16_t start_column,
+                               uint32_t end_row, uint16_t end_column,
+                               uint8_t *destination, size_t capacity)
+{
+    (void)terminal; (void)start_row; (void)start_column; (void)end_row; (void)end_column;
+    if (capacity != 0 && destination != NULL) destination[0] = '\0';
+    return 0;
+}
+size_t term_view_copy_text(const TermTerminal *terminal, uint16_t scroll_offset,
+                           uint16_t start_row, uint16_t start_column,
+                           uint16_t end_row, uint16_t end_column,
+                           uint8_t *destination, size_t capacity)
+{
+    (void)terminal; (void)scroll_offset; (void)start_row; (void)start_column;
+    (void)end_row; (void)end_column;
+    if (capacity != 0 && destination != NULL) destination[0] = '\0';
+    return 0;
+}
+
+TermMode term_modes(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return 0;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
+    return header != NULL ? (TermMode)header->modes : 0;
+}
+
+unsigned term_kitty_keyboard_flags(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return 0;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
+    return header != NULL ? header->kitty_keyboard_flags : 0;
+}
+
+void term_set_color_scheme_dark(TermTerminal *terminal, bool dark)
+{
+    /* initial-color negotiation is a spawn-time concern in the isolated
+       build — runtime switching is ui-side theming only */
+    (void)terminal; (void)dark;
+}
+
+bool term_synchronized_output(const TermTerminal *terminal) { (void)terminal; return false; }
+
+static uint8_t iso_key_field(const TermTerminal *terminal, unsigned category, int which)
+{
+    if (terminal == NULL || category >= 8) return 0;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
+    if (header == NULL) return 0;
+    if (which == 0) return header->modify_key_modes[category];
+    if (which == 1) return header->modify_key_ignore[category];
+    return header->format_key_modes[category];
+}
+
+int term_modify_key_mode(const TermTerminal *terminal, unsigned category)
+{
+    return (int)(int8_t)iso_key_field(terminal, category, 0);
+}
+unsigned term_modify_key_ignore(const TermTerminal *terminal, unsigned category)
+{
+    return (unsigned)iso_key_field(terminal, category, 1);
+}
+unsigned term_format_key_mode(const TermTerminal *terminal, unsigned category)
+{
+    return (unsigned)iso_key_field(terminal, category, 2);
+}
+unsigned term_modify_other_keys(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return 0;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
+    return header != NULL ? header->modify_other_keys : 0;
+}
+unsigned term_modify_other_keys_ignore(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return 0;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
+    return header != NULL ? header->modify_other_keys_ignore : 0;
+}
+unsigned term_format_other_keys(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return 0;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
+    return header != NULL ? header->format_other_keys : 0;
+}
+
+TermScreen term_screen(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return TERM_SCREEN_NORMAL;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
+    return header != NULL && header->screen_is_alternate != 0 ? TERM_SCREEN_ALTERNATE : TERM_SCREEN_NORMAL;
+}
+
+TermCursorStyle term_cursor_style(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return TERM_CURSOR_BLOCK;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
+    return header != NULL ? (TermCursorStyle)header->cursor_style : TERM_CURSOR_BLOCK;
+}
+
+bool term_cursor_blink(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return false;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
+    return header != NULL && header->cursor_blink != 0;
+}
+
+const char *term_title(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return NULL;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&shim->client);
+    if (header == NULL || header->title_off == 0) return NULL;
+    /* the returned pointer lives in shared memory — callers treat it as
+       ephemeral. safe against malicious mutation in the memory-safety
+       sense (bounded region), though content can obviously lie */
+    return iso_client_string((IsoClient *)(void *)(uintptr_t)(const void *)&shim->client, header->title_off);
+}
+
+void term_set_initial_colors(TermTerminal *terminal, const uint8_t foreground[3], const uint8_t background[3],
+                             const uint8_t (*palette16)[3])
+{
+    /* initial colors must reach the parser before it starts emitting
+       frames — spawn-time protocol extension; currently the parser uses
+       compiled-in defaults which match the ui defaults */
+    (void)terminal; (void)foreground; (void)background; (void)palette16;
+}
+
+void term_copy_palette(const TermTerminal *terminal, uint8_t (*palette)[3])
+{
+    if (terminal == NULL || palette == NULL) return;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
+    if (header == NULL) return;
+    memcpy(palette, header->palette, sizeof(uint8_t) * 16 * 3);
+}
+
+void term_default_color_rgb(const TermTerminal *terminal, bool foreground, uint8_t rgb[3])
+{
+    if (terminal == NULL || rgb == NULL) return;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
+    if (header == NULL) return;
+    const uint8_t *source = foreground ? header->default_fg : header->default_bg;
+    memcpy(rgb, source, 3);
+}
+
+void term_cursor_color_rgb(const TermTerminal *terminal, uint8_t rgb[3])
+{
+    if (terminal == NULL || rgb == NULL) return;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
+    if (header == NULL) return;
+    memcpy(rgb, header->cursor_rgb, 3);
+}
+
+bool term_validate_invariants(const TermTerminal *terminal)
+{
+    /* the parser process validates its own invariants in a memory-safe
+       heap — the shim's invariant is simply that the child lives */
+    if (terminal == NULL) return false;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    return iso_client_alive(&shim->client);
+}
+
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif

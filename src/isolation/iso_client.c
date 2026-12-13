@@ -222,7 +222,7 @@ static uint32_t iso_utf8_decode(const char *bytes, size_t length, size_t *consum
     return scalar;
 }
 
-static const TermCell *iso_view_cell_at(const void *opaque, uint16_t row, uint16_t column, uint16_t scroll_offset)
+const TermCell *iso_view_cell_at(const void *opaque, uint16_t row, uint16_t column, uint16_t scroll_offset)
 {
     const IsoViewState *state = opaque;
     (void)scroll_offset; /* scrollback viewing not yet wired — parser protocol extension */
@@ -230,7 +230,7 @@ static const TermCell *iso_view_cell_at(const void *opaque, uint16_t row, uint16
     return &state->shadow[(size_t)row * state->columns + column];
 }
 
-static size_t iso_view_grapheme(const void *opaque, const TermCell *cell, uint32_t *scalars_out, size_t capacity)
+size_t iso_view_grapheme(const void *opaque, const TermCell *cell, uint32_t *scalars_out, size_t capacity)
 {
     const IsoViewState *state = opaque;
     if (cell == NULL || capacity == 0) return 0;

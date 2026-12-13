@@ -133,6 +133,26 @@ termcore_dep = declare_dependency(
   dependencies: utf8proc,
 )
 
+# pure-function subset of the core (encoders, width tables) — no terminal
+# state machine, safe to link into the isolated ui binary alongside the shim
+termcore_pure = static_library('termcore-pure',
+  [
+    'src/core/input.c',
+    'src/core/unicode.c',
+  ],
+  c_args: core_novec_flags,
+  include_directories: core_inc,
+  dependencies: utf8proc,
+  gnu_symbol_visibility: 'hidden',
+  install: false,
+)
+
+termcore_pure_dep = declare_dependency(
+  link_with: termcore_pure,
+  include_directories: core_inc,
+  dependencies: utf8proc,
+)
+
 test_exe = executable('termcore-test',
   'tests/termcore_test.c',
   dependencies: termcore_dep,
@@ -592,4 +612,40 @@ test('Frama-C WP UTF-8 decoder contracts',
   find_program('sh'),
   args: [meson.project_source_root() / 'verification/framac/run_wp.sh'],
   timeout: 600,
+)
+
+# isolated build: identical ui sources, but the terminal state machine is
+# replaced by the shim over the memory-safe parser process. input encoding
+# and width tables link from the pure subset (they are stateless functions
+# of the published mode replica — see iso_protocol.h). feature degradation
+# until the protocol extensions land: scrollback view, selection copy,
+# images/sixel, osc52, notifications, prompt marks.
+niatemu_iso_exe = executable('niatemu-iso',
+  'src/platform/main.c',
+  'src/platform/sdl_platform.c',
+  'src/platform/pty_posix.c',
+  'src/platform/pty_stream.c',
+  'src/platform/control_server.c',
+  'src/platform/drop_filter.c',
+  'src/platform/font_broker.c',
+  'src/platform/pty_hub.c',
+  'src/platform/sandbox.c',
+  'src/platform/session_broker.c',
+  'src/platform/split_layout.c',
+  'src/platform/ui_config.c',
+  'src/platform/ui_strings.c',
+  'src/platform/url_broker.c',
+  'src/platform/image_child.c',
+  'src/platform/workspace.c',
+  'src/platform/x11_dock.c',
+  'src/isolation/iso_client.c',
+  'src/isolation/iso_term_shim.c',
+  'src/render/image_decode.c',
+  'src/render/pixman_render.c',
+  dependencies: [termcore_pure_dep, sdl3, fcft, pixman, util_lib, threads_dep, m_dep, xcb_dep],
+  c_args: hardening_flags + ['-DNIATEMU_ISOLATED=1'],
+  link_args: hardening_link_flags,
+  include_directories: core_inc,
+  gnu_symbol_visibility: 'hidden',
+  install: false,
 )

@@ -77,6 +77,9 @@ typedef struct IsoViewState {
 } IsoViewState;
 
 bool iso_view_init(IsoViewState *state, IsoClient *client, uint16_t columns, uint16_t rows);
+/* provider callbacks — also used directly by the link-time shim */
+const TermCell *iso_view_cell_at(const void *opaque, uint16_t row, uint16_t column, uint16_t scroll_offset);
+size_t iso_view_grapheme(const void *opaque, const TermCell *cell, uint32_t *scalars_out, size_t capacity);
 /* copy the newest consistent frame into the shadow. returns false when no
    consistent frame was available — keep showing the previous one */
 bool iso_view_refresh(IsoViewState *state);
