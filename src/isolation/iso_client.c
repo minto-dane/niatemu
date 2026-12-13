@@ -283,6 +283,7 @@ bool iso_view_init(IsoViewState *state, IsoClient *client, uint16_t columns, uin
 bool iso_view_refresh(IsoViewState *state)
 {
     const IsoHeader *header = iso_client_header(state->client);
+    if (header == NULL || header->magic != ISO_MAGIC) return false;
     size_t needed = (size_t)header->columns * header->rows;
     size_t have = (size_t)state->columns * state->rows;
     if (needed != have) {
@@ -319,6 +320,10 @@ bool iso_view_refresh(IsoViewState *state)
 TermCellView iso_view_frame(IsoViewState *state)
 {
     const IsoHeader *header = iso_client_header(state->client);
+    if (header == NULL) {
+        TermCellView empty = {0};
+        return empty;
+    }
     TermCellView view = {
         .opaque = state,
         .cell_at = iso_view_cell_at,
