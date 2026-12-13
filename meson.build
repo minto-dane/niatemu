@@ -72,6 +72,17 @@ if cc.get_id() == 'clang'
     hardening_flags += cfi_args
     hardening_link_flags += cfi_args
   endif
+  # scudo hardened allocator (the production allocator backing android):
+  # quarantined frees, randomized placement and checksummed chunk headers
+  # make heap exploitation materially harder for a few percent of cpu and
+  # about a megabyte of memory. user policy: security wins over efficiency.
+  # asan already replaces the allocator, so the sanitize build must skip it.
+  if get_option('b_sanitize') == 'none'
+    scudo_args = ['-fsanitize=scudo']
+    if cc.has_multi_link_arguments(scudo_args)
+      hardening_link_flags += scudo_args
+    endif
+  endif
 endif
 
 add_project_arguments(hardening_flags, language: 'c')

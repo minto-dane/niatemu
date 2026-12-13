@@ -1049,9 +1049,31 @@ static void paste_clipboard(TermTerminal *terminal, PosixPty *pty, PastePrompt *
     SDL_free(clipboard);
 }
 
-static void paste_primary_selection(TermTerminal *terminal, PosixPty *pty)
+static void paste_primary_selection(TermTerminal *terminal, PosixPty *pty, PastePrompt *prompt, UiPasteMultilineMode mode)
 {
+    /* middle-click paste must obey the same multiline/size confirmation as
+       clipboard paste — bypassing it was the audit's P-5. identical logic,
+       different source */
     char *selection = SDL_GetPrimarySelectionText();
+    size_t bytes = selection != NULL ? strlen(selection) : 0;
+    bool confirm = bytes > PASTE_CONFIRM_BYTES ||
+                   (mode == UI_PASTE_MULTILINE_CONFIRM && paste_text_is_multiline(selection));
+    if (confirm) {
+        if (bytes > 1024u * 1024u) {
+            SDL_free(selection);
+            return;
+        }
+        paste_prompt_clear(prompt);
+        prompt->text = selection;
+        prompt->bytes = bytes;
+        prompt->hidden = count_invisible_formatting(selection);
+        prompt->lines = 1;
+        for (const char *cursor = selection; *cursor != '\0'; cursor++) {
+            if (*cursor == '\n' || *cursor == '\r') prompt->lines++;
+        }
+        prompt->active = true;
+        return;
+    }
     paste_text(terminal, pty, selection);
     SDL_free(selection);
 }
@@ -1656,9 +1678,7 @@ static bool g_tab_anim_in_progress = false;
 /* live pointer position while a tab drag is in progress; the floating drag
    pill follows this rather than the slot position */
 static float g_tab_drag_mouse_x = 0.0f;
-static float g_tab_drag_mouse_y = 0.0f;
 static int g_tab_drag_active_pane = -1;
-static bool g_tab_drag_detached = false;
 /* docking feedback state is file-static because the strip renders inside
    present(), a different function from the event loop that hit-tests */
 static bool g_dock_target_valid = false;
@@ -4142,7 +4162,6 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             int pane = tab_active_pane(tabs, sessions, index);
             if (pane < 0) continue;
             char item[72];
-            const char *title = term_title(sessions[pane].terminal);
             bool attention = false;
             for (unsigned node = 0; node < SPLIT_LAYOUT_MAX_NODES; node++) {
                 int leaf_pane = tabs[index].layout.nodes[node].pane;
@@ -4575,8 +4594,8 @@ static SDL_HitTestResult niatemu_hit_test(SDL_Window *win, const SDL_Point *area
     (void)win;
     (void)data;
     float scale = g_font_scale;
-    int x = (int)(area->x * scale);
-    int y = (int)(area->y * scale);
+    int x = (int)((float)area->x * scale);
+    int y = (int)((float)area->y * scale);
     int w = g_strip_width_px;
     int h = g_last_window_pixel_height;
     if (w <= 0 || h <= 0) return SDL_HITTEST_NORMAL;
@@ -5831,6 +5850,7 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                 }
                 if (close_confirm.active) {
+                    ime_key_suppresses_text = true;
                     if (event.key.key == SDLK_Y) {
                         close_confirm.active = false;
                         pending_close = true;
@@ -5839,6 +5859,7 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                     dirty = true;
                 } else if (osc52_prompt.active) {
+                    ime_key_suppresses_text = true;
                     if (event.key.key == SDLK_Y) {
                         if ((osc52_prompt.targets & TERM_OSC52_TARGET_CLIPBOARD) != 0) {
                             (void)SDL_SetClipboardText(osc52_prompt.text);
@@ -5856,6 +5877,7 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                     dirty = true;
                 } else if (paste_prompt.active) {
+                    ime_key_suppresses_text = true;
                     if (event.key.key == SDLK_Y) {
                         paste_text(terminal, &pty, paste_prompt.text);
                         paste_prompt_clear(&paste_prompt);
@@ -6868,7 +6890,7 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                     dirty = true;
                 } else if (!focus_click && event.button.button == SDL_BUTTON_MIDDLE && (mode == 0 || shift_override)) {
-                    paste_primary_selection(terminal, &pty);
+                    paste_primary_selection(terminal, &pty, &paste_prompt, ui_config.paste_multiline_mode);
                 } else if (!focus_click && mode != 0) {
                     unsigned code = mouse_button_code(event.button.button) + mouse_modifier_bits();
                     report_mouse(terminal, &pty, code, content_mouse_x, content_mouse_y,
@@ -6904,7 +6926,6 @@ int niatemu_platform_run(int argc, char **argv)
                     dock_marked_xid = 0;
                 }
                 g_tab_drag_active_pane = -1;
-                g_tab_drag_detached = false;
                 (void)SDL_CaptureMouse(false);
                 if (divider_drag_node >= 0) {
                     divider_drag_node = -1;
@@ -7047,7 +7068,6 @@ int niatemu_platform_run(int argc, char **argv)
                 }
                 if (tab_drag_pane >= 0 && tab_drag_start_cell >= 0) {
                     g_tab_drag_mouse_x = event.motion.x;
-                    g_tab_drag_mouse_y = event.motion.y;
                     g_tab_drag_active_pane = tab_drag_pane;
                     /* the drop target is resolved at button release, not mid-drag:
                        dragging back into the strip cancels a tear-off exactly like

@@ -298,7 +298,7 @@ TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, cons
     const char *family = config != NULL && config->font_family[0] != '\0' ? config->font_family : "monospace";
     float scale = config != NULL ? config->font_scale : 0.0f;
     if (scale < 0.5f || scale > 4.0f) scale = 1.0f;
-    unsigned raster_size = (unsigned)(font_size * scale + 0.5f);
+    unsigned raster_size = (unsigned)((float)font_size * scale + 0.5f);
     if (raster_size < 6u) raster_size = 6u;
     if (raster_size > 192u) raster_size = 192u;
     char font_pattern[192];
@@ -1141,11 +1141,9 @@ bool term_renderer_draw_scrolled_viewport(TermRenderer *renderer, const TermTerm
         return false;
     }
     uint16_t cursor_states[1024];
-    unsigned debug_changed = 0;
     for (uint16_t row = 0; row < terminal_rows; row++) {
         cursor_states[row] = cursor_visible && cursor.row == row ? (uint16_t)(cursor.column + 1u) : 0u;
         changed_rows[row] = !row_is_unchanged(renderer, terminal, row, scroll_offset, cursor_states[row], terminal_columns);
-        if (changed_rows[row]) debug_changed++;
     }
 
     /* blink-toggle precision: a row's rendered output depends on the blink

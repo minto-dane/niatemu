@@ -314,7 +314,8 @@ static void broker_loop(int socket, const char *shell)
                         if (connection < 0) continue;
                         ssize_t written = 0;
                         while (written < 2) {
-                            ssize_t w = write(connection, "Q\n" + written, (size_t)(2 - written));
+                            static const char query_cmd[2] = {'Q', '\n'};
+                            ssize_t w = write(connection, query_cmd + written, (size_t)(2 - written));
                             if (w <= 0) break;
                             written += w;
                         }
