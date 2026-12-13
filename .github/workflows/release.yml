@@ -41,8 +41,20 @@ jobs:
           meson setup build-release --buildtype=release -Dwerror=true
           ninja -C build-release
 
+      - name: stage install tree
+        env:
+          NIATEMU_SKIP_DEPS: "1"
+        run: |
+          # build-deb packages the install tree produced by install.sh —
+          # the workflow previously invoked it with the version as $1,
+          # which the script reads as the source prefix, so no release
+          # build ever produced a deb. install into the default ~/.local
+          # (reuses the already-compiled build-release incrementally) and
+          # call build-deb without arguments
+          ./install.sh
+
       - name: build deb
-        run: tools/build-deb.sh "${GITHUB_REF_NAME#v}"
+        run: tools/build-deb.sh
 
       - name: test deb in debian 13 container
         run: |
