@@ -136,3 +136,31 @@ reliably kill+reap the child?
 - REMAINING: images/sixel pixel transport (memfd+SCM_RIGHTS design —
   the large piece), scrollback string offsets, session restore,
   bracketed-paste key-matrix verification, release-build validation
+
+## design note: image/sixel transport (the remaining large piece)
+legacy flow: termcore parses kitty/sixel, emits TERM_EVENT_IMAGE, the
+platform reads the payload (term_image_copy_payload), decodes pixels
+(png-helper process for png — already isolated; direct RGBA passthrough;
+term_sixel_take_rgba for sixel), uploads to the renderer keyed by
+image_id. placements (term_image_placement_count/at) reference image_id
+with logical_row/column/rows_span/cols_span/span_pending.
+isolation design:
+- payload transport: parser writes the complete payload into a fresh
+  memfd and passes the descriptor over the control channel with
+  SCM_RIGHTS in a new ISO_MSG_EVENT_IMAGE message (header carries id,
+  flags: direct/sixel/png, width/height). zero-copy, bounded only by
+  memory, no framing size limits
+- sixel: pixels are already RGBA inside the parser — same memfd path,
+  no re-encode; the shim hands the bytes to term_renderer_draw_image
+  exactly like legacy term_sixel_take_rgba consumers do
+- placements: fixed-capacity region in the main segment (256 placements
+  x packed struct), republished per frame alongside cells — placement
+  lifetime follows the same frame cadence as scrollback/cells
+- term_image_set_span becomes a ui->parser message (id + span)
+- cache eviction: image events carry a generation; shim drops memfds
+  when placements no longer reference an id — mirrors termcore's
+  cache eviction without needing a second channel
+consumer wiring: sdl_platform's TERM_EVENT_IMAGE handling must run in
+the shim (term_take_events returns TERM_EVENT_IMAGE, payload accessors
+read the latched memfd) — the existing platform code then works
+unchanged because the shim implements the same accessor contract
