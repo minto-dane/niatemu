@@ -2192,6 +2192,7 @@ static bool create_new_tab_session(TerminalSession sessions[PTY_HUB_MAX_SESSIONS
     if (!terminal_session_create(&sessions[slot], config, ui_config, broker, hub,
                                  config->columns, config->rows, directory, command)) return false;
     tabs[tab_slot].active = true;
+    tabs[tab_slot].custom_title[0] = '\0';
     split_layout_init(&tabs[tab_slot].layout, (int)slot);
     sessions[slot].tab_index = (int)tab_slot;
     if (directory != NULL) {
@@ -2835,6 +2836,7 @@ static void session_restore_title(TerminalSession *session, const char *title)
 #define CLOSED_TAB_HISTORY_MAX 16u
 typedef struct ClosedTabEntry {
     bool present;
+    bool renamed;
     char title[256];
     char working_directory[1024];
     uint8_t scrollback[WORKSPACE_SCROLLBACK_CAPACITY];
@@ -2845,13 +2847,17 @@ static ClosedTabEntry g_closed_tabs[CLOSED_TAB_HISTORY_MAX];
 static unsigned g_closed_tabs_head = 0;
 static unsigned g_closed_tabs_count = 0;
 
-static void closed_tab_history_push(TerminalSession *session)
+static void closed_tab_history_push(TerminalSession *session, const char *custom_title)
 {
     if (session == NULL || session->terminal == NULL) return;
     ClosedTabEntry *entry = &g_closed_tabs[g_closed_tabs_head];
     memset(entry, 0, sizeof(*entry));
     entry->present = true;
-    snprintf(entry->title, sizeof(entry->title), "%s", term_title(session->terminal));
+    /* a user-assigned rename outranks the escape-sequence title: it is the
+       name the user actually knew the tab by */
+    entry->renamed = custom_title != NULL && custom_title[0] != '\0';
+    const char *title = entry->renamed ? custom_title : term_title(session->terminal);
+    snprintf(entry->title, sizeof(entry->title), "%s", title != NULL ? title : "");
     char osc7_directory[1024];
     if (term_working_directory_copy(session->terminal, osc7_directory, sizeof(osc7_directory)) != 0) {
         snprintf(entry->working_directory, sizeof(entry->working_directory), "%s", osc7_directory);
@@ -6305,6 +6311,11 @@ int niatemu_platform_run(int argc, char **argv)
                                 workspace_replay_scrollback(sessions[slot].terminal, &replay);
                             }
                             session_restore_title(&sessions[slot], closed.title);
+                            unsigned reopened_tab = active_tab_index(sessions, slot);
+                            if (reopened_tab < PTY_HUB_MAX_SESSIONS && closed.renamed && closed.title[0] != '\0') {
+                                snprintf(tabs[reopened_tab].custom_title, sizeof(tabs[reopened_tab].custom_title),
+                                         "%s", closed.title);
+                            }
                             pending_switch = (int)slot;
                         } else {
                             fprintf(stderr, "failed to reopen closed tab\n");
@@ -8080,7 +8091,7 @@ int niatemu_platform_run(int argc, char **argv)
             }
             unsigned closing_tab = active_tab_index(sessions, active_index);
             if (tabs[closing_tab].active && tabs[closing_tab].layout.pane_count <= 1u) {
-                closed_tab_history_push(&sessions[active_index]);
+                closed_tab_history_push(&sessions[active_index], tabs[closing_tab].custom_title);
             }
             terminal_session_close(&sessions[active_index], &pty_hub);
             pending_close = false;
@@ -8092,6 +8103,7 @@ int niatemu_platform_run(int argc, char **argv)
                 sync_tab_layout(tabs, closing_tab, sessions, content_columns, content_rows);
             } else {
                 tabs[closing_tab].active = false;
+                tabs[closing_tab].custom_title[0] = '\0';
                 tabs[closing_tab].layout.root = -1;
                 tabs[closing_tab].layout.active_node = -1;
                 tabs[closing_tab].layout.pane_count = 0;
