@@ -1709,7 +1709,15 @@ static bool g_tab_anim_in_progress = false;
 /* live pointer position while a tab drag is in progress; the floating drag
    pill follows this rather than the slot position */
 static float g_tab_drag_mouse_x = 0.0f;
+static float g_tab_drag_mouse_y = 0.0f;
 static int g_tab_drag_active_pane = -1;
+/* logical (post-animation) strip layout per tab slot index, refreshed every
+   frame the strip renders: the drag-reorder hit-testing needs the true
+   variable-width positions, and recomputing them in the event loop would
+   duplicate the layout logic. only valid while the strip is visible */
+static int g_tab_logical_x[PTY_HUB_MAX_SESSIONS];
+static int g_tab_logical_w[PTY_HUB_MAX_SESSIONS];
+static bool g_tab_logical_valid = false;
 /* docking feedback state is file-static because the strip renders inside
    present(), a different function from the event loop that hit-tests */
 static bool g_dock_target_valid = false;
@@ -4285,6 +4293,10 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         g_tab_anim_in_progress = false;
         unsigned cell_x = 0;
         unsigned ordinal = 0;
+        bool pill_valid = false;
+        int pill_x = 0;
+        int pill_w = 0;
+        char pill_label[52] = {0};
         for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
             if (!tabs[index].active) continue;
             int pane = tab_active_pane(tabs, sessions, index);
@@ -4305,6 +4317,9 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             if (item_cells == 0) break;
             int target_px = (int)cell_x * cell_width;
             int pw = (int)item_cells * cell_width;
+            g_tab_logical_x[index] = target_px;
+            g_tab_logical_w[index] = pw;
+            g_tab_logical_valid = true;
             /* slide animation: the visual position eases toward the logical
                one. ~35% per frame converges in a handful of frames — fast
                enough to feel responsive, slow enough to read as motion */
@@ -4372,29 +4387,41 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                 term_renderer_draw_text(renderer, px + pw - cell_width * 2, text_y, "\xc3\x97", CHROME_CLOSE_DIM);
             }
             } else {
-                /* floating drag pill: follows the pointer, slightly lifted
-                   with a shadow, rendered on top of the strip content */
-                int fx = (int)g_tab_drag_mouse_x - pw / 2;
-                int fy = strip_y - 2;
-                term_renderer_draw_shadow_box(renderer, fx, fy, pw, strip_h + 2, 6);
-                term_renderer_fill_rounded_rect(renderer, fx + 1, fy + 2, pw - 2, strip_h - 1, 5,
-                                                CHROME_TAB_ACTIVE_BG, 255);
-                term_renderer_blend_rect(renderer, fx + 4, fy + strip_h - 2, pw - 8, 2,
-                                         CHROME_ACCENT, 255);
-                if (g_dock_target_valid) {
-                    /* dock feedback: a bright accent frame around the pill tells
-                       the user the drop will merge into the window underneath
-                       rather than tear off — the one piece of state chrome
-                       conveys with a thumbnail preview */
-                    int border = 2;
-                    term_renderer_blend_rect(renderer, fx, fy + 2, pw, border, CHROME_ACCENT, 255);
-                    term_renderer_blend_rect(renderer, fx, fy + strip_h, pw, border, CHROME_ACCENT, 255);
-                    term_renderer_blend_rect(renderer, fx, fy + 2, border, strip_h, CHROME_ACCENT, 255);
-                    term_renderer_blend_rect(renderer, fx + pw - border, fy + 2, border, strip_h, CHROME_ACCENT, 255);
-                }
-                term_renderer_draw_text(renderer, fx + cell_width, text_y + 1, tab_label, CHROME_TAB_TEXT_ACTIVE);
+                /* floating drag pill: remember what to draw and render it
+                   after the loop — drawing it here lets the tabs that come
+                   later in index order paint over the pill, which clipped
+                   the label mid-drag */
+                pill_valid = true;
+                pill_x = (int)g_tab_drag_mouse_x - pw / 2;
+                pill_w = pw;
+                (void)snprintf(pill_label, sizeof(pill_label), "%s", tab_label);
             }
             cell_x += item_cells;
+        }
+        if (pill_valid) {
+            int fx = pill_x;
+            int fy = strip_y - 2;
+            if (g_tab_drag_mouse_y > (float)(strip_y + strip_h) + 4.0f || g_tab_drag_mouse_y < -4.0f) {
+                fy = (int)g_tab_drag_mouse_y - strip_h / 2;
+            }
+            int pw = pill_w;
+            term_renderer_draw_shadow_box(renderer, fx, fy, pw, strip_h + 2, 6);
+            term_renderer_fill_rounded_rect(renderer, fx + 1, fy + 2, pw - 2, strip_h - 1, 5,
+                                            CHROME_TAB_ACTIVE_BG, 255);
+            term_renderer_blend_rect(renderer, fx + 4, fy + strip_h - 2, pw - 8, 2,
+                                     CHROME_ACCENT, 255);
+            if (g_dock_target_valid) {
+                /* dock feedback: a bright accent frame around the pill tells
+                   the user the drop will merge into the window underneath
+                   rather than tear off — the one piece of state chrome
+                   conveys with a thumbnail preview */
+                int border = 2;
+                term_renderer_blend_rect(renderer, fx, fy + 2, pw, border, CHROME_ACCENT, 255);
+                term_renderer_blend_rect(renderer, fx, fy + strip_h, pw, border, CHROME_ACCENT, 255);
+                term_renderer_blend_rect(renderer, fx, fy + 2, border, strip_h, CHROME_ACCENT, 255);
+                term_renderer_blend_rect(renderer, fx + pw - border, fy + 2, border, strip_h, CHROME_ACCENT, 255);
+            }
+            term_renderer_draw_text(renderer, fx + cell_width, strip_y + 2, pill_label, CHROME_TAB_TEXT_ACTIVE);
         }
         g_plus_button_cell = cell_x;
     }
@@ -5673,7 +5700,6 @@ int niatemu_platform_run(int argc, char **argv)
     bool window_focused = true;
     int divider_drag_node = -1;
     int tab_drag_pane = -1;
-    int tab_drag_last_step = 0;
     int tab_drag_start_cell = -1;
     bool scrollbar_dragging = false;
 #define scroll_offset ui.scroll_offset
@@ -7094,7 +7120,6 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                     if (hit_pane >= 0 && event.button.button == SDL_BUTTON_LEFT) {
                         tab_drag_pane = hit_pane;
-                        tab_drag_last_step = 0;
                         tab_drag_start_cell = (int)(mouse_x / (float)mouse_cell_w);
                         /* capture keeps motion events flowing (in window-local
                            coordinates, even negative or beyond the frame) when
@@ -7231,7 +7256,6 @@ int niatemu_platform_run(int argc, char **argv)
                     dirty = true;
                 }
                 tab_drag_pane = -1;
-                tab_drag_last_step = 0;
                 tab_drag_start_cell = -1;
                 tab_drag_out = false;
                 g_dock_target_valid = false;
@@ -7385,6 +7409,7 @@ int niatemu_platform_run(int argc, char **argv)
                 }
                 if (tab_drag_pane >= 0 && tab_drag_start_cell >= 0) {
                     g_tab_drag_mouse_x = event.motion.x;
+                    g_tab_drag_mouse_y = event.motion.y;
                     g_tab_drag_active_pane = tab_drag_pane;
                     /* the drop target is resolved at button release, not mid-drag:
                        dragging back into the strip cancels a tear-off exactly like
@@ -7430,14 +7455,36 @@ int niatemu_platform_run(int argc, char **argv)
                         dock_marked_xid = 0;
                     }
                     if (g_dock_target_valid != was_dock_valid || out_now) dirty = true;
-                    int mcw = term_renderer_cell_width(renderer);
-                    int cell_now = (int)(event.motion.x / (float)mcw);
-                    int step = (cell_now - tab_drag_start_cell) / 6;
-                    if (step != tab_drag_last_step) {
-                        int move = step - tab_drag_last_step;
-                        move_tab_steps(tabs, sessions, (unsigned)tab_drag_pane, move);
-                        tab_drag_last_step = step;
-                        dirty = true;
+                    /* reorder by target ordinal: count how many non-dragged
+                       tabs have their center left of the pointer — that is
+                       the slot the dragged tab should occupy. the previous
+                       incremental cell-step math assumed uniform 6-cell tabs
+                       and broke down completely on variable-width titles,
+                       moving the wrong number of positions (or tabs other
+                       than the dragged one) and scrambling the strip */
+                    if (g_tab_logical_valid) {
+                        unsigned dragged_tab = active_tab_index(sessions, (unsigned)tab_drag_pane);
+                        int cur_pos = 0;
+                        int des_pos = 0;
+                        bool before_dragged = true;
+                        for (unsigned ti = 0; ti < PTY_HUB_MAX_SESSIONS; ti++) {
+                            if (!tabs[ti].active) continue;
+                            if (ti == dragged_tab) { before_dragged = false; continue; }
+                            if (before_dragged) cur_pos++;
+                            float center = (float)g_tab_logical_x[ti] + (float)g_tab_logical_w[ti] / 2.0f;
+                            if (event.motion.x > center) des_pos++;
+                        }
+                        /* cur_pos counts non-dragged tabs before the dragged
+                           one: its insertion position among the others */
+                        int delta = des_pos - cur_pos;
+                        if (getenv("NIATEMU_DEBUG_DRAG") != NULL) {
+                            fprintf(stderr, "drag x=%.0f cur=%d des=%d delta=%d dragged_tab=%u\n",
+                                    (double)event.motion.x, cur_pos, des_pos, delta, dragged_tab);
+                        }
+                        if (delta != 0) {
+                            move_tab_steps(tabs, sessions, (unsigned)tab_drag_pane, delta);
+                            dirty = true;
+                        }
                     }
                 }
                 if (divider_drag_node >= 0) {
