@@ -118,3 +118,21 @@ reliably kill+reap the child?
   become real message demux first), images/sixel pixel transfer (the
   big one), prompt marks, working directory tracking, bracketed paste
   verification of the full key matrix against the mode replica
+
+## update: events, hyperlinks, working directory, prompt marks (2026-12-14)
+- control channel is SOCK_SEQPACKET end-to-end: one packet per message,
+  framing cannot desync even under socket pressure
+- transient events flow: bell/osc52(+targets+payload)/notification/
+  overflow forwarded as framed messages, demuxed by the bridge into the
+  shim; term_take_events and the copy accessors are real. verified
+  end-to-end with shell-originated sequences
+- progress state/value + working directory + prompt marks (up to 256)
+  republished per frame; hyperlinks resolve for visible cells
+- honest gaps: scrollback rows carry no hyperlink offsets or grapheme
+  strings; interned string pointers are frame-lifetime (copy out if
+  needed across frames); events use MSG_DONTWAIT — under sustained
+  socket pressure they drop (the bridge drains aggressively; loss is a
+  documented degradation, blocking the parser is never acceptable)
+- REMAINING: images/sixel pixel transport (memfd+SCM_RIGHTS design —
+  the large piece), scrollback string offsets, session restore,
+  bracketed-paste key-matrix verification, release-build validation
