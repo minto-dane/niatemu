@@ -106,7 +106,7 @@ try:
     xdotool("mousedown", "1")
     time.sleep(0.25)
     for step in range(1, 15):
-        xdotool("mousemove", "--window", window, str(180 + step * 6), str(8 + step * 30))
+        xdotool("mousemove", "--window", window, "180", str(8 + step * 30))
         time.sleep(0.05)
     time.sleep(0.3)
     xdotool("mousemove", "200", "700")
@@ -125,11 +125,21 @@ try:
     if process.poll() is not None:
         raise AssertionError("original window process died after multi-tab drag-out")
 
-    # original window should still cycle its two remaining tabs
+    # the detached window grabs focus when it appears; keystrokes are only
+    # processed by the focused window, so the original must be raised first
+    subprocess.run(["wmctrl", "-i", "-a", hex(int(window))], check=False)
+    subprocess.run(["xdotool", "windowactivate", "--sync", window], check=False)
+    time.sleep(0.5)
+    # original window should still cycle its two remaining tabs. titles
+    # update a frame after the switch keypress, so read back with a settle
+    # delay instead of racing the presentation
+    def settled_title():
+        time.sleep(0.8)
+        return title(window)
     key(window, "ctrl+shift+1")
-    t1 = title(window)
+    t1 = settled_title()
     key(window, "ctrl+shift+2")
-    t2 = title(window)
+    t2 = settled_title()
     print("original window positions:", t1, t2)
     if t1 != "w1-first" or t2 != "w1-last":
         raise AssertionError(f"original window tabs wrong after detach: {t1!r} {t2!r}")

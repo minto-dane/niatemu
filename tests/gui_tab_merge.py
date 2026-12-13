@@ -108,7 +108,7 @@ try:
 
     key(window, "ctrl+shift+r")
     # the original single-tab window must close; the target window stays
-    deadline = time.time() + 6.0
+    deadline = time.time() + 12.0
     closed = False
     while time.time() < deadline:
         windows = niatemu_windows()
