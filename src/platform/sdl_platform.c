@@ -1815,9 +1815,11 @@ static void hamburger_geometry(int cell_height, int window_width,
     *out_width = width;
     *out_x = window_width - width - 6;
     if (*out_x < 0) *out_x = 0;
-    /* The tab strip is the top row, so the menu opens downward beneath it. */
+    /* the strip is 1.5 cells tall — anchoring the panel at a single cell
+       height opened it over the strip's lower half instead of flush
+       beneath it */
     (void)content_rows;
-    *out_y = cell_height + 2;
+    *out_y = cell_height + cell_height / 2 + 2;
 }
 
 /* content-aware panel width: measure the longest label plus its keybinding
