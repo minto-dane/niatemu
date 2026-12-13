@@ -46,7 +46,7 @@ static int connect_control_socket(const char *path)
 
 #define SESSION_BROKER_TYPE_DETACH 4u
 #define SESSION_BROKER_TYPE_ADOPT 5u
-#define SESSION_BROKER_TYPE_PARSER 6u  /* isolated terminal: spawn niatemu-parser, pass back shm+control fds */
+#define SESSION_BROKER_TYPE_PARSER 7u  /* isolated terminal: spawn niatemu-parser, pass back shm+control fds */
 #define SESSION_BROKER_TYPE_ENUMERATE 6u
 
 typedef struct SessionBrokerRequest {
@@ -630,7 +630,10 @@ static void broker_loop(int socket, const char *shell)
             close(pair[0]);
             close(shm_fd);
             if (sent != (ssize_t)sizeof(response)) {
+                fprintf(stderr, "broker: parser sendmsg failed sent=%zd errno=%d\n", sent, errno);
                 if (kill(child, 0) == 0) kill(child, SIGHUP);
+            } else {
+                fprintf(stderr, "broker: parser fds sent for child %d\n", (int)child);
             }
             continue;
         }
@@ -968,7 +971,8 @@ bool session_broker_spawn_parser(SessionBroker *broker, uint16_t columns, uint16
         if (length >= sizeof(request.command)) return false;
         memcpy(request.command, command, length + 1u);
     }
-    if (!write_all(broker->socket, &request, sizeof(request))) return false;
+    if (!write_all(broker->socket, &request, sizeof(request))) { fprintf(stderr, "broker: parser request write failed\n"); return false; }
+    fprintf(stderr, "broker: parser request sent, waiting\n");
     /* receive the response with two fds in one ancillary message */
     char control[CMSG_SPACE(sizeof(int) * 2)];
     SessionBrokerResponse response;
@@ -985,16 +989,21 @@ bool session_broker_spawn_parser(SessionBroker *broker, uint16_t columns, uint16
     } while (received < 0 && errno == EINTR);
     if (received != (ssize_t)sizeof(response) ||
         response.magic != SESSION_BROKER_RESPONSE_MAGIC || response.status != 0) {
+        fprintf(stderr, "broker: bad parser response received=%zd magic=%x status=%d\n",
+                received, response.magic, (int)response.status);
         return false;
     }
     struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
     if (cmsg == NULL || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
         cmsg->cmsg_len < CMSG_LEN(sizeof(int) * 2)) {
+        fprintf(stderr, "broker: parser response missing fds (cmsg=%p len=%lu controllen=%lu)\n",
+                (void *)cmsg, cmsg != NULL ? (unsigned long)cmsg->cmsg_len : 0ul,
+                (unsigned long)message.msg_controllen);
         return false;
     }
     int fds[2];
     memcpy(fds, CMSG_DATA(cmsg), sizeof(fds));
-    if (fds[0] < 0 || fds[1] < 0) return false;
+    if (fds[0] < 0 || fds[1] < 0) { fprintf(stderr, "broker: negative fds\n"); return false; }
     *control_fd_out = fds[0];
     *shm_fd_out = fds[1];
     *child_out = (pid_t)response.child;

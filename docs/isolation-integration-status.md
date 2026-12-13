@@ -212,3 +212,23 @@ shim reaches the broker call; the failure is between write_all and the
 broker loop dispatch. CHECK NEXT: whether read_request_maybe_fd expects
 a different framing for fd-carrying requests, and whether the request
 struct type field ordering matches on both sides.
+
+## debugging state part 3: full root-cause chain established (2026-12-14)
+FIXED: broker enum collision — SESSION_BROKER_TYPE_PARSER was 6u, same as
+ENUMERATE; the enumerate handler answered parser requests. now 7u and the
+broker spawn path works end-to-end ("parser fds sent for child").
+REMAINING ROOT CAUSE (fully diagnosed): the ui seccomp sandbox blocks
+clone/fork entirely — correct for legacy, where all threads exist before
+sandbox installation. but the iso shim's input bridge creates a pthread
+PER TERMINAL at term_new time, so the second and later terminals fail
+bridge startup post-sandbox: input_fd becomes -1, the session creation
+aborts, and the just-spawned parser leaks. explains every observed
+symptom including the initial terminal working while tabs/pagers fail.
+DESIGN FIX (chosen): replace per-terminal bridge threads with a single
+multiplexing bridge thread created at first term_new (which always runs
+pre-sandbox for the initial terminal). the thread polls a dynamic set of
+control fds + per-terminal input pipes; terminal add/remove is signalled
+through a self-pipe. alternative considered and rejected: allowing clone
+in the sandbox (would defeat the fork restriction — the exact primitive
+the sandbox exists to deny). alternative 2: hub-direct polling — requires
+reframing the input path, larger change.
