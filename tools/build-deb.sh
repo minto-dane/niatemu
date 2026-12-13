@@ -42,6 +42,10 @@ cat > "$STAGE/usr/bin/niatemu" <<'EOF2'
 NIATEMU_CRASH_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/niatemu/crashes"
 mkdir -p "$NIATEMU_CRASH_DIR" 2>/dev/null || true
 NIATEMU_TMP_LOG="$NIATEMU_CRASH_DIR/.running-$$.log"
+if [ -z "${ASAN_OPTIONS:-}" ]; then
+    ASAN_OPTIONS="detect_stack_use_after_return=1:detect_invalid_pointer_pairs=2:strict_string_checks=1:check_initialization_order=true:abort_on_error=1:detect_leaks=0"
+    export ASAN_OPTIONS
+fi
 env LD_LIBRARY_PATH="/opt/niatemu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     LIBDECOR_PLUGIN_DIR=/opt/niatemu/libdecor-plugins \
     /opt/niatemu/niatemu-bin "$@" 2>"$NIATEMU_TMP_LOG"

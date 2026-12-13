@@ -182,6 +182,14 @@ NIATEMU_CRASH_DIR="\${XDG_STATE_HOME:-\$HOME/.local/state}/niatemu/crashes"
 mkdir -p "\$NIATEMU_CRASH_DIR" 2>/dev/null || true
 NIATEMU_CRASH_LOG="\$NIATEMU_CRASH_DIR/last-crash.log"
 NIATEMU_TMP_LOG="\$NIATEMU_CRASH_DIR/.running-\$\$.log"
+# asan runtime hardening beyond the compile-time defaults: use-after-return
+# detection and invalid-pointer-pair checks are opt-in runtime flags because
+# they cost memory — exactly the trade the user accepted. only applied when
+# the user has not set their own options
+if [ -z "\${ASAN_OPTIONS:-}" ]; then
+    ASAN_OPTIONS="detect_stack_use_after_return=1:detect_invalid_pointer_pairs=2:strict_string_checks=1:check_initialization_order=true:abort_on_error=1:detect_leaks=0"
+    export ASAN_OPTIONS
+fi
 env LD_LIBRARY_PATH="$LIBDIR\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" "$LIBDIR/niatemu-bin" "\$@" 2>"\$NIATEMU_TMP_LOG"
 NIATEMU_RC=\$?
 if [ -s "\$NIATEMU_TMP_LOG" ]; then
