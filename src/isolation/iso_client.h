@@ -24,7 +24,7 @@ typedef struct IsoClient {
 /* spawn the parser process for one terminal session. returns false when
    the process or the segment could not be created */
 bool iso_client_spawn(IsoClient *client, const char *parser_path,
-                      uint16_t columns, uint16_t rows, const char *shell);
+                      uint16_t columns, uint16_t rows, const char *shell, const char *cwd);
 
 /* current header — valid whenever the child is alive */
 const IsoHeader *iso_client_header(IsoClient *client);

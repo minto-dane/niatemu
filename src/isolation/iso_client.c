@@ -27,7 +27,7 @@ static size_t iso_segment_size_for(uint16_t columns, uint16_t rows)
 }
 
 bool iso_client_spawn(IsoClient *client, const char *parser_path,
-                      uint16_t columns, uint16_t rows, const char *shell)
+                      uint16_t columns, uint16_t rows, const char *shell, const char *cwd)
 {
     memset(client, 0, sizeof(*client));
     client->control_fd = -1;
@@ -52,7 +52,7 @@ bool iso_client_spawn(IsoClient *client, const char *parser_path,
            survive exec, so drop cloexec if the sockets API set it */
         (void)fcntl(pair[1], F_SETFD, 0);
         (void)fcntl(client->shm_fd, F_SETFD, 0);
-        execl(parser_path, parser_path, cfd, sfd, cols, rws, shell, (char *)NULL);
+        execl(parser_path, parser_path, cfd, sfd, cols, rws, shell, cwd, (char *)NULL);
         _exit(127);
     }
     close(pair[1]);

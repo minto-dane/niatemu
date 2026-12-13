@@ -94,6 +94,27 @@ void iso_shim_configure(const char *parser_path)
     g_iso_parser_path = parser_path;
 }
 
+/* the shell command the parser executes — the integration wrapper when
+   shell integration is enabled, the bare shell otherwise. set once at
+   startup before the first terminal is created */
+static const char *g_iso_shell_command = NULL;
+void iso_shim_set_shell_command(const char *command)
+{
+    g_iso_shell_command = command;
+}
+
+/* per-terminal command override: the ui sets this immediately before
+   term_new when a session must run a specific command (script argument,
+   session restore). consumed by the next spawn — terminals are created
+   serially on the ui thread, so a simple handoff is race-free */
+static const char *g_iso_next_command = NULL;
+static const char *g_iso_next_cwd = NULL;
+void iso_shim_set_next_command(const char *command, const char *working_directory)
+{
+    g_iso_next_command = command;
+    g_iso_next_cwd = working_directory;
+}
+
 TermTerminal *term_new(const TermConfig *config, TermError *error_out)
 {
     if (error_out != NULL) *error_out = TERM_ERROR_NONE;
@@ -106,10 +127,14 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
         if (error_out != NULL) *error_out = TERM_ERROR_ALLOCATION;
         return NULL;
     }
-    const char *shell = getenv("SHELL");
+    const char *shell = g_iso_next_command != NULL ? g_iso_next_command : g_iso_shell_command;
+    if (shell == NULL) shell = getenv("SHELL");
     if (shell == NULL) shell = "/bin/sh";
+    const char *cwd = g_iso_next_cwd;
+    g_iso_next_command = NULL;
+    g_iso_next_cwd = NULL;
     const char *parser = g_iso_parser_path != NULL ? g_iso_parser_path : "niatemu-parser";
-    if (!iso_client_spawn(&shim->client, parser, config->columns, config->rows, shell)) {
+    if (!iso_client_spawn(&shim->client, parser, config->columns, config->rows, shell, cwd)) {
         free(shim);
         if (error_out != NULL) *error_out = TERM_ERROR_ALLOCATION;
         return NULL;
@@ -449,8 +474,13 @@ uint32_t term_prompt_mark(const TermTerminal *terminal, uint16_t index)
 }
 bool term_last_command_output_range(const TermTerminal *terminal, uint32_t *start_row, uint32_t *end_row)
 {
-    (void)terminal; (void)start_row; (void)end_row;
-    return false;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    if (shim == NULL || shim->view.client == NULL || shim->view.client->base == NULL) return false;
+    const IsoHeader *header = (const IsoHeader *)shim->view.client->base;
+    if (header->magic != ISO_MAGIC || header->last_command_valid == 0) return false;
+    if (start_row != NULL) *start_row = header->last_output_row;
+    if (end_row != NULL) *end_row = header->last_finish_row;
+    return true;
 }
 
 const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t line_index, uint16_t column)

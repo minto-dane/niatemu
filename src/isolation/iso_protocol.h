@@ -98,6 +98,10 @@ typedef struct IsoHeader {
        visible row), scrollback_wrapped covers scrollback lines 0..1023.
        published with every frame so the ui can join wrapped lines when
        copying — byte-identical to termcore semantics */
+    uint32_t last_output_row;       /* most recent completed command output range */
+    uint32_t last_finish_row;
+    uint8_t last_command_valid;
+    uint8_t _cmd_pad[3];
     uint16_t placement_count;       /* valid entries in the placement region */
     uint16_t _placement_pad;
     uint16_t prompt_mark_count;     /* up to 256 — oldest marks dropped beyond */

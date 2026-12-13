@@ -2083,17 +2083,23 @@ static bool terminal_session_create(TerminalSession *session, const TermConfig *
                                     PtyHub *hub, uint16_t columns, uint16_t rows,
                                     const char *working_directory, const char *command)
 {
+    session->pty = (PosixPty){.master = -1, .child = -1};
+    const char *effective_command = command;
+    if (effective_command == NULL && g_integration_command[0] != '\0') {
+        effective_command = g_integration_command;
+    }
+#ifdef NIATEMU_ISOLATED
+    /* the parser spawns the shell — hand the per-terminal command and
+       working directory to the shim before the terminal (and its parser)
+       comes into existence */
+    iso_shim_set_next_command(effective_command, working_directory);
+#endif
     TermError error = TERM_ERROR_NONE;
     session->terminal = term_new(config, &error);
     if (session->terminal == NULL) return false;
     term_set_initial_colors(session->terminal, ui_config->foreground, ui_config->background,
                             (const uint8_t (*)[3])ui_config->palette);
     term_set_color_scheme_dark(session->terminal, platform_color_scheme_dark(ui_config));
-    session->pty = (PosixPty){.master = -1, .child = -1};
-    const char *effective_command = command;
-    if (effective_command == NULL && g_integration_command[0] != '\0') {
-        effective_command = g_integration_command;
-    }
 #ifdef NIATEMU_ISOLATED
     /* the parser process owns the real pty — this session's pty struct is
        a facade: master is the shim's input bridge, child is the parser
@@ -4956,6 +4962,28 @@ int niatemu_platform_run(int argc, char **argv)
         .max_rows = MAX_ROWS,
         .scrollback_lines = (uint16_t)ui_config.scrollback_lines,
     };
+    const char *initial_working_directory = initial_process_directory;
+    if (has_restore_snapshot) {
+        for (unsigned pane_index = 0; pane_index < WORKSPACE_MAX_PANES; pane_index++) {
+            if (restore_snapshot.panes[pane_index].present &&
+                restore_snapshot.panes[pane_index].tab_slot == 0 &&
+                restore_snapshot.panes[pane_index].working_directory[0] != '\0') {
+                initial_working_directory = restore_snapshot.panes[pane_index].working_directory;
+                break;
+            }
+        }
+    }
+    if (ui_config.shell_integration && shell_is_bash(shell) &&
+        shell_integration_write_rc(g_integration_rc, sizeof(g_integration_rc))) {
+        (void)snprintf(g_integration_command, sizeof(g_integration_command), "exec %s --rcfile %s", shell, g_integration_rc);
+    }
+#ifdef NIATEMU_ISOLATED
+    /* the first terminal's parser must run the same command the legacy
+       pty spawn would have: the integration wrapper when active, the
+       positional shell/command otherwise */
+    iso_shim_set_next_command(g_integration_command[0] != '\0' ? g_integration_command : shell,
+                              initial_working_directory);
+#endif
     TermError error = TERM_ERROR_NONE;
     TermTerminal *terminal = term_new(&config, &error);
     if (terminal == NULL) {
@@ -4974,20 +5002,12 @@ int niatemu_platform_run(int argc, char **argv)
         return 1;
     }
 
-    const char *initial_working_directory = initial_process_directory;
-    if (has_restore_snapshot) {
-        for (unsigned pane_index = 0; pane_index < WORKSPACE_MAX_PANES; pane_index++) {
-            if (restore_snapshot.panes[pane_index].present &&
-                restore_snapshot.panes[pane_index].tab_slot == 0 &&
-                restore_snapshot.panes[pane_index].working_directory[0] != '\0') {
-                initial_working_directory = restore_snapshot.panes[pane_index].working_directory;
-                break;
-            }
-        }
-    }
     if (ui_config.shell_integration && shell_is_bash(shell) &&
         shell_integration_write_rc(g_integration_rc, sizeof(g_integration_rc))) {
         (void)snprintf(g_integration_command, sizeof(g_integration_command), "exec %s --rcfile %s", shell, g_integration_rc);
+#ifdef NIATEMU_ISOLATED
+        iso_shim_set_shell_command(g_integration_command);
+#endif
     }
     PosixPty pty = {.master = -1, .child = -1};
     bool initial_spawned;

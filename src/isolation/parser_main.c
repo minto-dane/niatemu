@@ -264,7 +264,11 @@ int main(int argc, char **argv)
     if (child == 0) {
         setenv("TERM", "xterm-256color", 1);
         setenv("COLORTERM", "truecolor", 1);
-        execlp(shell, shell, (char *)NULL);
+        /* the shell argument is a command line (the integration wrapper
+           when enabled) — execute through sh exactly like posix spawn */
+        const char *cwd = argv[7];
+        if (cwd != NULL && cwd[0] != '\0') (void)chdir(cwd);
+        execlp("/bin/sh", "sh", "-c", shell, (char *)NULL);
         _exit(127);
     }
     if (child < 0) {
@@ -401,6 +405,14 @@ int main(int argc, char **argv)
         size_t cwd_len = term_working_directory_copy(terminal, cwd_buf, sizeof(cwd_buf));
         header->working_directory_off = cwd_len != 0 && cwd_len < sizeof(cwd_buf)
             ? iso_string_push(base, header, cwd_buf, cwd_len) : 0;
+        uint32_t output_start = 0, output_end = 0;
+        if (term_last_command_output_range(terminal, &output_start, &output_end)) {
+            header->last_output_row = output_start;
+            header->last_finish_row = output_end;
+            header->last_command_valid = 1u;
+        } else {
+            header->last_command_valid = 0u;
+        }
         uint16_t mark_count = term_prompt_mark_count(terminal);
         if (mark_count > 256) mark_count = 256;
         header->prompt_mark_count = mark_count;
