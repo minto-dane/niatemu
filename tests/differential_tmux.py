@@ -115,7 +115,10 @@ def main():
     transcript = None
     for candidate in candidates:
         if candidate.exists():
-            transcript = candidate
+            # resolve to absolute: a bare relative path passes the exists()
+            # check against the process cwd but then fails exec, because
+            # execvp only searches PATH for slash-less program names
+            transcript = candidate.resolve()
             break
     if transcript is None:
         print("term-transcript is not built", file=sys.stderr)
