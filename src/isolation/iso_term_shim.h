@@ -32,6 +32,7 @@ typedef struct IsoHandoffHeader {
 #include <sys/types.h>
 /* input bridge fd for PosixPty.master in isolated builds */
 int iso_shim_input_fd(void *terminal);
+bool iso_shim_child_alive(void *terminal);
 /* parser pid — the child-death token in isolated builds */
 pid_t iso_shim_child_pid(void *terminal);
 /* pollable fd: readable when the parser published a frame or died */

@@ -389,7 +389,13 @@ int main(int argc, char **argv)
                 (void)term_write(terminal, input, (size_t)count);
                 dirty = true;
             }
-            if (count == 0) break; /* shell exited */
+            /* shell exit detection: bsd returns eof (0) on the master once
+               the child closes its side; linux returns EIO (-1) instead —
+               testing only for 0 leaves the parser running forever after
+               the shell dies, which in turn keeps the ui open with a dead
+               terminal. EAGAIN/EINTR are the only non-fatal errors here */
+            if (count == 0) break; /* shell exited (bsd-style eof) */
+            if (count < 0 && errno != EAGAIN && errno != EINTR && errno != EWOULDBLOCK) break; /* shell exited (linux EIO) */
         }
         /* terminal-generated responses (primary DA, DECRQM, color-scheme
            996/997, kitty keyboard queries, ...) must reach the shell. in

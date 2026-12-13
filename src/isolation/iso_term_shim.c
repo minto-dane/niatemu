@@ -1004,6 +1004,17 @@ void term_cursor_color_rgb(const TermTerminal *terminal, uint8_t rgb[3])
     memcpy(rgb, header->cursor_rgb, 3);
 }
 
+bool iso_shim_child_alive(void *terminal)
+{
+    if (terminal == NULL) return false;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    /* during the asynchronous spawn handshake the child slot is still zero —
+       that means "not born yet", not "dead". once a pid exists, death is
+       what iso_client_alive measures */
+    if (shim->client.child <= 0) return true;
+    return iso_client_alive(&shim->client);
+}
+
 bool term_validate_invariants(const TermTerminal *terminal)
 {
     /* the parser process validates its own invariants in a memory-safe
