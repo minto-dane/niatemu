@@ -52,7 +52,7 @@ hardening_link_flags = cc.get_supported_link_arguments([
 ])
 
 runtime_checks = get_option('runtime_checks')
-asan_active = runtime_checks == 'asan' or get_option('b_sanitize') != 'none'
+asan_active = (runtime_checks == 'asan' or runtime_checks == 'maximum') or get_option('b_sanitize') != 'none'
 # safestack and the sanitizer runtimes share sanitizer-common symbols and
 # cannot be linked together, so any active runtime sanitizer displaces it
 sanitizer_active = runtime_checks != 'none' or asan_active
@@ -106,7 +106,22 @@ endif
 # -fno-sanitize-recover: a detected violation must kill the process, never
 # continue in a corrupted state.
 if runtime_checks != 'none' and get_option('b_sanitize') == 'none'
-  if runtime_checks == 'asan'
+  if runtime_checks == 'maximum'
+    # everything clang-23 can stack at once, including research-grade
+    # instrumentation (per user policy: all sanitizers, even experimental
+    # ones): address+undefined cover memory/ub, local-bounds tightens
+    # array indexing on locals, implicit-conversion and unsigned-shift-base
+    # catch value-corrupting arithmetic, nullability-enforcement is off
+    # (requires source annotations), and -fsanitize=type is the llvm
+    # typesanitizer — experimental type-based-alias-analysis violation
+    # detection. intentional unsigned wraparound (hashing) uses unsigned
+    # types which the integer set does not flag.
+    rc_args = cc.get_supported_arguments([
+      '-fsanitize=address,undefined,local-bounds,unsigned-shift-base,implicit-conversion,type',
+      '-fno-sanitize-recover=all',
+      '-fno-omit-frame-pointer',
+    ])
+  elif runtime_checks == 'asan'
     rc_args = cc.get_supported_arguments([
       '-fsanitize=address,undefined',
       '-fno-sanitize-recover=all',
