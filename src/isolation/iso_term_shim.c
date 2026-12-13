@@ -14,6 +14,8 @@
 #include <stdint.h>
 #include <pthread.h>
 #include <sys/socket.h>
+#include <errno.h>
+#include <poll.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <string.h>
@@ -108,9 +110,13 @@ void term_free(TermTerminal *terminal)
     if (terminal == NULL) return;
     IsoShimTerminal *shim = iso_shim(terminal);
     if (shim->bridge != NULL) {
+        /* close alone does not wake a poll in another thread — shutdown the
+           socketpair first so the bridge thread observes eof and exits */
+        shutdown(shim->bridge->pair_fd, SHUT_RDWR);
+        shutdown(shim->bridge->ui_fd, SHUT_RDWR);
+        pthread_join(shim->bridge->thread, NULL);
         close(shim->bridge->ui_fd);
         close(shim->bridge->pair_fd);
-        pthread_join(shim->bridge->thread, NULL);
         free(shim->bridge);
     }
     iso_view_destroy(&shim->view);
@@ -498,14 +504,44 @@ bool term_validate_invariants(const TermTerminal *terminal)
    regardless of control-channel backpressure */
 
 
+/* the bridge multiplexes both directions so the ui can treat bridge->ui_fd
+   exactly like a pty master: input bytes written by the ui are framed into
+   the control channel, and parser wakeup bytes are mirrored back into the
+   socketpair so the ui's hub observes readability precisely when fresh
+   frames exist. the mirrored bytes carry no meaning — the hub discards
+   them via the shim's no-op feed */
 static void *iso_input_bridge_main(void *opaque)
 {
     IsoInputBridge *bridge = opaque;
     uint8_t buffer[1024];
+    int control = iso_client_poll_fd(bridge->client);
     for (;;) {
-        ssize_t got = read(bridge->pair_fd, buffer, sizeof(buffer));
-        if (got <= 0) break;
-        if (!iso_client_input(bridge->client, buffer, (size_t)got)) break;
+        struct pollfd fds[2] = {
+            {.fd = bridge->pair_fd, .events = POLLIN, .revents = 0},
+            {.fd = control, .events = POLLIN, .revents = 0},
+        };
+        int ready = poll(fds, 2, -1);
+        if (ready <= 0) {
+            if (ready < 0 && errno == EINTR) continue;
+            break;
+        }
+        if ((fds[1].revents & (POLLIN | POLLHUP)) != 0) {
+            uint8_t wake_bytes[256];
+            ssize_t got = recv(control, wake_bytes, sizeof(wake_bytes), MSG_DONTWAIT);
+            if (got == 0) break; /* parser gone — propagate eof downstream */
+            if (got > 0) {
+                /* never block the bridge on a wakeup mirror: the byte is a
+                   pure hint and the hub re-polls regardless — dropping it
+                   under backpressure is the correct degradation */
+                ssize_t mirrored = send(bridge->pair_fd, wake_bytes, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+                (void)mirrored;
+            }
+        }
+        if ((fds[0].revents & (POLLIN | POLLHUP)) != 0) {
+            ssize_t got = read(bridge->pair_fd, buffer, sizeof(buffer));
+            if (got <= 0) break;
+            if (!iso_client_input(bridge->client, buffer, (size_t)got)) break;
+        }
     }
     return NULL;
 }
