@@ -17,6 +17,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <pty.h>
@@ -305,6 +306,11 @@ int main(int argc, char **argv)
         (void)sent;
     }
 
+    /* control channel closed or pty failed: the session is over — the
+       shell must not outlive its parser (an orphaned shell keeps the pty
+       and the memory-safe boundary pointlessly alive) */
+    kill(child, SIGHUP);
+    kill(child, SIGTERM);
     int status = 0;
     (void)waitpid(child, &status, 0);
     return 0;

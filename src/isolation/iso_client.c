@@ -9,8 +9,10 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static size_t iso_segment_size_for(uint16_t columns, uint16_t rows)
@@ -198,13 +200,32 @@ bool iso_client_alive(IsoClient *client)
 
 void iso_client_destroy(IsoClient *client)
 {
+    if (client->control_fd >= 0) close(client->control_fd);
+    client->control_fd = -1;
+    /* the parser exits on control-channel eof, but do not rely on it: the
+       child is both a resource and a security boundary, so teardown is
+       explicit. sigterm first (the parser kills its shell on exit), then
+       reap — the ui is the parent and an unreaped child is a zombie leak */
+    if (client->child > 0) {
+        kill(client->child, SIGTERM);
+        int status;
+        for (int attempt = 0; attempt < 50; attempt++) {
+            pid_t reaped = waitpid(client->child, &status, WNOHANG);
+            if (reaped == client->child) break;
+            if (attempt == 49) {
+                kill(client->child, SIGKILL);
+                (void)waitpid(client->child, &status, 0);
+            }
+            struct timespec tiny = {.tv_sec = 0, .tv_nsec = 20000000};
+            nanosleep(&tiny, NULL);
+        }
+        client->child = -1;
+    }
     if (client->base != NULL && client->base != MAP_FAILED) {
         munmap(client->base, client->segment_size);
         client->base = NULL;
     }
-    if (client->control_fd >= 0) close(client->control_fd);
     if (client->shm_fd >= 0) close(client->shm_fd);
-    client->control_fd = -1;
     client->shm_fd = -1;
 }
 
