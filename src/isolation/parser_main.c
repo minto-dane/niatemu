@@ -387,6 +387,34 @@ int main(int argc, char **argv)
             }
             if (count == 0) break; /* shell exited */
         }
+        /* terminal-generated responses (primary DA, DECRQM, color-scheme
+           996/997, kitty keyboard queries, ...) must reach the shell. in
+           the monolithic binary the ui drains the output queue into the
+           pty; here the parser owns the master fd, so it drains for
+           itself — otherwise every query/response protocol is dead in the
+           isolated configuration. responses are produced synchronously by
+           term_write, so draining once per loop iteration preserves the
+           exact query/response ordering */
+        for (;;) {
+            uint8_t response[1024];
+            size_t response_len = term_take_output(terminal, response, sizeof(response));
+            if (response_len == 0) break;
+            size_t sent = 0;
+            while (sent < response_len) {
+                ssize_t w = write(master, response + sent, response_len - sent);
+                if (w > 0) {
+                    sent += (size_t)w;
+                } else if (w < 0 && errno == EINTR) {
+                    continue;
+                } else {
+                    /* eagain on the nonblocking master: the shell is not
+                       reading — better to drop than to deadlock the frame
+                       loop. responses are small and the shell always reads
+                       its input side in practice */
+                    sent = response_len;
+                }
+            }
+        }
         if (!dirty) continue;
 
         /* events are taken once per frame, before publishing: the bits
