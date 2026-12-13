@@ -285,20 +285,27 @@ void grid_scroll_up(TermTerminal *terminal, uint16_t amount)
             terminal_clear_row(terminal, row);
         }
     } else if (full_width) {
-        for (uint16_t i = 0; i < amount; i++) {
-            for (uint16_t row = top; row < bottom; row++) {
-                copy_screen_row(terminal, row, (uint16_t)(row + 1));
-            }
-            terminal_clear_row(terminal, bottom);
+        /* single-pass shift: iterating upward, the source row is always
+           below the destination and is only overwritten after it has been
+           copied — so one pass over the region suffices. the previous
+           shape repeated the full-region copy amount times (the audit's
+           C-3 quadratic) */
+        for (int row = top; row + amount <= bottom; row++) {
+            copy_screen_row(terminal, (uint16_t)row, (uint16_t)(row + amount));
+        }
+        for (int row = bottom - amount + 1; row <= bottom; row++) {
+            terminal_clear_row(terminal, (uint16_t)row);
         }
     } else {
         uint16_t left = terminal->left_margin;
         uint16_t right = terminal->right_margin;
-        for (uint16_t i = 0; i < amount; i++) {
-            for (uint16_t row = top; row < bottom; row++) {
-                copy_screen_row_columns(terminal, row, (uint16_t)(row + 1), left, right);
-            }
-            clear_screen_row_columns(terminal, bottom, left, right);
+        {
+        for (int row = top; row + amount <= bottom; row++) {
+            copy_screen_row_columns(terminal, (uint16_t)row, (uint16_t)(row + amount), left, right);
+        }
+        for (int row = bottom - amount + 1; row <= bottom; row++) {
+            clear_screen_row_columns(terminal, (uint16_t)row, left, right);
+        }
         }
     }
     if (!full_width) {
@@ -328,20 +335,23 @@ void grid_scroll_down(TermTerminal *terminal, uint16_t amount)
             terminal_clear_row(terminal, row);
         }
     } else if (full_width) {
-        for (uint16_t i = 0; i < amount; i++) {
-            for (uint16_t row = bottom; row > top; row--) {
-                copy_screen_row(terminal, row, (uint16_t)(row - 1));
-            }
-            terminal_clear_row(terminal, top);
+        /* single-pass shift downward: iterating from the bottom up, each
+           source row lies above its destination and is copied before it
+           can be overwritten */
+        for (int row = bottom; row - amount >= top; row--) {
+            copy_screen_row(terminal, (uint16_t)row, (uint16_t)(row - amount));
+        }
+        for (int row = top; row < top + amount; row++) {
+            terminal_clear_row(terminal, (uint16_t)row);
         }
     } else {
         uint16_t left = terminal->left_margin;
         uint16_t right = terminal->right_margin;
-        for (uint16_t i = 0; i < amount; i++) {
-            for (uint16_t row = bottom; row > top; row--) {
-                copy_screen_row_columns(terminal, row, (uint16_t)(row - 1), left, right);
-            }
-            clear_screen_row_columns(terminal, top, left, right);
+        for (int row = bottom; row - amount >= top; row--) {
+            copy_screen_row_columns(terminal, (uint16_t)row, (uint16_t)(row - amount), left, right);
+        }
+        for (int row = top; row < top + amount; row++) {
+            clear_screen_row_columns(terminal, (uint16_t)row, left, right);
         }
     }
     if (!full_width) {
@@ -364,13 +374,14 @@ void grid_insert_lines(TermTerminal *terminal, uint16_t amount)
     amount = clamp_amount(amount, height);
     if (!full_width) terminal->cursor.column = terminal->left_margin;
 
-    for (uint16_t i = 0; i < amount; i++) {
-        for (uint16_t row = terminal->scroll_bottom; row > terminal->cursor.row; row--) {
-            if (full_width) copy_screen_row(terminal, row, (uint16_t)(row - 1));
-            else copy_screen_row_columns(terminal, row, (uint16_t)(row - 1), terminal->left_margin, terminal->right_margin);
-        }
-        if (full_width) terminal_clear_row(terminal, terminal->cursor.row);
-        else clear_screen_row_columns(terminal, terminal->cursor.row, terminal->left_margin, terminal->right_margin);
+    /* single-pass downward shift (same argument as grid_scroll_down) */
+    for (int row = terminal->scroll_bottom; row - amount >= terminal->cursor.row; row--) {
+        if (full_width) copy_screen_row(terminal, (uint16_t)row, (uint16_t)(row - amount));
+        else copy_screen_row_columns(terminal, (uint16_t)row, (uint16_t)(row - amount), terminal->left_margin, terminal->right_margin);
+    }
+    for (int row = terminal->cursor.row; row < terminal->cursor.row + amount; row++) {
+        if (full_width) terminal_clear_row(terminal, (uint16_t)row);
+        else clear_screen_row_columns(terminal, (uint16_t)row, terminal->left_margin, terminal->right_margin);
     }
     if (!full_width) {
         for (uint16_t row = terminal->cursor.row; row <= terminal->scroll_bottom; row++) {
@@ -394,13 +405,14 @@ void grid_delete_lines(TermTerminal *terminal, uint16_t amount)
     amount = clamp_amount(amount, height);
     if (!full_width) terminal->cursor.column = terminal->left_margin;
 
-    for (uint16_t i = 0; i < amount; i++) {
-        for (uint16_t row = terminal->cursor.row; row < terminal->scroll_bottom; row++) {
-            if (full_width) copy_screen_row(terminal, row, (uint16_t)(row + 1));
-            else copy_screen_row_columns(terminal, row, (uint16_t)(row + 1), terminal->left_margin, terminal->right_margin);
-        }
-        if (full_width) terminal_clear_row(terminal, terminal->scroll_bottom);
-        else clear_screen_row_columns(terminal, terminal->scroll_bottom, terminal->left_margin, terminal->right_margin);
+    /* single-pass upward shift */
+    for (int row = terminal->cursor.row; row + amount <= terminal->scroll_bottom; row++) {
+        if (full_width) copy_screen_row(terminal, (uint16_t)row, (uint16_t)(row + amount));
+        else copy_screen_row_columns(terminal, (uint16_t)row, (uint16_t)(row + amount), terminal->left_margin, terminal->right_margin);
+    }
+    for (int row = terminal->scroll_bottom - amount + 1; row <= terminal->scroll_bottom; row++) {
+        if (full_width) terminal_clear_row(terminal, (uint16_t)row);
+        else clear_screen_row_columns(terminal, (uint16_t)row, terminal->left_margin, terminal->right_margin);
     }
     if (!full_width) {
         for (uint16_t row = terminal->cursor.row; row <= terminal->scroll_bottom; row++) {
