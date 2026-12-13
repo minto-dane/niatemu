@@ -271,3 +271,15 @@ iso_client_input's return in the mux and the hub write return for the
 second session; check whether pty_hub_write_fd finds the slot (fd
 equality) and whether the hub thread drains output rings for unix
 socketpair fds (writable polling may assume pty semantics).
+
+## debugging state part 6 (2026-12-14) — tab2 input works; ONLY rendering broken
+CORRECTION of part 5: input DOES reach tab2's shell — earlier probes read
+only 20 cells and bash-integration prompts are longer than that, hiding
+the echo. with a 60-char probe: parser2 row0 shows the typed text echoed.
+so for tab2: input chain complete, cells correct in shm, events flowing,
+wakeup mirrors firing — yet the pane renders black (with border artifacts
+after forced resize, suggesting wrong memory rather than no repaint).
+the remaining suspects are confined to the renderer binding for the
+second session: pane-to-terminal mapping, geometry mismatch in the
+shadow realloc path, or activation state. the cell provider itself is
+proven correct (scrollback export of a second terminal passes).
