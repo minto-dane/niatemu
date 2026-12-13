@@ -1,0 +1,266 @@
+/* memory-safe terminal parser process (compiled with Fil-C).
+   owns the pty and the termcore state machine; publishes the visible
+   screen into a shared memory segment for the ui process.
+   see docs/parser-isolation-threat-model.md */
+
+#define _GNU_SOURCE
+#include "core/term.h"
+#include "isolation/iso_protocol.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <pty.h>
+#include <unistd.h>
+
+static size_t iso_segment_size(uint16_t columns, uint16_t rows)
+{
+    size_t cells = (size_t)columns * (size_t)rows * sizeof(IsoCell);
+    /* scrollback ring uses the same cell format */
+    size_t scrollback = (size_t)ISO_SCROLLBACK_ROWS * (size_t)columns * sizeof(IsoCell);
+    return sizeof(IsoHeader) + cells + scrollback + ISO_STRING_REGION_BYTES + 4096u;
+}
+
+/* append a string to the string region, returning its offset. the region
+   is rewritten wholesale every frame — offsets are frame-local, which is
+   sound because consumers only read them inside the seqlock-protected
+   section of the same frame */
+static uint32_t iso_string_push(uint8_t *base, IsoHeader *header, const char *text, size_t length)
+{
+    if (text == NULL || length == 0) return 0;
+    uint8_t *region = base + header->string_region_off;
+    uint32_t used = header->string_region_used;
+    if ((size_t)used + length + 1u >= ISO_STRING_REGION_BYTES) return 0;
+    memcpy(region + used, text, length);
+    region[used + length] = '\0';
+    header->string_region_used = used + (uint32_t)length + 1u;
+    return used;
+}
+
+/* serialize one row of cells. columns is the terminal's logical width and
+   never exceeds ISO_MAX_COLUMNS (validated at resize) */
+static void iso_write_row(uint8_t *base, IsoHeader *header, IsoCell *out,
+                          TermTerminal *terminal, const TermCell *(*row_at)(const TermTerminal *, uint16_t, uint16_t, uint16_t),
+                          uint16_t row, uint16_t columns, uint16_t scroll_offset)
+{
+    for (uint16_t column = 0; column < columns; column++) {
+        const TermCell *cell = row_at(terminal, row, column, scroll_offset);
+        IsoCell *target = &out[column];
+        target->scalar = cell->scalar;
+        target->width = cell->width;
+        target->continuation = cell->continuation ? 1u : 0u;
+        target->attrs = cell->attrs;
+        target->foreground = cell->foreground;
+        target->background = cell->background;
+        target->grapheme_off = 0;
+        target->hyperlink_off = 0;
+        /* multi-scalar graphemes: the scalar field alone is lossy, so the
+           full sequence goes into the string region as utf-8 */
+        uint32_t scalars[16];
+        size_t count = term_cell_grapheme(terminal, cell, scalars, 16u);
+        if (count > 1u) {
+            char utf8[96];
+            size_t used = 0;
+            for (size_t i = 0; i < count && used + 4u < sizeof(utf8); i++) {
+                uint32_t scalar = scalars[i];
+                if (scalar < 0x80u) {
+                    utf8[used++] = (char)scalar;
+                } else if (scalar < 0x800u) {
+                    utf8[used++] = (char)(0xc0u | (scalar >> 6));
+                    utf8[used++] = (char)(0x80u | (scalar & 0x3fu));
+                } else if (scalar < 0x10000u) {
+                    utf8[used++] = (char)(0xe0u | (scalar >> 12));
+                    utf8[used++] = (char)(0x80u | ((scalar >> 6) & 0x3fu));
+                    utf8[used++] = (char)(0x80u | (scalar & 0x3fu));
+                } else {
+                    utf8[used++] = (char)(0xf0u | (scalar >> 18));
+                    utf8[used++] = (char)(0x80u | ((scalar >> 12) & 0x3fu));
+                    utf8[used++] = (char)(0x80u | ((scalar >> 6) & 0x3fu));
+                    utf8[used++] = (char)(0x80u | (scalar & 0x3fu));
+                }
+            }
+            target->grapheme_off = iso_string_push(base, header, utf8, used);
+        }
+        const char *link = term_cell_hyperlink(terminal, cell);
+        if (link != NULL) {
+            target->hyperlink_off = iso_string_push(base, header, link, strlen(link));
+        }
+    }
+}
+
+/* adapter: visible rows read straight from the active screen */
+static const TermCell *iso_visible_row_at(const TermTerminal *terminal, uint16_t row, uint16_t column, uint16_t scroll_offset)
+{
+    (void)scroll_offset;
+    return term_cell_at(terminal, row, column);
+}
+
+int main(int argc, char **argv)
+{
+    /* arguments: control socket fd, shm fd, columns, rows, shell path */
+    if (argc < 6) {
+        fprintf(stderr, "niatemu-parser: bad arguments\n");
+        return 2;
+    }
+    int control_fd = atoi(argv[1]);
+    int shm_fd = atoi(argv[2]);
+    uint16_t columns = (uint16_t)atoi(argv[3]);
+    uint16_t rows = (uint16_t)atoi(argv[4]);
+    const char *shell = argv[5];
+    if (columns == 0 || columns > ISO_MAX_COLUMNS) columns = 80;
+    if (rows == 0 || rows > ISO_MAX_ROWS) rows = 24;
+
+    size_t segment_size = iso_segment_size(columns, rows);
+    if (ftruncate(shm_fd, (off_t)segment_size) != 0) {
+        fprintf(stderr, "niatemu-parser: ftruncate: %s\n", strerror(errno));
+        return 2;
+    }
+    uint8_t *base = mmap(NULL, segment_size, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
+    if (base == MAP_FAILED) {
+        fprintf(stderr, "niatemu-parser: mmap: %s\n", strerror(errno));
+        return 2;
+    }
+    IsoHeader *header = (IsoHeader *)base;
+    memset(base, 0, segment_size);
+    header->magic = ISO_MAGIC;
+    header->version = ISO_VERSION;
+    header->columns = columns;
+    header->rows = rows;
+    header->cell_region_off = sizeof(IsoHeader);
+    /* layout: header | visible cells | scrollback cells | strings */
+    size_t visible_bytes = (size_t)columns * (size_t)rows * sizeof(IsoCell);
+    size_t scrollback_bytes = (size_t)ISO_SCROLLBACK_ROWS * (size_t)columns * sizeof(IsoCell);
+    header->string_region_off = (uint32_t)(sizeof(IsoHeader) + visible_bytes + scrollback_bytes);
+
+    /* spawn the shell on a fresh pty */
+    int master = -1;
+    struct winsize *size_ptr = NULL;
+    (void)size_ptr;
+    pid_t child = forkpty(&master, NULL, NULL, NULL);
+    if (child == 0) {
+        setenv("TERM", "xterm-256color", 1);
+        setenv("COLORTERM", "truecolor", 1);
+        execlp(shell, shell, (char *)NULL);
+        _exit(127);
+    }
+    if (child < 0) {
+        fprintf(stderr, "niatemu-parser: forkpty failed\n");
+        return 2;
+    }
+    int flags = fcntl(master, F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(master, F_SETFL, flags | O_NONBLOCK);
+
+    /* termcore configuration mirrors the production defaults */
+    TermConfig config = {0};
+    config.columns = columns;
+    config.rows = rows;
+    config.scrollback_lines = ISO_SCROLLBACK_ROWS;
+    config.max_columns = columns;
+    config.max_rows = rows;
+    TermError error = TERM_ERROR_NONE;
+    TermTerminal *terminal = term_new(&config, &error);
+    if (terminal == NULL) {
+        fprintf(stderr, "niatemu-parser: term_new failed (%d)\n", (int)error);
+        return 2;
+    }
+
+    /* main loop: multiplex pty input and the control channel */
+    uint32_t frame = 0;
+    for (;;) {
+        struct pollfd fds[2] = {
+            {.fd = master, .events = POLLIN, .revents = 0},
+            {.fd = control_fd, .events = POLLIN, .revents = 0},
+        };
+        int ready = poll(fds, 2, -1);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        bool dirty = false;
+        if ((fds[1].revents & POLLIN) != 0) {
+            uint8_t opcode = 0;
+            ssize_t got = read(control_fd, &opcode, 1);
+            if (got == 0) break; /* ui exited */
+            if (got == 1) {
+                if (opcode == ISO_MSG_INPUT) {
+                    uint32_t length = 0;
+                    if (read(control_fd, &length, sizeof(length)) == (ssize_t)sizeof(length) &&
+                        length != 0 && length <= 65536u) {
+                        uint8_t buffer[4096];
+                        while (length != 0) {
+                            size_t chunk = length < sizeof(buffer) ? length : sizeof(buffer);
+                            ssize_t part = read(control_fd, buffer, chunk);
+                            if (part <= 0) break;
+                            ssize_t written = write(master, buffer, (size_t)part);
+                            (void)written;
+                            length -= (uint32_t)part;
+                        }
+                    }
+                } else if (opcode == ISO_MSG_RESIZE) {
+                    IsoResizeMsg resize;
+                    if (read(control_fd, &resize, sizeof(resize)) == (ssize_t)sizeof(resize) &&
+                        resize.columns != 0 && resize.columns <= ISO_MAX_COLUMNS &&
+                        resize.rows != 0 && resize.rows <= ISO_MAX_ROWS) {
+                        (void)term_resize(terminal, resize.columns, resize.rows);
+                        header->columns = resize.columns;
+                        header->rows = resize.rows;
+                        dirty = true;
+                    }
+                }
+            }
+        }
+        if ((fds[0].revents & POLLIN) != 0) {
+            uint8_t input[8192];
+            ssize_t count;
+            while ((count = read(master, input, sizeof(input))) > 0) {
+                (void)term_write(terminal, input, (size_t)count);
+                dirty = true;
+            }
+            if (count == 0) break; /* shell exited */
+        }
+        if (!dirty) continue;
+
+        /* publish the frame inside a seqlock write section */
+        header->seqlock_lo++;
+        __sync_synchronize();
+        frame++;
+        header->frame_counter = frame;
+        header->string_region_used = 0;
+        TermCellPoint cursor = term_cursor(terminal);
+        header->cursor_row = cursor.row;
+        header->cursor_column = cursor.column;
+        header->cursor_visible = (term_modes(terminal) & TERM_MODE_CURSOR_VISIBLE) != 0 ? 1u : 0u;
+        header->screen_is_alternate = term_screen(terminal) == TERM_SCREEN_ALTERNATE ? 1u : 0u;
+        header->scrollback_count = term_scrollback_count(terminal);
+        const char *title = term_title(terminal);
+        header->title_off = title != NULL ? iso_string_push(base, header, title, strlen(title)) : 0;
+
+        IsoCell *cells = (IsoCell *)(base + header->cell_region_off);
+        for (uint16_t row = 0; row < rows; row++) {
+            iso_write_row(base, header, cells + (size_t)row * columns, terminal,
+                          iso_visible_row_at, row, columns, 0);
+        }
+        header->damage_row_lo = 0;
+        header->damage_row_hi = rows;
+        __sync_synchronize();
+        header->seqlock_hi++;
+
+        /* notify the ui that a fresh frame exists */
+        uint8_t wake = ISO_MSG_WAKEUP;
+        ssize_t sent = write(control_fd, &wake, 1);
+        (void)sent;
+    }
+
+    int status = 0;
+    (void)waitpid(child, &status, 0);
+    return 0;
+}

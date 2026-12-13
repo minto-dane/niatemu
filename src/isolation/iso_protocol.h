@@ -1,0 +1,73 @@
+#ifndef ISO_PROTOCOL_H
+#define ISO_PROTOCOL_H
+
+/* shared-memory protocol between the memory-safe parser process (Fil-C)
+   and the ui process. see docs/parser-isolation-threat-model.md.
+
+   layout of the shm segment:
+     header (fixed) — seqlock, dimensions, offsets into the variable regions
+     cell region    — visible screen cells, row-major, plain data
+     string region  — NUL-terminated utf-8 strings (graphemes, hyperlinks,
+                      title), referenced by byte offset from region start
+   every value inside the segment is either plain data or an offset relative
+   to the segment base: no pointers ever cross the boundary. */
+
+#include <stdint.h>
+
+#define ISO_MAGIC 0x4e49534fu /* "NISO" */
+#define ISO_MAX_COLUMNS 2048u
+#define ISO_MAX_ROWS 512u
+#define ISO_STRING_REGION_BYTES (256u * 1024u)
+#define ISO_SCROLLBACK_ROWS 1024u
+
+/* one screen cell in the wire format. intentionally plain: no pointers,
+   no padding-dependent layout, fixed width types only */
+typedef struct IsoCell {
+    uint32_t scalar;        /* codepoint for single-char cells; 0 when the
+                               grapheme string table must be consulted */
+    uint32_t grapheme_off;  /* byte offset in the string region, or 0 */
+    uint32_t hyperlink_off; /* byte offset in the string region, or 0 */
+    uint32_t foreground;    /* packed rgba matching TermCell encoding */
+    uint32_t background;
+    uint16_t attrs;         /* bold/italic/etc bitset, same values as core */
+    uint8_t width;          /* 1 or 2 */
+    uint8_t continuation;   /* wide-char continuation cell */
+} IsoCell;
+
+typedef struct IsoHeader {
+    volatile uint32_t seqlock_lo;  /* even = stable, odd = writer active */
+    volatile uint32_t seqlock_hi;
+    uint32_t magic;
+    uint32_t version;
+    uint16_t columns;
+    uint16_t rows;
+    uint16_t cursor_row;
+    uint16_t cursor_column;
+    uint8_t cursor_visible;
+    uint8_t screen_is_alternate;
+    uint32_t scrollback_count;
+    uint32_t frame_counter;    /* increments once per published frame */
+    uint32_t cell_region_off;
+    uint32_t string_region_off;
+    uint32_t string_region_used;
+    uint32_t title_off;        /* byte offset in the string region, or 0 */
+    uint32_t damage_row_lo;    /* inclusive first dirty row this frame */
+    uint32_t damage_row_hi;    /* inclusive last dirty row, or 0 when none */
+    uint8_t _reserved[64];
+} IsoHeader;
+
+#define ISO_VERSION 1u
+
+/* control channel opcodes on the socketpair: small fixed-size frames */
+#define ISO_MSG_INPUT 1u    /* ui -> parser: bytes for the pty */
+#define ISO_MSG_RESIZE 2u   /* ui -> parser: new dimensions */
+#define ISO_MSG_WAKEUP 3u   /* parser -> ui: new frame is published */
+#define ISO_MSG_SCROLLBACK_REQ 4u /* ui -> parser: request scrollback rows */
+#define ISO_MSG_SCROLLBACK_REP 5u /* parser -> ui: scrollback rows follow */
+
+typedef struct IsoResizeMsg {
+    uint16_t columns;
+    uint16_t rows;
+} IsoResizeMsg;
+
+#endif
