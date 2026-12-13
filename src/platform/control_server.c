@@ -82,6 +82,15 @@ static void *control_server_main(void *argument)
 #endif
         if (connection < 0) continue;
 
+        /* a same-uid client that connects and then drips bytes slowly must
+           not pin the server thread: bound every blocking read on the
+           connection. 2s matches the first-byte poll below */
+        {
+            struct timeval receive_timeout = {.tv_sec = 2, .tv_usec = 0};
+            (void)setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO,
+                             &receive_timeout, sizeof(receive_timeout));
+        }
+
         /* the first byte decides the framing: 'A' is a binary adopt request
            whose two SCM_RIGHTS descriptors (pty master, state memfd) must be
            received with recvmsg; everything else is the text protocol */

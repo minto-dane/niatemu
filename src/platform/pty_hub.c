@@ -215,7 +215,20 @@ void pty_hub_deactivate(PtyHub *hub, unsigned slot_index)
     uint32_t epoch = atomic_fetch_add_explicit(&hub->deactivate_epoch, 1, memory_order_acq_rel) + 1u;
     wake_hub_thread(hub);
     if (hub->ack_pipe[0] >= 0) {
-        for (;;) {
+        /* bounded wait: if the hub thread is dead or stuck, a missing ack
+           must never freeze the UI thread — the deactivate itself is
+           already visible to the hub through the atomic slot stores, the
+           ack only orders the fd-close that follows */
+        unsigned long waited_ms = 0;
+        bool matched = false;
+        while (!matched && waited_ms < 2000ul) {
+            struct pollfd readiness = {.fd = hub->ack_pipe[0], .events = POLLIN, .revents = 0};
+            int ready = poll(&readiness, 1, 100);
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready <= 0) {
+                waited_ms += 100;
+                continue;
+            }
             uint32_t acknowledged = 0;
             uint8_t *position = (uint8_t *)&acknowledged;
             size_t remaining = sizeof(acknowledged);
@@ -230,7 +243,8 @@ void pty_hub_deactivate(PtyHub *hub, unsigned slot_index)
                 position += (size_t)result;
                 remaining -= (size_t)result;
             }
-            if (!complete || acknowledged == epoch) break;
+            if (!complete) break;
+            matched = acknowledged == epoch;
         }
     }
 }
