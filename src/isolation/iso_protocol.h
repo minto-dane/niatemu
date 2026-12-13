@@ -64,6 +64,7 @@ typedef struct IsoHeader {
     uint8_t cursor_visible;
     uint8_t screen_is_alternate;
     uint32_t scrollback_count;
+    uint32_t scrollback_epoch;   /* monotonic push counter — drives history export and eviction tracking in the ui */
     uint32_t frame_counter;    /* increments once per published frame */
     uint32_t cell_region_off;
     uint32_t string_region_off;

@@ -513,7 +513,12 @@ uint16_t term_scrollback_count(const TermTerminal *terminal)
     return header != NULL ? (uint16_t)(header->scrollback_count > 65535u ? 65535u : header->scrollback_count) : 0;
 }
 
-uint32_t term_scrollback_epoch(const TermTerminal *terminal) { (void)terminal; return 0; }
+uint32_t term_scrollback_epoch(const TermTerminal *terminal)
+{
+    if (terminal == NULL) return 0;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
+    return header != NULL ? header->scrollback_epoch : 0;
+}
 uint16_t term_prompt_mark_count(const TermTerminal *terminal)
 {
     IsoShimTerminal *shim = ISO_CACHE(terminal);

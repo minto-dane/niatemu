@@ -445,6 +445,7 @@ int main(int argc, char **argv)
         header->cursor_visible = (term_modes(terminal) & TERM_MODE_CURSOR_VISIBLE) != 0 ? 1u : 0u;
         header->screen_is_alternate = term_screen(terminal) == TERM_SCREEN_ALTERNATE ? 1u : 0u;
         header->scrollback_count = term_scrollback_count(terminal);
+        header->scrollback_epoch = term_scrollback_epoch(terminal);
         const char *title = term_title(terminal);
         header->title_off = title != NULL ? iso_string_push(base, header, title, strlen(title)) : 0;
         header->modes = (uint64_t)term_modes(terminal);
