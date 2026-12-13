@@ -1,3 +1,7 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+/* must precede every include: glibc hides syscall() under strict ansi */
+#define _GNU_SOURCE
+#endif
 #include <stdio.h>
 #include "platform/sandbox.h"
 
@@ -355,6 +359,18 @@ static bool install_seccomp_filter(void)
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
         return false;
     }
+    /* TSYNC: apply the filter to every existing thread as well as future
+       ones. without it the pre-sandbox threads (pty hub, control server,
+       SDL timers) would run unfiltered inside the same address space,
+       making the sandbox partial. the allowlist covers everything those
+       threads legitimately do (poll/read/write/recvmsg/sendmsg/futex);
+       anything else they attempt now fails instead of being invisible */
+#ifdef SECCOMP_FILTER_FLAG_TSYNC
+    if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &program) == 0)
+        return true;
+    /* TSYNC can fail (EAGAIN) under heavy thread signal state — fall back
+       to the caller-only filter rather than failing the sandbox entirely */
+#endif
     return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
 #endif
 }
