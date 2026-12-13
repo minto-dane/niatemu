@@ -260,9 +260,11 @@ int main(int argc, char **argv)
 
     /* spawn the shell on a fresh pty */
     int master = -1;
-    struct winsize *size_ptr = NULL;
-    (void)size_ptr;
-    pid_t child = forkpty(&master, NULL, NULL, NULL);
+    struct winsize initial_size = {
+        .ws_col = columns,
+        .ws_row = rows,
+    };
+    pid_t child = forkpty(&master, NULL, NULL, &initial_size);
     if (child == 0) {
         setenv("TERM", "xterm-256color", 1);
         setenv("COLORTERM", "truecolor", 1);
@@ -346,6 +348,11 @@ int main(int argc, char **argv)
                         memcpy(&resize_rows, packet + 7, 2);
                         if (resize_columns != 0 && resize_columns <= ISO_LAYOUT_COLUMNS &&
                             resize_rows != 0 && resize_rows <= ISO_LAYOUT_ROWS) {
+                            struct winsize resize_size = {
+                                .ws_col = resize_columns,
+                                .ws_row = resize_rows,
+                            };
+                            (void)ioctl(master, TIOCSWINSZ, &resize_size);
                             (void)term_resize(terminal, resize_columns, resize_rows);
                             header->columns = resize_columns;
                             header->rows = resize_rows;
