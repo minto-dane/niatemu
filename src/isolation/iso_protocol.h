@@ -97,6 +97,9 @@ typedef struct IsoHeader {
        visible row), scrollback_wrapped covers scrollback lines 0..1023.
        published with every frame so the ui can join wrapped lines when
        copying — byte-identical to termcore semantics */
+    uint8_t progress_state;   /* termcore progress state, republished each frame */
+    uint8_t progress_value;   /* 0..100 */
+    uint8_t _progress_pad[6];
     uint8_t visible_wrapped[32];
     uint8_t scrollback_wrapped[128];
     uint8_t _reserved[29];
@@ -115,6 +118,10 @@ typedef struct IsoHeader {
    modes), and attackers control that state — therefore encoding MUST
    happen parser-side. the ui forwards physical input events and the
    parser encodes them against its own modes before writing to the pty. */
+#define ISO_MSG_EVENT_BELL 8u        /* parser -> ui: transient bell */
+#define ISO_MSG_EVENT_OSC52 9u       /* parser -> ui: [u8 targets][utf8 payload] */
+#define ISO_MSG_EVENT_NOTIFICATION 10u /* parser -> ui: [utf8 payload] */
+#define ISO_MSG_EVENT_OVERFLOW 11u   /* parser -> ui: output overflow occurred */
 #define ISO_MSG_KEY 6u      /* ui -> parser: keysym event, encode parser-side */
 #define ISO_MSG_MOUSE 7u    /* ui -> parser: mouse event, encode parser-side */
 

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <alloca.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -35,7 +36,7 @@ bool iso_client_spawn(IsoClient *client, const char *parser_path,
     client->shm_fd = memfd_create("niatemu-iso", 0);
     if (client->shm_fd < 0) return false;
     int pair[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) != 0) {
         close(client->shm_fd);
         client->shm_fd = -1;
         return false;
@@ -148,29 +149,39 @@ const char *iso_client_string(IsoClient *client, uint32_t offset)
 bool iso_client_input(IsoClient *client, const uint8_t *bytes, size_t length)
 {
     if (client->control_fd < 0 || length == 0 || length > 65536u) return false;
-    uint8_t opcode = ISO_MSG_INPUT;
+    /* seqpacket: one packet per message — a partial frame can never
+       reach the parser, so framing cannot desync */
+    uint8_t header[5];
+    header[0] = ISO_MSG_INPUT;
     uint32_t len32 = (uint32_t)length;
-    if (write(client->control_fd, &opcode, 1) != 1) return false;
-    if (write(client->control_fd, &len32, sizeof(len32)) != (ssize_t)sizeof(len32)) return false;
-    size_t written = 0;
-    while (written < length) {
-        ssize_t part = write(client->control_fd, bytes + written, length - written);
-        if (part <= 0) {
-            if (part < 0 && errno == EINTR) continue;
-            return false;
-        }
-        written += (size_t)part;
-    }
-    return true;
+    memcpy(header + 1, &len32, sizeof(len32));
+    struct iovec iov[2] = {
+        {.iov_base = header, .iov_len = sizeof(header)},
+        {.iov_base = memcpy(alloca(length), bytes, length), .iov_len = length},
+    };
+    struct msghdr message = {.msg_iov = iov, .msg_iovlen = 2};
+    ssize_t sent;
+    do {
+        sent = sendmsg(client->control_fd, &message, MSG_NOSIGNAL);
+    } while (sent < 0 && errno == EINTR);
+    return sent > 0;
 }
 
 bool iso_client_resize(IsoClient *client, uint16_t columns, uint16_t rows)
 {
     if (client->control_fd < 0) return false;
-    uint8_t opcode = ISO_MSG_RESIZE;
-    IsoResizeMsg msg = {.columns = columns, .rows = rows};
-    return write(client->control_fd, &opcode, 1) == 1 &&
-           write(client->control_fd, &msg, sizeof(msg)) == (ssize_t)sizeof(msg);
+    /* one packet: opcode + len + payload — atomic under seqpacket */
+    uint8_t packet[9];
+    packet[0] = ISO_MSG_RESIZE;
+    uint32_t len32 = 4;
+    memcpy(packet + 1, &len32, sizeof(len32));
+    memcpy(packet + 5, &columns, sizeof(columns));
+    memcpy(packet + 7, &rows, sizeof(rows));
+    ssize_t sent;
+    do {
+        sent = send(client->control_fd, packet, sizeof(packet), MSG_NOSIGNAL);
+    } while (sent < 0 && errno == EINTR);
+    return sent == (ssize_t)sizeof(packet);
 }
 
 int iso_client_poll_fd(const IsoClient *client)

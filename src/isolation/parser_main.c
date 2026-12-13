@@ -270,33 +270,33 @@ int main(int argc, char **argv)
         }
         bool dirty = false;
         if ((fds[1].revents & POLLIN) != 0) {
-            uint8_t opcode = 0;
-            ssize_t got = read(control_fd, &opcode, 1);
+            /* seqpacket: each recv returns exactly one complete message —
+               framing can never desync mid-packet */
+            static uint8_t packet[65536 + 8];
+            ssize_t got = recv(control_fd, packet, sizeof(packet), 0);
             if (got == 0) break; /* ui exited */
-            if (got == 1) {
+            if (got >= 5) {
+                uint8_t opcode = packet[0];
+                uint32_t length = 0;
+                memcpy(&length, packet + 1, sizeof(length));
+                if ((size_t)got != 5 + length) continue; /* malformed — drop */
                 if (opcode == ISO_MSG_INPUT) {
-                    uint32_t length = 0;
-                    if (iso_read_full(control_fd, &length, sizeof(length)) == (ssize_t)sizeof(length) &&
-                        length != 0 && length <= 65536u) {
-                        uint8_t buffer[4096];
-                        while (length != 0) {
-                            size_t chunk = length < sizeof(buffer) ? length : sizeof(buffer);
-                            ssize_t part = iso_read_full(control_fd, buffer, chunk);
-                            if (part <= 0) break;
-                            ssize_t written = write(master, buffer, (size_t)part);
-                            (void)written;
-                            length -= (uint32_t)part;
-                        }
+                    if (length != 0) {
+                        ssize_t written = write(master, packet + 5, length);
+                        (void)written;
                     }
                 } else if (opcode == ISO_MSG_RESIZE) {
-                    IsoResizeMsg resize;
-                    if (iso_read_full(control_fd, &resize, sizeof(resize)) == (ssize_t)sizeof(resize) &&
-                        resize.columns != 0 && resize.columns <= ISO_LAYOUT_COLUMNS &&
-                        resize.rows != 0 && resize.rows <= ISO_LAYOUT_ROWS) {
-                        (void)term_resize(terminal, resize.columns, resize.rows);
-                        header->columns = resize.columns;
-                        header->rows = resize.rows;
-                        dirty = true;
+                    if (length == 4) {
+                        uint16_t resize_columns, resize_rows;
+                        memcpy(&resize_columns, packet + 5, 2);
+                        memcpy(&resize_rows, packet + 7, 2);
+                        if (resize_columns != 0 && resize_columns <= ISO_LAYOUT_COLUMNS &&
+                            resize_rows != 0 && resize_rows <= ISO_LAYOUT_ROWS) {
+                            (void)term_resize(terminal, resize_columns, resize_rows);
+                            header->columns = resize_columns;
+                            header->rows = resize_rows;
+                            dirty = true;
+                        }
                     }
                 }
             }
@@ -340,6 +340,8 @@ int main(int argc, char **argv)
             header->modify_key_ignore[category] = (uint8_t)term_modify_key_ignore(terminal, category);
             header->format_key_modes[category] = (uint8_t)term_format_key_mode(terminal, category);
         }
+        header->progress_state = (uint8_t)term_progress_state(terminal);
+        header->progress_value = (uint8_t)term_progress_value(terminal);
         header->modify_other_keys = (uint8_t)term_modify_other_keys(terminal);
         header->modify_other_keys_ignore = (uint8_t)term_modify_other_keys_ignore(terminal);
         header->format_other_keys = (uint8_t)term_format_other_keys(terminal);
@@ -398,9 +400,53 @@ int main(int argc, char **argv)
            so a full socket buffer must never block the parser: skipping a
            wakeup is safe because the ui treats readability as a hint and
            re-reads the seqlocked frame counter regardless */
-        uint8_t wake = ISO_MSG_WAKEUP;
-        ssize_t sent = send(control_fd, &wake, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+        /* framed messages: [u8 opcode][u32 len][payload]. the wakeup is a
+           zero-length frame — it stays a pure edge-trigger hint, so a full
+           socket buffer must never block the parser (MSG_DONTWAIT) */
+        uint8_t wake_frame[5] = {ISO_MSG_WAKEUP, 0, 0, 0, 0};
+        ssize_t sent = send(control_fd, wake_frame, sizeof(wake_frame), MSG_DONTWAIT | MSG_NOSIGNAL);
         (void)sent;
+
+        /* forward transient events the ui cannot derive from frame state */
+        uint32_t events = term_take_events(terminal);
+        if ((events & TERM_EVENT_BELL) != 0) {
+            uint8_t frame_out[5] = {ISO_MSG_EVENT_BELL, 0, 0, 0, 0};
+            (void)send(control_fd, frame_out, sizeof(frame_out), MSG_DONTWAIT | MSG_NOSIGNAL);
+        }
+        if ((events & TERM_EVENT_OUTPUT_OVERFLOW) != 0) {
+            uint8_t frame_out[5] = {ISO_MSG_EVENT_OVERFLOW, 0, 0, 0, 0};
+            (void)send(control_fd, frame_out, sizeof(frame_out), MSG_DONTWAIT | MSG_NOSIGNAL);
+        }
+        if ((events & TERM_EVENT_OSC52) != 0) {
+            size_t text_len = term_osc52_copy_text(terminal, NULL, 0);
+            size_t payload = text_len + 1;
+            if (payload <= 65535) {
+                uint8_t *frame_out = malloc(5 + payload);
+                if (frame_out != NULL) {
+                    frame_out[0] = ISO_MSG_EVENT_OSC52;
+                    uint32_t len32 = (uint32_t)payload;
+                    memcpy(frame_out + 1, &len32, 4);
+                    frame_out[5] = term_osc52_targets(terminal);
+                    (void)term_osc52_copy_text(terminal, (char *)frame_out + 6, text_len + 1);
+                    (void)send(control_fd, frame_out, 5 + payload, MSG_DONTWAIT | MSG_NOSIGNAL);
+                    free(frame_out);
+                }
+            }
+        }
+        if ((events & TERM_EVENT_NOTIFICATION) != 0) {
+            size_t text_len = term_notification_copy_text(terminal, NULL, 0);
+            if (text_len <= 65535) {
+                uint8_t *frame_out = malloc(5 + text_len + 1);
+                if (frame_out != NULL) {
+                    frame_out[0] = ISO_MSG_EVENT_NOTIFICATION;
+                    uint32_t len32 = (uint32_t)text_len;
+                    memcpy(frame_out + 1, &len32, 4);
+                    (void)term_notification_copy_text(terminal, (char *)frame_out + 5, text_len + 1);
+                    (void)send(control_fd, frame_out, 5 + text_len, MSG_DONTWAIT | MSG_NOSIGNAL);
+                    free(frame_out);
+                }
+            }
+        }
     }
 
     /* control channel closed or pty failed: the session is over — the
