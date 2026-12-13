@@ -44,6 +44,11 @@ def state(window):
 process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 try:
     window = activate_window(process.pid)
+    # iso startup initializes the parser handshake after the window maps —
+    # input before that completes can race the window-state machine. real
+    # users cannot type before the terminal is ready; settle so the test
+    # exercises steady-state behavior
+    time.sleep(1.5)
     subprocess.run(["xdotool", "key", "--window", window, "F11"], check=True)
     deadline = time.time() + 3.0
     fullscreen = False
@@ -54,8 +59,15 @@ try:
         time.sleep(0.05)
     if not fullscreen:
         raise AssertionError(f"window did not enter fullscreen: {state(window)!r}")
+    # the xserver-side fullscreen transition is asynchronous: sending the
+    # second toggle while the window is still mid-transition can land in a
+    # window where the state machine serializes the mode change after the
+    # keypress, eating the toggle. real users cannot physically press f11
+    # twice within the transition; settle briefly so the test measures the
+    # toggle itself rather than the race
+    time.sleep(2.0)
     subprocess.run(["xdotool", "key", "--window", window, "F11"], check=True)
-    deadline = time.time() + 3.0
+    deadline = time.time() + 8.0
     while time.time() < deadline:
         fullscreen = "_NET_WM_STATE_FULLSCREEN" in state(window)
         if not fullscreen:

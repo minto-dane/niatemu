@@ -2,7 +2,9 @@
 
 A small C17 terminal emulator project for Linux and FreeBSD, with a pure terminal core and replaceable SDL3 UI boundary.
 
-Current status: active development slice. The core includes alternate screen, scrollback, xterm-style modes, modifyOtherKeys/XTFMTKEYS key encoding, mouse/focus/bracketed-paste protocol state, true color, configurable tab stops, grapheme-cluster storage, East Asian width configuration, bounded OSC 8 hyperlink metadata, and a shaped pixman/fcft renderer. The UI supports configuration-file theme/font settings, visual bell, scrollback search/selection/clipboard, IME preedit display, and confirmed ctrl-click hyperlinks. This is not yet a complete xterm-compatible terminal.
+Current status: active development. Escape-sequence parsing runs in a dedicated [Fil-C](https://fil-c.org) memory-safe process (`niatemu-iso` + `niatemu-parser`), so malformed or hostile terminal output is handled by a component where memory corruption is structurally impossible rather than merely detected. The release build additionally stacks every compatible clang sanitizer — AddressSanitizer, the UBSan family, implicit-conversion checks, and the experimental TypeSanitizer — in no-recover mode, turning any residual memory error into immediate safe process death instead of exploitable corruption (x86-64 and aarch64; aarch64 uses the same ASan configuration plus PAC/BTI branch protection).
+
+The core includes alternate screen, scrollback, xterm-style modes, modifyOtherKeys/kitty key encoding, mouse/focus/bracketed-paste protocol state, true color, grapheme-cluster storage, East Asian width configuration, bounded OSC 8 hyperlinks, kitty/sixel images, and a shaped pixman/fcft renderer. The UI supports chrome-style tabs (drag to reorder, detach into a new window, merge between windows, reopen-closed-tab history), split panes, scrollback search/selection/clipboard, persistent history and session restore, IME preedit, Japanese localization, and crash-log capture with an in-terminal viewer.
 
 ## Screenshots
 
@@ -15,31 +17,15 @@ The UI localizes to Japanese automatically under a `ja` locale.
 
 ## Install
 
-### One line (Debian 13 / Ubuntu)
+### Direct .deb download (Debian 13 / Ubuntu 22.04+)
 
-```sh
-curl -fsSL https://minto-dane.github.io/niatemu/install.sh | sh
-```
-
-Registers the signed APT repository and installs niatemu through the system
-package manager — updates then arrive through `apt upgrade` like any other
-package.
-
-### Manual APT repository setup
-
-```
-curl -fsSL https://minto-dane.github.io/niatemu/niatemu-archive-key.asc \
-  | sudo gpg --dearmor -o /usr/share/keyrings/niatemu-archive-keyring.gpg
-echo "deb [arch=amd64 signed-by=/usr/share/keyrings/niatemu-archive-keyring.gpg] https://minto-dane.github.io/niatemu/ stable main" \
-  | sudo tee /etc/apt/sources.list.d/niatemu.list
-sudo apt update && sudo apt install niatemu
-```
-
-### Direct .deb download
-
-Download `niatemu_*_amd64.deb` from the
+Download `niatemu_*_amd64.deb` (x86-64) or `niatemu_*_arm64.deb` (aarch64) from the
 [latest release](https://github.com/minto-dane/niatemu/releases/latest), then
 `sudo apt install ./niatemu_*_amd64.deb`.
+
+The deb is self-contained: it bundles the SDL3/fcft/utf8proc shared libraries
+and the private Fil-C runtime the memory-safe parser needs, so no other
+packages beyond the system font/X11 stack are required.
 
 ### Any Linux — from source
 

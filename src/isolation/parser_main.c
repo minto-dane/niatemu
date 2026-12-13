@@ -292,8 +292,12 @@ int main(int argc, char **argv)
     config.columns = columns;
     config.rows = rows;
     config.scrollback_lines = ISO_SCROLLBACK_ROWS;
-    config.max_columns = columns;
-    config.max_rows = rows;
+    /* caps must match the production ceiling, not the initial size:
+       DECCOLM and friends resize the terminal from within the core, and
+       term_resize validates against these caps. backing store still starts
+       small and grows on demand, so the generous ceiling costs nothing */
+    config.max_columns = 2048;
+    config.max_rows = 1024;
     TermError error = TERM_ERROR_NONE;
     TermTerminal *terminal = term_new(&config, &error);
     if (terminal == NULL) {
@@ -435,6 +439,11 @@ int main(int argc, char **argv)
         __sync_synchronize();
         frame++;
         header->frame_counter = frame;
+        /* core-initiated resizes (DECCOLM 80/132, CSI 8) change the live
+           dimensions without any ui request — the header must always
+           reflect them so the client can size its window to match */
+        header->columns = term_columns(terminal);
+        header->rows = term_rows(terminal);
         /* offset zero is the absent-string sentinel for every consumer,
            so interning starts at byte 1 — otherwise the first string of a
            frame is indistinguishable from "no string" */

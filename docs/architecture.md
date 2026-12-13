@@ -2,15 +2,44 @@
 
 niatemu is a C17 terminal emulator built as a small verified core behind replaceable platform adapters.
 
+## Process architecture (shipping configuration)
+
+The shipped binary is `niatemu-iso`: escape-sequence parsing and all terminal
+state live in a dedicated **Fil-C memory-safe parser process** per tab
+(`niatemu-parser`, compiled with the filcc clang fork — memory errors are
+structurally impossible inside it, not merely detected). The UI process
+communicates with each parser over a seqpacket control channel plus a
+shared-memory frame protocol (`src/isolation/`): the parser publishes cell
+frames, scrollback, palette, title, cwd, mode bits and event flags; the UI
+renders them and forwards input/resize/initial-color messages back. Terminal
+responses (DA, DECRQM, color-scheme queries, kitty keyboard replies) are
+drained by the parser into the PTY master it owns. The monolithic
+`niatemu` binary (everything in one process) still exists as a build target
+and fallback but is no longer what the installer/deb ships.
+
+The release build stacks every mutually compatible clang-23 sanitizer in
+no-recover mode — ASan, the UBSan family, local-bounds, unsigned-shift-base,
+implicit-conversion and the experimental TypeSanitizer — on top of the
+pre-existing hardening (CFI, scudo/FORTIFY=3, cf-protection, stack-clash
+protection, zero-init). aarch64 uses the same ASan configuration plus
+`-mbranch-protection=standard` (PAC/BTI). Sanitizer runtimes are statically
+linked, so the deb needs no extra packages for them.
+
 ## Layers
 
-1. `src/core`: pure terminal semantics. No SDL, fontconfig, PTY, heap-owned external resources, or platform includes.
+1. `src/core`: pure terminal semantics. No SDL, fontconfig, PTY, heap-owned external resources, or platform includes. Compiled twice: once into the UI-addressable core library, once into the Fil-C parser.
 2. `src/render`: converts immutable core snapshots into pixman images and glyph-cache operations.
 3. `src/platform`: SDL3 windows/events and POSIX PTY integration. This is the only layer that may depend on platform APIs.
+4. `src/isolation`: the shared-memory frame protocol, the UI-side shim implementing the same `term_*` interface the monolith uses against live core state, and the Fil-C parser main loop.
 
 The UI is intentionally replaceable. Core code never exposes SDL types, pixman types, file descriptors, or UI concepts.
 
 ## Ownership and wakeup path
+
+In the isolated build the terminal state machine is owned by the parser
+process instead of the UI thread; the wakeup path below describes the
+monolith, and the iso UI replaces the shared terminal object with the shim
+while keeping the same single-owner rendering discipline.
 
 - The UI thread owns the terminal state machine, screen grid, scrollback, input encoding, and rendering decisions. There is no concurrent mutation of core state.
 - A single PTY reader thread performs blocking `poll(2)` wakeup on the PTY and copies bytes into a bounded single-producer/single-consumer ring buffer. It never parses terminal bytes or touches terminal state.

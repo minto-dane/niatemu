@@ -295,9 +295,18 @@ def run_dynamic_color_case(application: Path) -> None:
             subprocess.run(["xdotool", "windowactivate", "--sync", window],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             screenshot = root / "window.png"
-            subprocess.run(["import", "-window", window, str(screenshot)],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            cyan = scan_cyan_pixels(screenshot)
+            # iso frame publishing crosses a process boundary — the palette
+            # change lands a few frames after the shell writes it. poll with
+            # a deadline rather than screenshotting exactly once
+            cyan = 0
+            deadline = time.time() + 4.0
+            while time.time() < deadline:
+                subprocess.run(["import", "-window", window, str(screenshot)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                cyan = scan_cyan_pixels(screenshot)
+                if cyan >= 20:
+                    break
+                time.sleep(0.2)
             if cyan < 20:
                 raise AssertionError(f"dynamic palette color: expected cyan glyph pixels, found {cyan}")
         finally:
