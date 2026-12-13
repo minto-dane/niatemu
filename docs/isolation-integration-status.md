@@ -182,3 +182,15 @@ pass on per-frame scrollback republishing
   memory-safe parsing, matching the predicted +20MiB. the segment is
   sparse: untouched rows cost no rss, so the number grows with actual
   terminal content, not with the layout cap
+
+## debugging state: gui_scrollback_pager (2026-12-14, in progress)
+symptom: automated test fails with "pager process did not appear" but
+manual replication shows less running. export itself works (64-byte
+export file written). one reproduction showed "iso: client spawn failed"
+with NO memfd/socketpair/fork error printed — logically impossible
+unless the fprintf ordering or a path without logging; view-init logging
+added since. a later reproduction spawned the pager tab fine (2 parsers
+visible). machine is heavily polluted with stale instances — xdotool
+window targeting is unreliable. NEXT STEPS: clean all niatemu processes,
+rerun with fresh Xvfb, check whether fork or view-init logging fires.
+the retry window was raised to 5s for fil-c startup under load.
