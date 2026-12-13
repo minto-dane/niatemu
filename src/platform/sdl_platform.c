@@ -3,6 +3,9 @@
 #include "render/image_decode.h"
 #include "core/input.h"
 #include "core/term.h"
+#ifdef NIATEMU_ISOLATED
+#include "isolation/iso_term_shim.h"
+#endif
 #include "core/unicode.h"
 #include "platform/platform.h"
 #include "platform/pty_posix.h"
@@ -2091,9 +2094,20 @@ static bool terminal_session_create(TerminalSession *session, const TermConfig *
     if (effective_command == NULL && g_integration_command[0] != '\0') {
         effective_command = g_integration_command;
     }
+#ifdef NIATEMU_ISOLATED
+    /* the parser process owns the real pty — this session's pty struct is
+       a facade: master is the shim's input bridge, child is the parser
+       (its death is the session's death) */
+    (void)effective_command;
+    session->pty.master = iso_shim_input_fd(session->terminal);
+    session->pty.child = iso_shim_child_pid(session->terminal);
+    bool spawned = session->pty.master >= 0 && session->pty.child > 0;
+    (void)broker; (void)columns; (void)rows; (void)working_directory;
+#else
     bool spawned = effective_command != NULL
         ? session_broker_spawn_command(broker, &session->pty, columns, rows, working_directory, effective_command)
         : session_broker_spawn_cwd(broker, &session->pty, columns, rows, working_directory);
+#endif
     if (!spawned) {
         term_free(session->terminal);
         session->terminal = NULL;
@@ -5006,6 +5020,19 @@ int niatemu_platform_run(int argc, char **argv)
             fprintf(stderr, "failed to spawn shell on PTY\n");
         }
     }
+#ifdef NIATEMU_ISOLATED
+    /* parser process owns the real pty — replace the facade wholesale;
+       nothing above should have spawned a local shell in this build */
+    if (initial_spawned) {
+        posix_pty_close(&pty);
+    }
+    pty.master = iso_shim_input_fd(terminal);
+    pty.child = iso_shim_child_pid(terminal);
+    initial_spawned = pty.master >= 0 && pty.child > 0;
+    if (!initial_spawned) {
+        fprintf(stderr, "failed to spawn isolated parser process\n");
+    }
+#endif
     if (!initial_spawned) {
         term_renderer_free(renderer);
         term_free(terminal);

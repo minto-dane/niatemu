@@ -1,6 +1,13 @@
+#define _GNU_SOURCE
 #include <sys/prctl.h>
+#include <unistd.h>
+#include <stdio.h>
 #include "platform/platform.h"
 #include "platform/image_child.h"
+#ifdef NIATEMU_ISOLATED
+#include "isolation/iso_term_shim.h"
+#endif
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,5 +31,29 @@ int main(int argc, char **argv)
     if (getenv("NIATEMU_ANALYZE_MEMORY") == NULL) {
         prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     }
+#ifdef NIATEMU_ISOLATED
+    /* locate the memory-safe parser process before any session spawns:
+       NIATEMU_PARSER_PATH override first, then a sibling of this binary
+       (build tree), then the installed libexec path */
+    {
+        const char *override_path = getenv("NIATEMU_PARSER_PATH");
+        if (override_path != NULL) {
+            iso_shim_configure(override_path);
+        } else {
+            char exe_path[4096];
+            ssize_t length = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+            if (length > 0) {
+                exe_path[length] = 0;
+                char *slash = strrchr(exe_path, '/');
+                if (slash != NULL) {
+                    strcpy(slash + 1, "niatemu-parser");
+                    if (access(exe_path, X_OK) == 0) {
+                        iso_shim_configure(exe_path);
+                    }
+                }
+            }
+        }
+    }
+#endif
     return niatemu_platform_run(argc, argv);
 }

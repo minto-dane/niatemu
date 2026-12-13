@@ -12,16 +12,29 @@
 #include "core/term.h"
 #include <stdlib.h>
 #include <stdint.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <sys/types.h>
 #include <string.h>
 #include <stdio.h>
 
 /* the shim object masquerades as an opaque TermTerminal. ownership: one
    parser process + one shadow view per shim instance */
+typedef struct IsoInputBridge {
+    int ui_fd;        /* handed to the ui as PosixPty.master */
+    int pair_fd;      /* bridge side */
+    IsoClient *client;
+    pthread_t thread;
+    bool running;
+} IsoInputBridge;
+
+static bool iso_input_bridge_start(IsoInputBridge *bridge, IsoClient *client);
+
 typedef struct IsoShimTerminal {
     IsoClient client;
     IsoViewState view;
-    char *parser_path;
-    char *shell;
+    IsoInputBridge *bridge;
     bool spawned;
 } IsoShimTerminal;
 
@@ -76,6 +89,15 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
         if (error_out != NULL) *error_out = TERM_ERROR_ALLOCATION;
         return NULL;
     }
+    shim->bridge = calloc(1, sizeof(IsoInputBridge));
+    if (shim->bridge == NULL || !iso_input_bridge_start(shim->bridge, &shim->client)) {
+        free(shim->bridge);
+        iso_view_destroy(&shim->view);
+        iso_client_destroy(&shim->client);
+        free(shim);
+        if (error_out != NULL) *error_out = TERM_ERROR_ALLOCATION;
+        return NULL;
+    }
     (void)iso_view_refresh(&shim->view);
     shim->spawned = true;
     return (TermTerminal *)shim;
@@ -85,6 +107,12 @@ void term_free(TermTerminal *terminal)
 {
     if (terminal == NULL) return;
     IsoShimTerminal *shim = iso_shim(terminal);
+    if (shim->bridge != NULL) {
+        close(shim->bridge->ui_fd);
+        close(shim->bridge->pair_fd);
+        pthread_join(shim->bridge->thread, NULL);
+        free(shim->bridge);
+    }
     iso_view_destroy(&shim->view);
     iso_client_destroy(&shim->client);
     free(shim);
@@ -460,3 +488,68 @@ bool term_validate_invariants(const TermTerminal *terminal)
 #ifdef __clang__
 #pragma clang diagnostic pop
 #endif
+
+/* --- input bridge ---------------------------------------------------------
+   the ui's write path pushes encoded bytes into PosixPty.master. in the
+   isolated build the parser owns the real pty, so the shim hands out one
+   end of a socketpair and forwards everything arriving there into the
+   control channel as framed ISO_MSG_INPUT messages. a dedicated thread
+   per session — cheap, and keeps the ui's write path non-blocking
+   regardless of control-channel backpressure */
+
+
+static void *iso_input_bridge_main(void *opaque)
+{
+    IsoInputBridge *bridge = opaque;
+    uint8_t buffer[1024];
+    for (;;) {
+        ssize_t got = read(bridge->pair_fd, buffer, sizeof(buffer));
+        if (got <= 0) break;
+        if (!iso_client_input(bridge->client, buffer, (size_t)got)) break;
+    }
+    return NULL;
+}
+
+static bool iso_input_bridge_start(IsoInputBridge *bridge, IsoClient *client)
+{
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) return false;
+    bridge->ui_fd = pair[0];
+    bridge->pair_fd = pair[1];
+    bridge->client = client;
+    bridge->running = true;
+    if (pthread_create(&bridge->thread, NULL, iso_input_bridge_main, bridge) != 0) {
+        close(pair[0]);
+        close(pair[1]);
+        bridge->running = false;
+        return false;
+    }
+    return true;
+}
+
+/* exposed for the iso-build spawn wiring in sdl_platform: the fd to use
+   as a session's input sink. returns -1 when unavailable */
+int iso_shim_input_fd(void *terminal)
+{
+    if (terminal == NULL) return -1;
+    IsoShimTerminal *shim = (IsoShimTerminal *)terminal;
+    return shim->bridge != NULL ? shim->bridge->ui_fd : -1;
+}
+
+/* frame-counter accessor for the ui pump loop: increases whenever the
+   parser published something new — the iso build's readability analog */
+int iso_shim_poll_fd(void *terminal)
+{
+    if (terminal == NULL) return -1;
+    IsoShimTerminal *shim = (IsoShimTerminal *)terminal;
+    return iso_client_poll_fd(&shim->client);
+}
+
+/* parser pid accessor: in the isolated build this is the session's
+   child-death token — when the parser dies the session is over */
+pid_t iso_shim_child_pid(void *terminal)
+{
+    if (terminal == NULL) return -1;
+    IsoShimTerminal *shim = (IsoShimTerminal *)terminal;
+    return shim->client.child;
+}
