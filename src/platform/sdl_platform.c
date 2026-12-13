@@ -5766,6 +5766,13 @@ int niatemu_platform_run(int argc, char **argv)
     int divider_drag_node = -1;
     int tab_drag_pane = -1;
     int tab_drag_start_cell = -1;
+    /* horizontal offset of the grab point inside the dragged tab, in
+       logical strip pixels: the reorder math must evaluate where the TAB
+       is, not where the pointer is — without it, grabbing a tab anywhere
+       right of its center reorders the tab on the first motion event even
+       though the pointer never moved, which is what scrambled the strip
+       on plain tear-off drags */
+    float tab_drag_grab_dx = 0.0f;
     /* close buttons fire on release, not press — and only when the release
        lands on the same button, so a press can still be cancelled by
        dragging away, exactly like browser tabs */
@@ -7253,6 +7260,12 @@ int niatemu_platform_run(int argc, char **argv)
                     if (hit_pane >= 0 && event.button.button == SDL_BUTTON_LEFT) {
                         tab_drag_pane = hit_pane;
                         tab_drag_start_cell = (int)(mouse_x / (float)mouse_cell_w);
+                        unsigned grab_tab = active_tab_index(sessions, (unsigned)hit_pane);
+                        if (g_tab_logical_valid && grab_tab < PTY_HUB_MAX_SESSIONS) {
+                            tab_drag_grab_dx = mouse_x - (float)g_tab_logical_x[grab_tab];
+                        } else {
+                            tab_drag_grab_dx = 0.0f;
+                        }
                         /* capture keeps motion events flowing (in window-local
                            coordinates, even negative or beyond the frame) when
                            the drag leaves the window — required both for the
@@ -7621,8 +7634,19 @@ int niatemu_platform_run(int argc, char **argv)
                        and broke down completely on variable-width titles,
                        moving the wrong number of positions (or tabs other
                        than the dragged one) and scrambling the strip */
-                    if (g_tab_logical_valid) {
+                    /* reordering is a strip-local gesture: once the drag
+                       leaves the strip band for a tear-off (or the pointer
+                       exits the window horizontally), the tab order must
+                       freeze exactly where it is — chrome behaves the same.
+                       evaluating positions against centers while dragging
+                       straight down scrambled the order for no benefit */
+                    if (g_tab_logical_valid && !out_now) {
                         unsigned dragged_tab = active_tab_index(sessions, (unsigned)tab_drag_pane);
+                        float dragged_w = (float)g_tab_logical_w[dragged_tab];
+                        /* the dragged tab follows the pointer preserving the
+                           grab offset, so its center is displaced from the
+                           pointer by (width/2 - grab_dx) */
+                        float dragged_center = event.motion.x - tab_drag_grab_dx + dragged_w / 2.0f;
                         int cur_pos = 0;
                         int des_pos = 0;
                         bool before_dragged = true;
@@ -7631,7 +7655,7 @@ int niatemu_platform_run(int argc, char **argv)
                             if (ti == dragged_tab) { before_dragged = false; continue; }
                             if (before_dragged) cur_pos++;
                             float center = (float)g_tab_logical_x[ti] + (float)g_tab_logical_w[ti] / 2.0f;
-                            if (event.motion.x > center) des_pos++;
+                            if (dragged_center > center) des_pos++;
                         }
                         /* cur_pos counts non-dragged tabs before the dragged
                            one: its insertion position among the others */
