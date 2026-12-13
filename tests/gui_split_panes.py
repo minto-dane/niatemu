@@ -10,6 +10,12 @@ from pathlib import Path
 # session-restore state cannot leak between tests and multiply windows
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="niatemu-test-")
 os.environ["XDG_STATE_HOME"] = tempfile.mkdtemp(prefix="niatemu-test-state-")
+# runtime dir isolation: the control socket lives in XDG_RUNTIME_DIR/niatemu
+# (falling back to the shared /tmp/niatemu-<uid>), and a stale socket from a
+# killed instance makes control commands silently reach the wrong process
+_runtime = tempfile.mkdtemp(prefix="niatemu-test-runtime-")
+os.chmod(_runtime, 0o700)
+os.environ["XDG_RUNTIME_DIR"] = _runtime
 
 
 application = Path(sys.argv[1]).resolve()
