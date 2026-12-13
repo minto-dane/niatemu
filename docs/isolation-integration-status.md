@@ -1,0 +1,60 @@
+# parser isolation — integration status (working document)
+
+## done and verified
+- fil-c parser process (`niatemu-parser`) builds via meson custom_target
+  with /opt/fil/bin/filcc; utf8proc vendored in third_party/utf8proc
+- iso protocol v1: seqlock frames, string region, control channel
+  (input/resize/wakeup), framing hardened with iso_read_full,
+  non-blocking edge-trigger wakeup + client drain
+- keyboard encoding state replica in IsoHeader (kitty flags, per-category
+  arrays 0..7 excl 5, modifyOtherKeys triple) — key encoding stays
+  client-side by design (output generation, not input parsing)
+- renderer decoupled: TermCellView provider interface, termcore wrapped,
+  iso shadow provider (iso_view_*) converting frames to TermCell arrays;
+  verified bit-identical rendering through both paths
+- end-to-end verified: prompt renders, input round-trips (echo output
+  visible in frames)
+
+## chosen integration architecture (link-time shim)
+implement `src/isolation/iso_term_shim.c`: the ~60 public termcore API
+functions sdl_platform/workspace/render actually use (full list below),
+backed by IsoClient + IsoViewState instead of a live TermTerminal.
+compile a separate `niatemu-iso` binary from the SAME sdl_platform.c
+sources — zero refactoring of 476 call sites, zero cost to legacy path.
+long-term this becomes the only binary once feature parity is reached.
+
+### shim semantics mapping
+- term_utf8_feed → no-op (parser owns feeding)
+- term_take_output → empty (parser writes responses to pty itself)
+- term_resize → iso_client_resize
+- term_modes/cursor/palette/title/keyboard state → iso header fields
+- term_view_cell_at/term_scrollback_cell_at → iso shadow (scrollback
+  needs protocol extension: publish scrollback ring rows in shm)
+- term_cell_grapheme → iso_view_grapheme
+- input encoding functions (term_encode_*) → link the real input.c —
+  they are pure functions, no shim needed
+- images/sixel/prompt-marks/osc52/notifications → protocol extensions
+  required; initially return empty/none (feature-degraded isolated mode)
+
+### required protocol extensions (ordered)
+1. scrollback ring in shm (rows already reserved in segment size)
+2. hyperlink table export (string region) for osc8 tooltips/open
+3. osc52 copy events + notification text + progress state in header
+4. image placements are the hard one — sixel/png pixel data cannot
+   cross shm as pointers; needs a pixel region + placement table
+5. prompt marks for command navigation/copy-output
+
+### spawn/wiring points in sdl_platform.c
+- TerminalSession creation: in iso build, spawn niatemu-parser instead
+  of posix_pty+term_new; PosixPty becomes a control-channel facade
+  (write_bytes → iso_client_input)
+- key encoding reads modes via shim accessors — unchanged code
+- resize plumbing already flows through term_resize → shim converts
+
+## known open design items
+- resize-larger beyond spawn geometry: segment is fixed-size at spawn;
+  either over-allocate max geometry (memory cost) or respawn protocol
+- scrollback viewing needs shim-side logical row mapping replicated
+  (logical_row_for_view etc. depend on scrollback structure)
+- parser seccomp confinement not yet implemented (threat model requires)
+- parser panic policy: tab must die visibly, not silently freeze
