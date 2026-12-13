@@ -36,6 +36,7 @@ bool iso_client_read_frame(IsoClient *client, IsoCell *out, size_t cell_capacity
 
 /* resolve a string-region offset within the segment. the pointer is valid
    until the next frame is published — copy out if needed longer */
+uint32_t iso_utf8_decode(const char *bytes, size_t length, size_t *consumed);
 const char *iso_client_string(IsoClient *client, uint32_t offset);
 
 /* send input bytes toward the shell */

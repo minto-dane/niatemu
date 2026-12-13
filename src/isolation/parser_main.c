@@ -216,6 +216,12 @@ static const TermCell *iso_visible_row_at(const TermTerminal *terminal, uint16_t
     return term_cell_at(terminal, row, column);
 }
 
+static const TermCell *iso_scrollback_row_at(const TermTerminal *terminal, uint16_t row, uint16_t column, uint16_t scroll_offset)
+{
+    (void)scroll_offset;
+    return term_scrollback_cell_at(terminal, row, column);
+}
+
 int main(int argc, char **argv)
 {
     /* arguments: control socket fd, shm fd, columns, rows, shell path */
@@ -418,23 +424,8 @@ int main(int argc, char **argv)
         IsoCell *scrollback = (IsoCell *)(base + ISO_SCROLLBACK_OFF);
         uint16_t scrollback_count = term_scrollback_count(terminal);
         for (uint16_t line = 0; line < scrollback_count && line < ISO_SCROLLBACK_ROWS; line++) {
-            IsoCell *target_row = scrollback + (size_t)line * ISO_LAYOUT_COLUMNS;
-            for (uint16_t column = 0; column < columns; column++) {
-                const TermCell *cell = term_scrollback_cell_at(terminal, line, column);
-                IsoCell *target = &target_row[column];
-                if (cell == NULL) {
-                    memset(target, 0, sizeof(*target));
-                    continue;
-                }
-                target->scalar = cell->scalar;
-                target->width = cell->width;
-                target->continuation = cell->continuation ? 1u : 0u;
-                target->attrs = cell->attrs;
-                target->foreground = cell->foreground;
-                target->background = cell->background;
-                target->grapheme_off = 0;
-                target->hyperlink_off = 0;
-            }
+            iso_write_row(base, header, scrollback + (size_t)line * ISO_LAYOUT_COLUMNS, terminal,
+                          iso_scrollback_row_at, line, columns, 0);
         }
         IsoPlacement *placements = (IsoPlacement *)(base + ISO_PLACEMENTS_OFF);
         size_t placement_count = term_image_placement_count(terminal);

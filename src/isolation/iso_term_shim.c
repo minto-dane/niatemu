@@ -248,10 +248,50 @@ const TermCell *term_cell_at(const TermTerminal *terminal, uint16_t row, uint16_
     return term_view_cell_at(terminal, row, column, 0);
 }
 
+/* resolve one scrollback cell's iso record: the line cache is contiguous
+   with the ring row it was converted from */
+static const IsoCell *iso_shim_scrollback_iso(IsoShimTerminal *shim, const TermCell *cell)
+{
+    if (shim->scrollback_line_index < 0) return NULL;
+    if (cell < shim->scrollback_line || cell >= shim->scrollback_line + ISO_LAYOUT_COLUMNS) return NULL;
+    if (shim->client.base == NULL || shim->client.base == MAP_FAILED) return NULL;
+    size_t column = (size_t)(cell - shim->scrollback_line);
+    const IsoCell *row = (const IsoCell *)(shim->client.base + ISO_SCROLLBACK_OFF)
+        + (size_t)shim->scrollback_line_index * ISO_LAYOUT_COLUMNS;
+    return &row[column];
+}
+
 size_t term_cell_grapheme(const TermTerminal *terminal, const TermCell *cell, uint32_t *scalars_out, size_t capacity)
 {
     if (terminal == NULL || cell == NULL) return 0;
     IsoShimTerminal *shim = ISO_CACHE(terminal);
+    /* scrollback cells: resolve through the ring row — the parser interns
+       multi-scalar sequences there exactly like the visible region */
+    const IsoCell *iso = iso_shim_scrollback_iso(shim, cell);
+    if (iso != NULL) {
+        if (iso->grapheme_off == 0u || capacity == 0) {
+            if (capacity != 0) scalars_out[0] = cell->scalar;
+            return capacity != 0 ? 1 : 0;
+        }
+        const char *text = iso_client_string(&shim->client, iso->grapheme_off);
+        if (text == NULL) {
+            scalars_out[0] = cell->scalar;
+            return 1;
+        }
+        size_t count = 0;
+        size_t remaining = ISO_STRING_REGION_BYTES - iso->grapheme_off;
+        const char *p = text;
+        while (count < capacity && remaining > 0 && *p != '\0') {
+            size_t consumed = 0;
+            uint32_t scalar = iso_utf8_decode(p, remaining, &consumed);
+            if (consumed == 0) break;
+            scalars_out[count++] = scalar;
+            p += consumed;
+            remaining -= consumed;
+        }
+        if (count == 0) { scalars_out[0] = cell->scalar; return 1; }
+        return count;
+    }
     return iso_view_grapheme(&shim->view, cell, scalars_out, capacity);
 }
 
@@ -265,6 +305,11 @@ const char *term_cell_hyperlink(const TermTerminal *terminal, const TermCell *ce
        scrolled away */
     IsoShimTerminal *shim = ISO_CACHE(terminal);
     if (cell == NULL) return NULL;
+    const IsoCell *iso = iso_shim_scrollback_iso(shim, cell);
+    if (iso != NULL) {
+        if (iso->hyperlink_off == 0u) return NULL;
+        return iso_client_string(&shim->client, iso->hyperlink_off);
+    }
     const IsoViewState *state = &shim->view;
     if (cell < state->shadow) return NULL;
     size_t index = (size_t)(cell - state->shadow);

@@ -245,7 +245,7 @@ void iso_client_destroy(IsoClient *client)
 /* decode the next utf8 scalar strictly — never advances past end, treats
    malformed input as end-of-string. the utf8 came from the parser process
    over shared memory and is untrusted input even in the ui process. */
-static uint32_t iso_utf8_decode(const char *bytes, size_t length, size_t *consumed)
+uint32_t iso_utf8_decode(const char *bytes, size_t length, size_t *consumed)
 {
     if (length == 0) { *consumed = 0; return 0; }
     const uint8_t *u = (const uint8_t *)bytes;
