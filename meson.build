@@ -122,7 +122,9 @@ if runtime_checks != 'none' and get_option('b_sanitize') == 'none'
     # keeps classic asan. the shadow-memory families are mutually
     # exclusive, so this is the optimum per architecture, not a compromise.
     cpu = host_machine.cpu_family()
-    mem_san = cpu == 'aarch64' ? 'hwaddress' : 'address'
+    # user decision: asan everywhere — its deterministic redzone detection
+    # beats hwasan's probabilistic tags even at the higher memory cost
+    mem_san = 'address'
     rc_args = cc.get_supported_arguments([
       '-fsanitize=' + mem_san + ',undefined,local-bounds,unsigned-shift-base,implicit-conversion,type',
       '-fno-sanitize-recover=all',

@@ -3182,8 +3182,14 @@ static bool adopt_migrated_tab(TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
         snprintf(session->fallback_working_directory,
                  sizeof(session->fallback_working_directory), "%s", working_directory);
     }
-    session->ui.previous_scrollback_count = term_scrollback_count(terminal);
-    session->ui.previous_scrollback_epoch = term_scrollback_epoch(terminal);
+    /* zero, not current: in the isolated build the parser starts producing
+       output before the ui finishes wiring the session, so initializing
+       from current values would permanently skip everything already
+       pushed. starting at zero makes the first frame export the entire
+       pre-existing scrollback, which is exactly what the persistent
+       history semantics want */
+    session->ui.previous_scrollback_count = 0;
+    session->ui.previous_scrollback_epoch = 0;
     tabs[tab_slot].active = true;
     split_layout_init(&tabs[tab_slot].layout, (int)slot);
     if (title[0] != '\0') {
@@ -5548,8 +5554,10 @@ int niatemu_platform_run(int argc, char **argv)
     sessions[0].terminal = terminal;
     sessions[0].pty = pty;
     sessions[0].hub_slot = initial_hub_slot;
-    sessions[0].ui.previous_scrollback_count = term_scrollback_count(terminal);
-    sessions[0].ui.previous_scrollback_epoch = term_scrollback_epoch(terminal);
+    /* zero, not current — see terminal_session_create: anything pushed
+       before tracking starts must still reach the persistent history */
+    sessions[0].ui.previous_scrollback_count = 0;
+    sessions[0].ui.previous_scrollback_epoch = 0;
     snprintf(sessions[0].fallback_working_directory, sizeof(sessions[0].fallback_working_directory),
              "%s", initial_working_directory);
 #ifdef NIATEMU_ISOLATED
