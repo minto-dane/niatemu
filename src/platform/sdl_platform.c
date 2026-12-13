@@ -1234,8 +1234,19 @@ static void read_hub_stream(TerminalSession *session, PtyHub *hub)
     uint8_t input[8192];
     size_t length;
     while ((length = pty_hub_read(hub, (unsigned)session->hub_slot, input, sizeof(input))) != 0) {
+#ifdef NIATEMU_ISOLATED
+        /* in the isolated build the hub bytes are pure wakeup hints — the
+           parser owns the terminal state machine, so there is nothing to
+           feed. forwarding them would replay noise into the parser and
+           retrigger wakeups: an infinite feedback loop that also corrupts
+           terminal state */
+        (void)input;
+        (void)length;
+        break;
+#else
         term_write(session->terminal, input, length);
         forward_terminal_responses(session->terminal, &session->pty);
+#endif
     }
 }
 

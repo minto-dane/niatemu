@@ -254,9 +254,9 @@ bool term_resize(TermTerminal *terminal, uint16_t columns, uint16_t rows)
 static void iso_refresh_if_needed(IsoShimTerminal *shim)
 {
     /* cheap: the frame copy only happens when the frame counter advanced —
-       iso_view_refresh internally re-reads the seqlock each time. draining
-       wakeup bytes keeps the control channel healthy */
-    iso_client_drain(&shim->client);
+       iso_view_refresh internally re-reads the seqlock each time. the
+       control channel is exclusively owned by the multiplexer thread —
+       reading it here would steal event packets from the demultiplexer */
     (void)iso_view_refresh(&shim->view);
 }
 
@@ -1128,6 +1128,8 @@ static void *iso_mux_main(void *opaque)
             if ((pair_revents & (POLLIN | POLLHUP)) != 0) {
                 ssize_t got = read(bridge->pair_fd, buffer, sizeof(buffer));
                 if (got > 0) {
+                    static unsigned fwd = 0;
+                    if (fwd < 40) { fwd++; fprintf(stderr, "muxfwd %zd %02x\n", got, buffer[0]); }
                     (void)iso_client_input(bridge->client, buffer, (size_t)got);
                 }
             }
