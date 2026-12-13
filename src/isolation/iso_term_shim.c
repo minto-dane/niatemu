@@ -247,8 +247,21 @@ size_t term_cell_grapheme(const TermTerminal *terminal, const TermCell *cell, ui
 
 const char *term_cell_hyperlink(const TermTerminal *terminal, const TermCell *cell)
 {
-    (void)terminal; (void)cell;
-    return NULL; /* hyperlink table export is a protocol extension */
+    /* visible cells: the parser already publishes each cell's hyperlink as
+       an interned string — resolve through the same shadow/raw index pairing
+       the grapheme provider uses. scrollback cells carry no hyperlink data
+       yet (ring rows are published without string offsets) — a documented
+       protocol gap, not silent corruption: links simply don't resolve when
+       scrolled away */
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    if (cell == NULL) return NULL;
+    const IsoViewState *state = &shim->view;
+    if (cell < state->shadow) return NULL;
+    size_t index = (size_t)(cell - state->shadow);
+    if (index >= (size_t)state->columns * state->rows) return NULL;
+    uint32_t off = state->raw[index].hyperlink_off;
+    if (off == 0u) return NULL;
+    return iso_client_string(state->client, off);
 }
 
 uint32_t term_take_events(TermTerminal *terminal)
@@ -284,9 +297,28 @@ size_t term_notification_copy_text(const TermTerminal *terminal, char *destinati
 }
 size_t term_working_directory_copy(const TermTerminal *terminal, char *destination, size_t capacity)
 {
-    (void)terminal;
-    if (capacity != 0 && destination != NULL) destination[0] = '\0';
-    return 0;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    if (shim == NULL || shim->view.client == NULL || shim->view.client->base == NULL) {
+        if (capacity != 0 && destination != NULL) destination[0] = '\0';
+        return 0;
+    }
+    const IsoHeader *header = (const IsoHeader *)shim->view.client->base;
+    if (header->magic != ISO_MAGIC || header->working_directory_off == 0) {
+        if (capacity != 0 && destination != NULL) destination[0] = '\0';
+        return 0;
+    }
+    const char *text = iso_client_string(shim->view.client, header->working_directory_off);
+    if (text == NULL) {
+        if (capacity != 0 && destination != NULL) destination[0] = '\0';
+        return 0;
+    }
+    size_t length = strnlen(text, 4096);
+    if (destination != NULL && capacity != 0) {
+        size_t copy = length < capacity - 1 ? length : capacity - 1;
+        memcpy(destination, text, copy);
+        destination[copy] = '\0';
+    }
+    return length;
 }
 size_t term_osc52_copy_text(const TermTerminal *terminal, char *destination, size_t capacity)
 {

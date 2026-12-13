@@ -340,6 +340,10 @@ int main(int argc, char **argv)
             header->modify_key_ignore[category] = (uint8_t)term_modify_key_ignore(terminal, category);
             header->format_key_modes[category] = (uint8_t)term_format_key_mode(terminal, category);
         }
+        char cwd_buf[4096];
+        size_t cwd_len = term_working_directory_copy(terminal, cwd_buf, sizeof(cwd_buf));
+        header->working_directory_off = cwd_len != 0 && cwd_len < sizeof(cwd_buf)
+            ? iso_string_push(base, header, cwd_buf, cwd_len) : 0;
         header->progress_state = (uint8_t)term_progress_state(terminal);
         header->progress_value = (uint8_t)term_progress_value(terminal);
         header->modify_other_keys = (uint8_t)term_modify_other_keys(terminal);
