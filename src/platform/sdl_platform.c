@@ -4990,7 +4990,16 @@ int niatemu_platform_run(int argc, char **argv)
 
     FILE *history_file = NULL;
     if (ui_config.history_file[0] != '\0') {
-        history_file = fopen(ui_config.history_file, "ae");
+        /* command history holds everything the user ever ran — never follow
+           symlinks (a planted link in a shared or restored directory must not
+           redirect the append into an attacker-chosen file) and never leave
+           permissions to the umask lottery */
+        int history_fd = open(ui_config.history_file, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (history_fd >= 0) {
+            (void)fchmod(history_fd, 0600);
+            history_file = fdopen(history_fd, "ae");
+            if (history_file == NULL) close(history_fd);
+        }
         if (history_file == NULL) {
             fprintf(stderr, "failed to open history file '%s'; history disabled\n", ui_config.history_file);
         }
@@ -4998,7 +5007,7 @@ int niatemu_platform_run(int argc, char **argv)
 
     int scrollback_export_fd = -1;
     if (ui_config.scrollback_export_file[0] != '\0') {
-        scrollback_export_fd = open(ui_config.scrollback_export_file, O_RDWR | O_CREAT | O_TRUNC, 0600);
+        scrollback_export_fd = open(ui_config.scrollback_export_file, O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
         if (scrollback_export_fd >= 0) (void)fcntl(scrollback_export_fd, F_SETFD, FD_CLOEXEC);
         else fprintf(stderr, "failed to open scrollback export file '%s'; export disabled\n", ui_config.scrollback_export_file);
     }

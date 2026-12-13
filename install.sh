@@ -5,6 +5,20 @@
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PREFIX="${NIATEMU_PREFIX:-$HOME/.local}"
+# the prefix is embedded into generated shell code and the desktop file —
+# refuse characters that would break quoting or inject into either
+case "$PREFIX" in
+    *'"'*|*"'"*|*'$'*|*'`'*|*'\'*|*'&'*|*';'*|*'|'*|*'('*|*')'*|*" "*)
+        echo "NIATEMU_PREFIX contains characters unsafe for generated scripts: $PREFIX" >&2
+        exit 1
+        ;;
+esac
+# control characters (tab, newline) are equally unsafe but cannot appear in
+# a shell case pattern — test them separately
+if printf '%s' "$PREFIX" | grep -q '[[:cntrl:]]'; then
+    echo "NIATEMU_PREFIX contains control characters" >&2
+    exit 1
+fi
 
 need_cmd() { command -v "$1" >/dev/null 2>&1; }
 
@@ -23,16 +37,30 @@ install_build_deps() {
             echo "please install: $PKGS" >&2
         fi
     elif need_cmd dnf; then
-        sudo dnf install -y clang cmake meson ninja-build pkg-config wget \
-            freetype-devel fontconfig-devel pixman-devel harfbuzz-devel \
-            libutf8proc-devel libX11-devel libXext-devel libXcursor-devel \
-            libXi-devel libXrandr-devel libXss-devel libxkbcommon-devel \
-            wayland-devel mesa-libEGL-devel ibus-devel dbus-devel || true
+        DPKGS="clang cmake meson ninja-build pkg-config wget \
+               freetype-devel fontconfig-devel pixman-devel harfbuzz-devel \
+               libutf8proc-devel libX11-devel libXext-devel libXcursor-devel \
+               libXi-devel libXrandr-devel libXss-devel libxkbcommon-devel \
+               wayland-devel mesa-libEGL-devel ibus-devel dbus-devel"
+        if [ "$(id -u)" = 0 ]; then
+            dnf install -y $DPKGS || true
+        elif need_cmd sudo; then
+            sudo dnf install -y $DPKGS || true
+        else
+            echo "please install: $DPKGS" >&2
+        fi
     elif need_cmd pacman; then
-        sudo pacman -S --needed --noconfirm base-devel clang cmake meson ninja \
-            pkg-config wget freetype2 fontconfig pixman harfbuzz libutf8proc \
-            libx11 libxext libxcursor libxi libxrandr libxss libxkbcommon \
-            wayland mesa ibus dbus || true
+        PPKGS="base-devel clang cmake meson ninja \
+               pkg-config wget freetype2 fontconfig pixman harfbuzz libutf8proc \
+               libx11 libxext libxcursor libxi libxrandr libxss libxkbcommon \
+               wayland mesa ibus dbus"
+        if [ "$(id -u)" = 0 ]; then
+            pacman -S --needed --noconfirm $PPKGS || true
+        elif need_cmd sudo; then
+            sudo pacman -S --needed --noconfirm $PPKGS || true
+        else
+            echo "please install: $PPKGS" >&2
+        fi
     fi
 }
 

@@ -498,7 +498,17 @@ bool ui_config_load_file(UiConfig *config, const char *path)
             else if (strcmp(value, "disabled") == 0) parsed.remote_control = false;
             else valid = false;
         } else if (strcmp(key, "quake") == 0) {
-            config->quake_mode = strcmp(value, "enabled") == 0 || strcmp(value, "true") == 0 || strcmp(value, "1") == 0;
+            /* parse into the staging struct like every other key: writing
+               the live config mid-parse breaks the atomicity guarantee —
+               a file with a valid quake line followed by garbage would
+               apply the quake change even though the file is rejected */
+            if (strcmp(value, "enabled") == 0 || strcmp(value, "true") == 0 || strcmp(value, "1") == 0) {
+                parsed.quake_mode = true;
+            } else if (strcmp(value, "disabled") == 0 || strcmp(value, "false") == 0 || strcmp(value, "0") == 0) {
+                parsed.quake_mode = false;
+            } else {
+                valid = false;
+            }
         } else if (strcmp(key, "opacity") == 0) {
             char *end = NULL;
             float opacity = strtof(value, &end);

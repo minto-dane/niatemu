@@ -5,8 +5,21 @@ DEPS="$ROOT/.deps"
 SRC="$DEPS/src"
 mkdir -p "$SRC"
 
+SDL3_SHA256=60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
+FCFT_SHA256=b0c0f4a599f43723736c8565b8b84337c4195077f07f1bb8bb3252bb13a2306a
+
+verify_sha256() {
+    # pinned at first fetch from the tarballs that built the audited tree;
+    # updating a dependency means updating its pin deliberately
+    echo "$2  $1" | sha256sum -c - >/dev/null 2>&1
+}
+
 if [ ! -f "$SRC/SDL3-3.4.22.tar.gz" ]; then
     wget -q https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz -O "$SRC/SDL3-3.4.22.tar.gz"
+fi
+if ! verify_sha256 "$SRC/SDL3-3.4.22.tar.gz" "$SDL3_SHA256"; then
+    echo "SDL3 tarball hash mismatch — refusing to build from unverified source" >&2
+    exit 1
 fi
 if [ ! -d "$SRC/SDL3-3.4.22" ]; then
     mkdir -p "$SRC/SDL3-3.4.22"
@@ -31,12 +44,16 @@ cmake -S "$SRC/SDL3-3.4.22" -B "$DEPS/sdl3-build" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$DEPS/sdl3" \
     -DSDL_AUDIO=OFF -DSDL_CAMERA=OFF -DSDL_HAPTIC=OFF -DSDL_JOYSTICK=OFF \
-    -DSDL_OPENGL=ON -DSDL_OPENGLES=ON -DSDL_SENSOR=OFF -DSDL_VULKAN=OFF
+    -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_SENSOR=OFF -DSDL_VULKAN=OFF
 cmake --build "$DEPS/sdl3-build" --parallel
 cmake --install "$DEPS/sdl3-build"
 
 if [ ! -f "$SRC/fcft-3.3.3.tar.gz" ]; then
     wget -q https://codeberg.org/dnkl/fcft/archive/3.3.3.tar.gz -O "$SRC/fcft-3.3.3.tar.gz"
+fi
+if ! verify_sha256 "$SRC/fcft-3.3.3.tar.gz" "$FCFT_SHA256"; then
+    echo "fcft tarball hash mismatch — refusing to build from unverified source" >&2
+    exit 1
 fi
 if [ ! -d "$SRC/fcft" ]; then
     mkdir -p "$SRC/fcft"
@@ -47,6 +64,7 @@ if ! grep -q fcft_set_memory_face_loader "$SRC/fcft/fcft/fcft.h"; then
 fi
 meson setup "$DEPS/fcft-build" "$SRC/fcft" \
     --prefix="$DEPS/fcft-shaped" \
+    --buildtype=release \
     -Dsvg-backend=none -Ddocs=disabled \
     -Dgrapheme-shaping=enabled -Drun-shaping=enabled -Dexamples=false \
     --reconfigure
