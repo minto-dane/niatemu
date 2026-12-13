@@ -3857,19 +3857,28 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     {
         int clear_w = term_renderer_pixel_width(renderer);
         int clear_h = term_renderer_pixel_height(renderer);
-        int pad_x2 = (int)(2u * g_pad_x);
-        int pad_y2 = (int)(2u * g_pad_y);
-        term_renderer_blend_chrome(renderer, 0, 0, clear_w, strip_h + pad_y2,
+        /* the clear bands must cover exactly the non-grid pixels: the strip
+           plus the per-side padding. the grid starts at (g_pad_x,
+           strip_h + g_pad_y) — a band wider than the padding eats into the
+           outermost cells every frame, erasing glyph edges of any row that
+           is not redrawn this frame (which is most rows — that is the point
+           of damage-tracked presentation). an earlier revision doubled the
+           per-side padding here and clipped every first-column glyph. */
+        int pad_x = (int)g_pad_x;
+        int pad_y = (int)g_pad_y;
+        int grid_bottom = strip_h + pad_y + (int)content_rows * cell_height;
+        if (grid_bottom > clear_h) grid_bottom = clear_h;
+        term_renderer_blend_chrome(renderer, 0, 0, clear_w, strip_h + pad_y,
                                    background[0], background[1], background[2], 255);
         /* the side bands span the full height but are narrow, and narrow
            writes are excluded from page re-stamping (see the reclaimer), so
            this costs a few thin strips of damage per frame without starving
            the reclaim of interior pages. */
-        term_renderer_blend_chrome(renderer, 0, clear_h - pad_y2, clear_w, pad_y2,
+        term_renderer_blend_chrome(renderer, 0, grid_bottom, clear_w, clear_h - grid_bottom,
                                    background[0], background[1], background[2], 255);
-        term_renderer_blend_chrome(renderer, 0, 0, pad_x2, clear_h,
+        term_renderer_blend_chrome(renderer, 0, 0, pad_x, clear_h,
                                    background[0], background[1], background[2], 255);
-        term_renderer_blend_chrome(renderer, clear_w - pad_x2, 0, pad_x2, clear_h,
+        term_renderer_blend_chrome(renderer, clear_w - pad_x, 0, pad_x, clear_h,
                                    background[0], background[1], background[2], 255);
     }
     for (unsigned index = 0; index < count; index++) {
