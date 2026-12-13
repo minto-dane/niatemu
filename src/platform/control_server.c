@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -225,19 +226,16 @@ static void sweep_stale_sockets(const char *directory)
             strcmp(name + length - 5, ".sock") != 0) continue;
         int length_needed = snprintf(path, sizeof(path), "%s/%s", directory, name);
         if (length_needed < 0 || (size_t)length_needed >= sizeof(path)) continue;
-        int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (probe < 0) continue;
-        struct sockaddr_un address;
-        memset(&address, 0, sizeof(address));
-        address.sun_family = AF_UNIX;
-        if (strlen(path) < sizeof(address.sun_path)) {
-            strcpy(address.sun_path, path);
-            if (connect(probe, (struct sockaddr *)&address, sizeof(address)) != 0 &&
-                errno == ECONNREFUSED) {
-                unlink(path);
-            }
+        /* the socket name embeds the owning pid; a connect probe cannot
+           distinguish a stale socket from one whose owner is alive but has
+           not started listening yet (startup race), so decide liveness from
+           the pid instead and only unlink sockets whose owner is gone. */
+        char *end = NULL;
+        long owner = strtol(name + 8, &end, 10);
+        if (end == name + 8 || owner <= 0) continue;
+        if (kill((pid_t)owner, 0) != 0 && errno == ESRCH) {
+            unlink(path);
         }
-        close(probe);
     }
     closedir(dir);
 }
