@@ -49,25 +49,172 @@ static void iso_install_seccomp(void)
        access, network, process inspection/injection, kernel modules,
        mounting. everything the parser legitimately does (pty io, gc
        memory management, futex) is structurally unaffected */
+    /* several of these numbers simply do not exist on some architectures:
+       aarch64 has no fork/vfork (only clone), no open (only openat), no
+       chmod/unlink/mkdir/... — only the *at variants — and no iopl/ioperm.
+       guard every one so the list compiles everywhere; a missing constant
+       means the syscall itself is absent, so nothing is lost */
     static const int blocked[] = {
-        SYS_execve, SYS_execveat, SYS_fork, SYS_vfork,
-        SYS_open, SYS_openat, SYS_openat2, SYS_creat,
-        SYS_ptrace, SYS_process_vm_readv, SYS_process_vm_writev,
-        SYS_socket, SYS_connect, SYS_bind, SYS_listen, SYS_accept, SYS_accept4,
-        SYS_init_module, SYS_finit_module, SYS_delete_module,
-        SYS_mount, SYS_umount2, SYS_pivot_root,
-        SYS_chmod, SYS_chown, SYS_lchown, SYS_fchmod, SYS_fchown,
-        SYS_unlink, SYS_unlinkat, SYS_rename, SYS_renameat, SYS_renameat2,
-        SYS_mkdir, SYS_rmdir, SYS_mknod, SYS_mknodat, SYS_link, SYS_linkat, SYS_symlink, SYS_symlinkat,
-        SYS_kexec_load, SYS_reboot, SYS_setns, SYS_unshare,
-        SYS_iopl, SYS_ioperm, SYS_perf_event_open,
+#ifdef SYS_execve
+        SYS_execve,
+#endif
+#ifdef SYS_execveat
+        SYS_execveat,
+#endif
+#ifdef SYS_fork
+        SYS_fork,
+#endif
+#ifdef SYS_vfork
+        SYS_vfork,
+#endif
+#ifdef SYS_open
+        SYS_open,
+#endif
+#ifdef SYS_openat
+        SYS_openat,
+#endif
+#ifdef SYS_openat2
+        SYS_openat2,
+#endif
+#ifdef SYS_creat
+        SYS_creat,
+#endif
+#ifdef SYS_ptrace
+        SYS_ptrace,
+#endif
+#ifdef SYS_process_vm_readv
+        SYS_process_vm_readv,
+#endif
+#ifdef SYS_process_vm_writev
+        SYS_process_vm_writev,
+#endif
+#ifdef SYS_socket
+        SYS_socket,
+#endif
+#ifdef SYS_connect
+        SYS_connect,
+#endif
+#ifdef SYS_bind
+        SYS_bind,
+#endif
+#ifdef SYS_listen
+        SYS_listen,
+#endif
+#ifdef SYS_accept
+        SYS_accept,
+#endif
+#ifdef SYS_accept4
+        SYS_accept4,
+#endif
+#ifdef SYS_init_module
+        SYS_init_module,
+#endif
+#ifdef SYS_finit_module
+        SYS_finit_module,
+#endif
+#ifdef SYS_delete_module
+        SYS_delete_module,
+#endif
+#ifdef SYS_mount
+        SYS_mount,
+#endif
+#ifdef SYS_umount2
+        SYS_umount2,
+#endif
+#ifdef SYS_pivot_root
+        SYS_pivot_root,
+#endif
+#ifdef SYS_chmod
+        SYS_chmod,
+#endif
+#ifdef SYS_chown
+        SYS_chown,
+#endif
+#ifdef SYS_lchown
+        SYS_lchown,
+#endif
+#ifdef SYS_fchmod
+        SYS_fchmod,
+#endif
+#ifdef SYS_fchown
+        SYS_fchown,
+#endif
+#ifdef SYS_unlink
+        SYS_unlink,
+#endif
+#ifdef SYS_unlinkat
+        SYS_unlinkat,
+#endif
+#ifdef SYS_rename
+        SYS_rename,
+#endif
+#ifdef SYS_renameat
+        SYS_renameat,
+#endif
+#ifdef SYS_renameat2
+        SYS_renameat2,
+#endif
+#ifdef SYS_mkdir
+        SYS_mkdir,
+#endif
+#ifdef SYS_rmdir
+        SYS_rmdir,
+#endif
+#ifdef SYS_mknod
+        SYS_mknod,
+#endif
+#ifdef SYS_mknodat
+        SYS_mknodat,
+#endif
+#ifdef SYS_link
+        SYS_link,
+#endif
+#ifdef SYS_linkat
+        SYS_linkat,
+#endif
+#ifdef SYS_symlink
+        SYS_symlink,
+#endif
+#ifdef SYS_symlinkat
+        SYS_symlinkat,
+#endif
+#ifdef SYS_kexec_load
+        SYS_kexec_load,
+#endif
+#ifdef SYS_reboot
+        SYS_reboot,
+#endif
+#ifdef SYS_setns
+        SYS_setns,
+#endif
+#ifdef SYS_unshare
+        SYS_unshare,
+#endif
+#ifdef SYS_iopl
+        SYS_iopl,
+#endif
+#ifdef SYS_ioperm
+        SYS_ioperm,
+#endif
+#ifdef SYS_perf_event_open
+        SYS_perf_event_open,
+#endif
+#ifdef SYS_bpf
         SYS_bpf,
+#endif
     };
     enum { BLOCKED_COUNT = (int)(sizeof(blocked) / sizeof(blocked[0])) };
     struct sock_filter program[4 + BLOCKED_COUNT * 2 + 3];
     size_t index = 0;
     program[index++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch));
-    program[index++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0);
+#if defined(__x86_64__)
+    const uint32_t expected_arch = AUDIT_ARCH_X86_64;
+#elif defined(__aarch64__)
+    const uint32_t expected_arch = AUDIT_ARCH_AARCH64;
+#else
+    const uint32_t expected_arch = 0;
+#endif
+    program[index++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, expected_arch, 1, 0);
     program[index++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
     program[index++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
     for (int i = 0; i < BLOCKED_COUNT; i++) {
