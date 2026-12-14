@@ -64,9 +64,18 @@ hardening_flags = cc.get_supported_arguments([
   '-fno-plt',
   '-fno-strict-aliasing',
   '-fno-delete-null-pointer-checks',
-  '-U_FORTIFY_SOURCE',
-  '-D_FORTIFY_SOURCE=3',
 ])
+
+# _FORTIFY_SOURCE is incompatible with msan: glibc's fortified wrappers
+# (memcpy -> __memcpy_chk) execute in uninstrumented libc, so shadow does
+# not propagate through any fortified copy — every harness drowns in false
+# positives. chromium/llvm do the same: fortify is dropped for msan only.
+if get_option('runtime_checks') != 'msan'
+  hardening_flags += cc.get_supported_arguments([
+    '-U_FORTIFY_SOURCE',
+    '-D_FORTIFY_SOURCE=3',
+  ])
+endif
 
 hardening_link_flags = cc.get_supported_link_arguments([
   '-pie',
@@ -185,12 +194,16 @@ if runtime_checks != 'none' and get_option('b_sanitize') == 'none'
     # linked library is instrumented too — used for the core-only test
     # harnesses in ci, never for the gui binary. track-origins=2 records
     # the full allocation chain of the poisoned memory.
+    # note: track-origins cannot go through get_supported_arguments —
+    # clang warns 'unused' when it is probed without -fsanitize=memory in
+    # the same invocation, so meson would silently drop it. it has been
+    # valid since clang 3.x; require it.
     rc_args = cc.get_supported_arguments([
       '-fsanitize=memory',
-      '-fsanitize-memory-track-origins=2',
       '-fno-sanitize-recover=all',
       '-fno-omit-frame-pointer',
     ])
+    rc_args += ['-fsanitize-memory-track-origins=2']
   elif runtime_checks == 'tsan'
     # threadsanitizer: data-race detection. also mutually exclusive with
     # asan. pie is mandatory for tsan and already forced globally.
@@ -236,11 +249,34 @@ core_novec_flags = cc.get_supported_arguments([
 
 core_inc = include_directories('src')
 utf8proc = dependency('libutf8proc', required: true)
+# msan is only sound when every byte of linked code is instrumented — the
+# system libutf8proc is not, and its writes look uninitialized to msan,
+# flooding every harness with false positives. the vendored copy compiles
+# in-tree, so for msan builds it replaces the system dependency entirely
+# (same library, same api — just instrumented).
 # xcb powers cross-window tab docking on x11 (window geometry hand-off via x
 # properties). optional: the feature degrades to no-op without it.
 xcb_dep = dependency('xcb', required: false)
 if xcb_dep.found()
   add_project_arguments('-DNIATEMU_HAVE_XCB=1', language: 'c')
+endif
+
+if runtime_checks == 'msan'
+  # third-party code does not compile under the project's maximal warning
+  # set (-Wassign-enum etc) — keep it in its own library with the project
+  # warnings relaxed but msan instrumentation intact (project arguments
+  # still apply; only the enum-assign pedantry is unwarranted upstream)
+  utf8proc_vendored = static_library('utf8proc-vendored',
+    ['third_party/utf8proc/utf8proc.c'],
+    c_args: ['-Wno-assign-enum', '-Wno-conversion', '-Wno-sign-conversion', '-Wno-cast-qual'],
+    include_directories: include_directories('third_party/utf8proc'),
+    gnu_symbol_visibility: 'hidden',
+    install: false,
+  )
+  utf8proc = declare_dependency(
+    link_with: utf8proc_vendored,
+    include_directories: include_directories('third_party/utf8proc'),
+  )
 endif
 
 termcore = static_library('termcore',
