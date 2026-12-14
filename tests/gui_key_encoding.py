@@ -13,6 +13,16 @@ import tempfile
 import time
 from pathlib import Path
 
+# xdotool/wmctrl can block forever on a dead window or a focus event the
+# window manager never sends (--sync especially). without a timeout the
+# failure mode is a silent wedge with zero diagnostics — exactly what the
+# ci artifact showed. bound every subprocess call in the test
+_real_run = subprocess.run
+def _bounded_run(*args, **kwargs):
+    kwargs.setdefault("timeout", 20)
+    return _real_run(*args, **kwargs)
+subprocess.run = _bounded_run
+
 # test isolation: each test instance gets its own config/state directory so
 # session-restore state cannot leak between tests and multiply windows
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="niatemu-test-")
@@ -455,10 +465,12 @@ def main() -> int:
         return 2
     failures = []
     for case in CASES:
+        print(f"case {case[0]}: start", flush=True)
         try:
             run_case(application, *case)
         except Exception as error:  # report all independent cases
             failures.append(str(error))
+        print(f"case {case[0]}: done", flush=True)
     if shutil.which("xsel") is None:
         failures.append("OSC 52 clipboard write: xsel is unavailable")
     else:
