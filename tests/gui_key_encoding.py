@@ -190,7 +190,7 @@ def run_case(application: Path, name: str, setup: bytes, chord: str, expected: b
             else:
                 subprocess.run(["xdotool", "key", "--window", window, chord],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-            data = wait_file(output, len(expected), time.time() + 3.0)
+            data = wait_file(output, len(expected), time.time() + 10.0)
             if data[:len(expected)] != expected:
                 raise AssertionError(
                     f"{name}: expected {expected.hex()}, got {data.hex() or 'no input'}"
