@@ -33,10 +33,19 @@ tests = """gui_color_scheme gui_command_output gui_desktop_notification gui_font
 # skip wayland-only ime test on x11 battery
 binary = sys.argv[1]
 results = {}
+# every test gets its own x server, window manager and dbus session.
+# serial reuse of one x server let a single wedged test poison every
+# later test (stuck xtest keys, leaked windows confusing the owner-pid
+# matching, stale control sockets) — the dominant source of battery
+# flakiness. tests already isolate their config/state homes; isolating
+# the display removes the remaining shared mutable state.
 for t in tests:
+    inner = f"openbox & sleep 1; exec python3 tests/{t}.py '{binary}'"
+    cmd = ["xvfb-run", "-a", "-s", "-screen 0 1280x800x24",
+           "dbus-run-session", "--", "sh", "-c", inner]
     try:
-        r = subprocess.run(["python3", f"tests/{t}.py", binary], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=180)
+        r = subprocess.run(cmd, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=240)
         results[t] = "PASS" if r.returncode == 0 else "FAIL"
     except subprocess.TimeoutExpired:
         results[t] = "TIMEOUT"

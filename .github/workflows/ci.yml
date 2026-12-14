@@ -211,19 +211,15 @@ jobs:
           LD_LIBRARY_PATH: ${{ github.workspace }}/.deps/fcft-shaped/lib/x86_64-linux-gnu:${{ github.workspace }}/.deps/sdl3/lib
         run: |
           export PATH="$PWD/build-gui:$PATH"
-          xvfb-run -a -s "-screen 0 1280x800x24" \
-            dbus-run-session -- bash -c '
-              openbox & sleep 2
-              # niatemu-iso IS the shipping product (install.sh ships it as
-              # niatemu-bin); the plain niatemu binary is the pre-isolation
-              # reference that no user ever runs. testing it would be the
-              # verification-theatre pattern all over again
-              python3 tools/battery.py "$PWD/build-gui/niatemu-iso" 2>&1 | tee battery.log
-              # the battery prints per-test verdicts; fail the job unless
-              # every test passed — partial passes hid regressions for
-              # months when the battery was manual
-              grep -q "fails: \[\]" battery.log
-            '
+          # niatemu-iso IS the shipping product (install.sh ships it as
+          # niatemu-bin); the plain niatemu binary is the pre-isolation
+          # reference that no user ever runs. the battery isolates every
+          # test in its own xvfb/openbox/dbus instance
+          python3 tools/battery.py "$PWD/build-gui/niatemu-iso" 2>&1 | tee battery.log
+          # the battery prints per-test verdicts; fail the job unless
+          # every test passed — partial passes hid regressions for
+          # months when the battery was manual
+          grep -q "fails: \[\]" battery.log
 
   verify-release-contents:
     name: package sanity
