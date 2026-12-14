@@ -313,7 +313,7 @@ def run_dynamic_color_case(application: Path) -> None:
             # iso startup plus first frame can take several seconds
             deadline = time.time() + 8.0
             while time.time() < deadline:
-                subprocess.run(["import", "-window", window, str(screenshot)],
+                subprocess.run(["sh", "-c", f"xwd -id {window} -silent | convert xwd:- {screenshot}"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
                 cyan = scan_cyan_pixels(screenshot)
                 if cyan >= 20:
@@ -437,7 +437,7 @@ def run_blink_case(application: Path) -> None:
             screenshots = []
             for index in range(6):
                 screenshot = root / f"window-{index}.png"
-                subprocess.run(["import", "-window", window, str(screenshot)],
+                subprocess.run(["sh", "-c", f"xwd -id {window} -silent | convert xwd:- {screenshot}"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
                 screenshots.append(screenshot.read_bytes())
                 time.sleep(0.23 if index % 2 == 0 else 0.41)
