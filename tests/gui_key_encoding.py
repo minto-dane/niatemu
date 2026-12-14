@@ -223,7 +223,7 @@ def run_osc52_case(application: Path) -> None:
         script.write_text(
             "#!/bin/sh\n"
             "printf '\\033]52;c;aGVsbG8=\\007'\n"
-            "sleep 5\n"
+            "sleep 30\n"
         )
         script.chmod(0o700)
         environment = os.environ.copy()
@@ -290,7 +290,7 @@ def run_dynamic_color_case(application: Path) -> None:
         script.write_text(
             "#!/bin/sh\n"
             "printf '\\033]4;1;rgb:00/ff/ff\\007\\033[31mRRRRRRRRRR'\n"
-            "sleep 5\n"
+            "sleep 30\n"
         )
         script.chmod(0o700)
         process = subprocess.Popen(
@@ -350,7 +350,7 @@ def run_deccolm_case(application: Path) -> None:
             "#!/bin/sh\n"
             "sleep 1\n"
             "printf '\\033[?40h\\033[?3h'\n"
-            "sleep 5\n"
+            "sleep 30\n"
         )
         script.chmod(0o700)
         process = subprocess.Popen(
@@ -420,7 +420,7 @@ def run_blink_case(application: Path) -> None:
         script.write_text(
             "#!/bin/sh\n"
             "printf '\\033[5mB'\n"
-            "sleep 5\n"
+            "sleep 30\n"
         )
         script.chmod(0o700)
         process = subprocess.Popen(
