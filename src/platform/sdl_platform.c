@@ -1669,7 +1669,6 @@ static const HamburgerItem HAMBURGER_ITEMS[] = {
     { "Font Zoom Reset", UI_ACTION_FONT_ZOOM_RESET },
     { NULL, UI_ACTION_NONE },
     { "Settings", UI_ACTION_SETTINGS_TOGGLE },
-    { "Export Scrollback", UI_ACTION_EXPORT_SCROLLBACK },
     { NULL, UI_ACTION_NONE },
     { "View Crash Log", UI_ACTION_CRASH_LOG_VIEW },
     { "Erase All Data", UI_ACTION_ERASE_ALL_DATA },
@@ -5154,11 +5153,27 @@ int niatemu_platform_run(int argc, char **argv)
         }
     }
 
+    /* the scrollback export file survives the removal of the user-facing
+       mirror feature as the pager's scratch medium only: the scrollback
+       pager action dumps scrollback here and opens it read-only. it lives
+       in the state directory and is never user-configured anymore */
+    char scrollback_export_path[1024];
+    {
+        const char *state_home = getenv("XDG_STATE_HOME");
+        const char *home = getenv("HOME");
+        if (state_home != NULL && state_home[0] != '\0') {
+            snprintf(scrollback_export_path, sizeof(scrollback_export_path), "%s/niatemu/scrollback-export", state_home);
+        } else if (home != NULL && home[0] != '\0') {
+            snprintf(scrollback_export_path, sizeof(scrollback_export_path), "%s/.local/state/niatemu/scrollback-export", home);
+        } else {
+            scrollback_export_path[0] = '\0';
+        }
+    }
     int scrollback_export_fd = -1;
-    if (ui_config.scrollback_export_file[0] != '\0') {
-        scrollback_export_fd = open(ui_config.scrollback_export_file, O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (scrollback_export_path[0] != '\0') {
+        scrollback_export_fd = open(scrollback_export_path, O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
         if (scrollback_export_fd >= 0) (void)fcntl(scrollback_export_fd, F_SETFD, FD_CLOEXEC);
-        else fprintf(stderr, "failed to open scrollback export file '%s'; export disabled\n", ui_config.scrollback_export_file);
+        else fprintf(stderr, "failed to open scrollback export file '%s'; pager disabled\n", scrollback_export_path);
     }
 
     int session_fd = -1;
@@ -7010,10 +7025,6 @@ int niatemu_platform_run(int argc, char **argv)
                     if (selection.text != NULL) (void)SDL_SetClipboardText(selection.text);
                 } else if (key_action == UI_ACTION_PASTE) {
                     paste_clipboard(terminal, &pty, &paste_prompt, ui_config.paste_multiline_mode);
-                } else if (key_action == UI_ACTION_EXPORT_SCROLLBACK) {
-                    if (!export_scrollback_lines(terminal, scrollback_export_fd)) {
-                        fprintf(stderr, "failed to export scrollback\n");
-                    }
                 } else if (key_action == UI_ACTION_SCROLLBACK_PAGER) {
                     if (!export_scrollback_lines(terminal, scrollback_export_fd)) {
                         fprintf(stderr, "failed to export scrollback for pager\n");
@@ -7021,7 +7032,7 @@ int niatemu_platform_run(int argc, char **argv)
                         char quoted_path[1024];
                         char command[512];
                         unsigned slot = 0;
-                        if (!shell_quote_single(ui_config.scrollback_export_file, quoted_path, sizeof(quoted_path)) ||
+                        if (!shell_quote_single(scrollback_export_path, quoted_path, sizeof(quoted_path)) ||
                             snprintf(command, sizeof(command), "%s -- %s", ui_config.pager, quoted_path) >= (int)sizeof(command)) {
                             fprintf(stderr, "scrollback pager command is too long\n");
                         } else {

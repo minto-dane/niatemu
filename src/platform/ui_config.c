@@ -58,7 +58,6 @@ void ui_config_defaults(UiConfig *config)
     default_keybinding(config, 11, 0x10000005u, UI_ACTION_MOVE_TAB_RIGHT);
     config->keybindings[12] = (UiKeyBinding){.key = 0x10000006u, .modifiers = 0, .action = UI_ACTION_FULLSCREEN_TOGGLE};
     default_keybinding(config, 13, 'g', UI_ACTION_COPY_LAST_COMMAND_OUTPUT);
-    default_keybinding(config, 14, 'e', UI_ACTION_EXPORT_SCROLLBACK);
     default_keybinding(config, 15, 'p', UI_ACTION_SCROLLBACK_PAGER);
     default_keybinding(config, 16, '+', UI_ACTION_FONT_ZOOM_IN);
     default_keybinding(config, 17, '-', UI_ACTION_FONT_ZOOM_OUT);
@@ -216,7 +215,6 @@ static bool parse_action(const char *text, UiAction *action)
         {"move_tab_right", UI_ACTION_MOVE_TAB_RIGHT},
         {"fullscreen_toggle", UI_ACTION_FULLSCREEN_TOGGLE},
         {"copy_last_command_output", UI_ACTION_COPY_LAST_COMMAND_OUTPUT},
-        {"export_scrollback", UI_ACTION_EXPORT_SCROLLBACK},
         {"scrollback_pager", UI_ACTION_SCROLLBACK_PAGER},
         {"font_zoom_in", UI_ACTION_FONT_ZOOM_IN},
         {"font_zoom_out", UI_ACTION_FONT_ZOOM_OUT},
@@ -459,11 +457,6 @@ bool ui_config_load_file(UiConfig *config, const char *path)
                     strstr(value, "$(") == NULL;
             if (valid) {
                 memcpy(parsed.serial_device, value, strlen(value) + 1u);
-            }
-        } else if (strcmp(key, "scrollback_export_file") == 0) {
-            valid = strlen(value) < sizeof(parsed.scrollback_export_file);
-            if (valid) {
-                memcpy(parsed.scrollback_export_file, value, strlen(value) + 1u);
             }
         } else if (strcmp(key, "pager") == 0) {
             valid = strlen(value) < sizeof(parsed.pager) && strchr(value, ';') == NULL &&

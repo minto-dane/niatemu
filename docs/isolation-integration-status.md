@@ -333,7 +333,6 @@ now sets the initial winsize and applies TIOCSWINSZ on ISO_MSG_RESIZE.
 test status on niatemu-iso (Xvfb, openbox):
 - PASS: gui_tabs, gui_scrollback_pager, gui_command_output,
   gui_search_navigation, gui_image_protocol, gui_multi_window,
-  gui_scrollback_export
 - PARTIAL: gui_split_panes — split creation and rendering verified visually,
   but the split is unreliable: exactly one parser survives the split (a
   defunct broker-side child suggests the second spawn or the first parser

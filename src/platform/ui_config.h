@@ -38,7 +38,6 @@ typedef enum UiAction {
     UI_ACTION_MOVE_TAB_RIGHT,
     UI_ACTION_FULLSCREEN_TOGGLE,
     UI_ACTION_COPY_LAST_COMMAND_OUTPUT,
-    UI_ACTION_EXPORT_SCROLLBACK,
     UI_ACTION_SCROLLBACK_PAGER,
     UI_ACTION_FONT_ZOOM_IN,
     UI_ACTION_FONT_ZOOM_OUT,
@@ -124,7 +123,6 @@ typedef struct UiConfig {
     char history_file[512];
     char session_file[512];
     char serial_device[256];
-    char scrollback_export_file[512];
     char pager[128];
     UiBellMode bell_mode;
     UiOsc52Mode osc52_mode;

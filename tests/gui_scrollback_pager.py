@@ -32,11 +32,8 @@ def activate_window(owner_pid):
     raise RuntimeError("niatemu window did not appear")
 
 with tempfile.TemporaryDirectory(prefix="niatemu-pager-") as directory:
-    export = Path(directory) / "scrollback.txt"
-    config = Path(directory) / "config.ini"
-    config.write_text(f"scrollback_export_file={export}\n")
+    export = Path(os.environ["XDG_STATE_HOME"]) / "niatemu" / "scrollback-export"
     env = os.environ.copy()
-    env["NIATEMU_CONFIG"] = str(config)
     process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, env=env)
     try:
