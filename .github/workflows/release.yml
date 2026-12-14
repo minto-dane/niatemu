@@ -82,6 +82,9 @@ jobs:
           # the cache entry was populated before the backfill existed
           for incdir in .deps/filc-toolchain/pizfix/os-include .deps/filc-toolchain/include; do
             if [ -d "$incdir" ] && [ ! -e "$incdir/asm/types.h" ]; then
+              # the tarball ships asm as a dangling symlink or partial copy —
+              # replace it wholesale rather than merging
+              rm -rf "$incdir/asm"
               cp -r /usr/include/asm-generic "$incdir/asm"
               for f in /usr/include/asm/*.h; do
                 [ -e "$f" ] && cp "$f" "$incdir/asm/" || true
