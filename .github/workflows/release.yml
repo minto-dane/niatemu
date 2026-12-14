@@ -131,11 +131,12 @@ jobs:
         run: |
           DEB=niatemu_${GITHUB_REF_NAME#v}_${{ matrix.arch }}.deb
           docker run --rm -v "$PWD:/src:ro" debian:trixie sh -c "
-            set -x
-            apt-get update -qq
-            apt-get install -y /src/$DEB
-            niatemu --version
-            niatemu --version | grep -F 'niatemu ${GITHUB_REF_NAME#v}'
+            apt-get update -qq >/dev/null 2>&1
+            apt-get install -y /src/$DEB >/dev/null 2>&1
+            echo '--- version output start'
+            niatemu --version; echo "version-exit=\$?"
+            echo '--- version output end'
+            niatemu --version 2>/dev/null | grep -F 'niatemu ${GITHUB_REF_NAME#v}'
           "
 
       - name: create github release
