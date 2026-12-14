@@ -324,6 +324,13 @@ static bool install_seccomp_filter(void)
 #ifdef SYS_shutdown
         ALLOW_SYSCALL(SYS_shutdown),
 #endif
+#ifdef SYS_sigaltstack
+        /* registers an alternate signal stack for the calling thread —
+           pure per-thread memory configuration with no filesystem, ipc or
+           exec capability. required by sanitizer runtimes, which install
+           an alt stack for every thread they spawn after sandbox entry */
+        ALLOW_SYSCALL(SYS_sigaltstack),
+#endif
 #ifdef SYS_socketpair
         ALLOW_SYSCALL(SYS_socketpair),
 #endif
