@@ -1,27 +1,33 @@
 # parser isolation — integration status (working document)
 
-## current status (2026-12-13, supersedes the historical entries below)
+## current status (2026-12-14, supersedes the historical entries below)
 
-feature parity reached for the core workflow; the open items listed in
-the historical sections (tab2 black rendering, parser death on split,
-detach/merge handoff, parser seccomp) are all FIXED and verified:
+the isolation architecture IS the shipping product since v0.1.35: the
+`niatemu` binary is the iso ui and the fil-c parser is bundled in the deb
+with its private runtime. what was once `niatemu-iso` is simply niatemu.
+
+current hardening reality (supersedes stale references below): the ui
+process ships ASan+UBSan full-family+TypeSan (mutually exclusive with
+scudo/safestack, which they replace — detection power is a superset) plus
+cfi+fortify and tsync seccomp; the parser remains fil-c+seccomp-confined.
+on aarch64 the same asan stack is used (hwasan was evaluated and rejected
+in favor of asan's deterministic redzones).
 
 - parser process confined by seccomp (no exec/fs/net/ptrace) on top of
-  fil-c memory safety; the ui runs scudo+cfi+safestack+fortify with
-  tsync seccomp on all threads and a winsz-only ioctl whitelist
+  fil-c memory safety
 - multi-tab rendering correct (initial colors protocol), split panes
   correct (resize stride bug fixed), detach/merge migrate the parser
-  process itself — full state preservation, both verified passing
+  process itself — full state preservation
 - protocol extensions done: scrollback ring+graphemes+hyperlinks,
   wrap flags, osc52/notification/progress event channel, image/sixel
   transport via memfd+SCM_RIGHTS, session replay channel, prompt marks
-- test status on niatemu-iso (private Xvfb+openbox, serial): gui_tabs,
-  gui_tab_detach, gui_tab_merge, gui_split_panes all PASS alongside the
-  legacy suite; the full legacy battery is green on both binaries
-- open product decision: promoting niatemu-iso to the default binary —
-  pending user call
+- v0.1.35 hardening-pass fixes: deccolm resize, parser eof on shell exit
+  (linux EIO), pty write-back of terminal responses, restored-session cwd
+  argv off-by-one, notification string length, parser POLLHUP handling
 
-the sections below are the historical development record.
+the sections below are the historical development record — including the
+period when iso was a separate binary pending a promotion decision that
+has since been made.
 
 ## done and verified
 - fil-c parser process (`niatemu-parser`) builds via meson custom_target
