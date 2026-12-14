@@ -40,7 +40,7 @@ results = {}
 # flakiness. tests already isolate their config/state homes; isolating
 # the display removes the remaining shared mutable state.
 for t in tests:
-    inner = f"openbox & sleep 1; exec python3 tests/{t}.py '{binary}'"
+    inner = f"openbox & sleep 1; exec python3 -u tests/{t}.py '{binary}'"
     cmd = ["xvfb-run", "-a", "-s", "-screen 0 1280x800x24",
            "dbus-run-session", "--", "sh", "-c", inner]
     # per-test output goes to a log file — discarding it made in-ci
@@ -51,7 +51,10 @@ for t in tests:
     try:
         with open(os.path.join(logdir, f"{t}.log"), "wb") as logf:
             r = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT, timeout=240)
-        results[t] = "PASS" if r.returncode == 0 else "FAIL"
+        # negative returncode means death by signal — with no python
+        # traceback in the log that is the only evidence available, so
+        # surface it in the verdict line itself
+        results[t] = "PASS" if r.returncode == 0 else f"FAIL(rc={r.returncode})"
     except subprocess.TimeoutExpired:
         results[t] = "TIMEOUT"
     except Exception as e:
