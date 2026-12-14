@@ -5171,6 +5171,25 @@ int niatemu_platform_run(int argc, char **argv)
     }
     int scrollback_export_fd = -1;
     if (scrollback_export_path[0] != '\0') {
+        /* the parent directory does not exist on a fresh xdg state home —
+           without creating it the pager was silently broken for every
+           first-run user (the same recursive mkdir the session file uses) */
+        char export_directory[1024];
+        snprintf(export_directory, sizeof(export_directory), "%s", scrollback_export_path);
+        char *export_slash = strrchr(export_directory, '/');
+        if (export_slash != NULL) {
+            *export_slash = '\0';
+            char *component = export_directory + 1;
+            while (*component != '\0') {
+                if (*component == '/') {
+                    *component = '\0';
+                    (void)mkdir(export_directory, 0700);
+                    *component = '/';
+                }
+                component++;
+            }
+            (void)mkdir(export_directory, 0700);
+        }
         scrollback_export_fd = open(scrollback_export_path, O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
         if (scrollback_export_fd >= 0) (void)fcntl(scrollback_export_fd, F_SETFD, FD_CLOEXEC);
         else fprintf(stderr, "failed to open scrollback export file '%s'; pager disabled\n", scrollback_export_path);
