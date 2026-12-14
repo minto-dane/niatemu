@@ -52,7 +52,16 @@ idle windows):
 
 | configuration | total RSS | processes |
 |---|---|---|
-| 1 idle tab | ~98 MiB | 9 (ui, broker, parser, shell, helpers) |
+| 1 idle tab (shipping deb, measured) | ~78 MiB | 5 (ui, broker, parser, shell, helper) |
+| 1 idle tab (earlier dev build) | ~98 MiB | 9 |
+
+Multi-tab scaling is favourable because all tabs share the single UI
+process and its sanitizer shadow: each additional tab costs only its own
+Fil-C parser process plus its shell. Measured on the uninstrumented
+build the per-tab delta is ~17 MiB; with instrumentation the parser's
+runtime and quarantine put the real per-tab cost in the ~20-30 MiB
+range, so a 5-tab session lands around ~180 MiB — still a fraction of
+GPU terminal emulators, which typically cost that much per window.
 
 The dominant cost is the sanitizer shadow memory and quarantine in the
 UI process — the accepted price for turning any residual memory error
