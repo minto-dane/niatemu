@@ -144,6 +144,62 @@ jobs:
       - name: frama-c wp contracts
         run: sh verification/framac/run_wp.sh || [ $? -eq 77 ]
 
+  gui-battery:
+    # 40 end-to-end gui tests drive the real binary through xdotool against
+    # a private x server. they were never wired into ci — every regression
+    # they were built to catch relied on someone running the battery by
+    # hand. the ci environment is exactly what makes them reliable: a fresh
+    # machine with no accumulated leaked windows, the failure mode that
+    # made them flaky on long-lived dev boxes.
+    name: gui battery
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: system dependencies
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 23 all >/dev/null 2>&1 || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang-23 meson ninja-build pkg-config cmake git wget curl xz-utils \
+            libfontconfig-dev libfreetype-dev libharfbuzz-dev libutf8proc-dev \
+            libpixman-1-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxtst-dev libxss-dev libxkbcommon-x11-dev libgl1-mesa-dev \
+            libegl1-mesa-dev fonts-jetbrains-mono libdbus-1-dev libibus-1.0-dev fcitx5-frontend-gtk3 \
+            xvfb openbox xdotool wmctrl x11-utils imagemagick xterm xsel \
+            dbus-x11 python3-pil patchelf linux-libc-dev less tmux
+      - name: cache vendored dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('tools/build-deps.sh') }}-v2
+      - name: build vendored dependencies
+        run: tools/build-deps.sh
+      - name: build shipping configuration
+        env:
+          CC: clang-23
+        run: |
+          export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
+          meson setup build-gui --buildtype=release -Dwerror=true
+          ninja -C build-gui niatemu niatemu-iso niatemu-parser
+      - name: run gui battery
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/.deps/fcft-shaped/lib/x86_64-linux-gnu:${{ github.workspace }}/.deps/sdl3/lib
+        run: |
+          export PATH="$PWD/build-gui:$PATH"
+          xvfb-run -a -s "-screen 0 1280x800x24" \
+            dbus-run-session -- bash -c '
+              openbox & sleep 2
+              python3 tools/battery.py "$PWD/build-gui/niatemu" 2>&1 | tee battery.log
+              # the battery prints per-test verdicts; fail the job unless
+              # every test passed — partial passes hid regressions for
+              # months when the battery was manual
+              grep -q "fails: \[\]" battery.log
+            '
+
   verify-release-contents:
     name: package sanity
     runs-on: ubuntu-22.04
