@@ -220,6 +220,11 @@ jobs:
           # every test passed — partial passes hid regressions for
           # months when the battery was manual
           grep -q "fails: \[\]" battery.log
+      - name: dynamic palette discrimination probe
+        if: always()
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/.deps/fcft-shaped/lib/x86_64-linux-gnu:${{ github.workspace }}/.deps/sdl3/lib
+        run: python3 tools/dynamic_color_probe.py "$PWD/build-gui/niatemu-iso" "$PWD/build-gui/niatemu"
       - name: upload battery logs
         if: failure()
         uses: actions/upload-artifact@v4
