@@ -63,7 +63,7 @@ typedef struct IsoShimTerminal {
        about — the control-channel event is a hint, but the authoritative
        copy is the seqlocked frame itself; comparing on every take closes
        the race where the hint arrives before the ui is ready to listen */
-    uint8_t seen_palette[16 * 3];
+    uint8_t seen_palette[256 * 3];
     uint8_t seen_fg[3];
     uint8_t seen_bg[3];
     int colors_seen_valid;
@@ -1035,7 +1035,7 @@ void term_copy_palette(const TermTerminal *terminal, uint8_t (*palette)[3])
     if (terminal == NULL || palette == NULL) return;
     const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&((const IsoShimTerminal *)terminal)->client);
     if (header == NULL) return;
-    memcpy(palette, header->palette, sizeof(uint8_t) * 16 * 3);
+    memcpy(palette, header->palette, sizeof(uint8_t) * 256 * 3);
 }
 
 void term_default_color_rgb(const TermTerminal *terminal, bool foreground, uint8_t rgb[3])

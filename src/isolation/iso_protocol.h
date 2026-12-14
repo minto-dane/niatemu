@@ -79,7 +79,7 @@ typedef struct IsoHeader {
     uint8_t cursor_rgb[3];
     uint8_t default_fg[3];
     uint8_t default_bg[3];
-    uint8_t palette[16][3];
+    uint8_t palette[256][3];
     uint8_t color_scheme_dark;
     /* keyboard encoding state replica: the ui encodes keys client-side as
        pure functions of these values. this is sound in the threat model —
