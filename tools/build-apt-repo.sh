@@ -15,22 +15,38 @@ OUT="$1"; GNUPGHOME="$2"
 export GNUPGHOME
 
 rm -rf "$OUT"
-mkdir -p "$OUT/pool/main/n/niatemu" "$OUT/dists/stable/main/binary-amd64"
+mkdir -p "$OUT/pool/main/n/niatemu" "$OUT/dists/stable/main/binary-amd64" "$OUT/dists/stable/main/binary-arm64"
 
 for deb in "${DEBS[@]}"; do
     cp "$deb" "$OUT/pool/main/n/niatemu/"
 done
 
 cd "$OUT"
-apt-ftparchive packages pool/main/n/niatemu > dists/stable/main/binary-amd64/Packages
-gzip -9kf dists/stable/main/binary-amd64/Packages
+# per-architecture package indices: apt-ftparchive selects by the
+# Architecture field inside each deb, so a single pool scan cannot produce
+# both indices — filter the pool per arch instead
+for arch in amd64 arm64; do
+    mkdir -p "/tmp/apt-repo-$arch"
+    rm -rf "/tmp/apt-repo-$arch"
+    mkdir -p "/tmp/apt-repo-$arch"
+    for deb in pool/main/n/niatemu/*_"$arch".deb; do
+        [ -e "$deb" ] && cp "$deb" "/tmp/apt-repo-$arch/"
+    done
+    if ls "/tmp/apt-repo-$arch"/*.deb >/dev/null 2>&1; then
+        (cd "/tmp/apt-repo-$arch" && apt-ftparchive packages .) > "dists/stable/main/binary-$arch/Packages"
+        # paths in the index must point into the pool, not the temp dir
+        sed -i "s|Filename: \./\(.*\)|Filename: pool/main/n/niatemu/\1|" "dists/stable/main/binary-$arch/Packages"
+        gzip -9kf "dists/stable/main/binary-$arch/Packages"
+    fi
+    rm -rf "/tmp/apt-repo-$arch"
+done
 
 cat > /tmp/apt-release.conf <<'CONF'
 APT::FTPArchive::Release::Origin "niatemu";
 APT::FTPArchive::Release::Label "niatemu";
 APT::FTPArchive::Release::Suite "stable";
 APT::FTPArchive::Release::Codename "stable";
-APT::FTPArchive::Release::Architectures "amd64";
+APT::FTPArchive::Release::Architectures "amd64 arm64";
 APT::FTPArchive::Release::Components "main";
 APT::FTPArchive::Release::Description "niatemu terminal emulator APT repository";
 CONF

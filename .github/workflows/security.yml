@@ -1,23 +1,16 @@
 name: security
 
 # deep security validation beyond the per-pr build: memory/origin tracking
-# (msan), data-race detection build (tsan) and coverage-guided fuzzing.
-# these flavors are mutually exclusive with the asan release build, so they
-# live in their own workflow. per-pr runs are short; the long campaign
-# runs only when a release is being prepared — detected as a push that
-# bumps the version in meson.build — because that is exactly the delta
-# about to ship. daily fuzzing on an unchanged tree buys nothing.
+# (msan) and a data-race detection build (tsan). these flavors are mutually
+# exclusive with the asan release build, so they live in their own
+# workflow. fuzzing is deliberately not part of ci — campaigns run locally
+# where hours of fuzz time do not burn shared runner minutes.
 
 on:
   push:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
-    inputs:
-      long_campaign:
-        description: 'run the 120-minute release-candidate fuzz campaign'
-        type: boolean
-        default: false
 
 concurrency:
   group: security-${{ github.ref }}-${{ github.event_name }}
@@ -75,131 +68,6 @@ jobs:
           ./build-msan/image-test
           ./build-msan/progress-test
           ./build-msan/protocol-combination-test
-
-  msan-fuzz:
-    # the coverage-guided fuzzer built with msan instead of asan — hunts
-    # uninitialized reads across the input space rather than the fixed
-    # test vectors. same closure argument as msan-core makes this sound:
-    # the target links only core + vendored utf8proc.
-    name: msan fuzz campaign
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2  # version-bump detection diffs against HEAD~1
-      - name: system dependencies
-        run: |
-          wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
-          chmod +x /tmp/llvm.sh
-          sudo /tmp/llvm.sh 23 all >/dev/null 2>&1 || true
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends clang-23 libutf8proc-dev g++
-      - name: build msan fuzzer
-        run: |
-          clang-23 -O1 -g -fsanitize=fuzzer,memory -fsanitize-memory-track-origins=2 \
-            -fno-sanitize-recover=all -fno-omit-frame-pointer \
-            -o lfuzz-msan verification/fuzz/fuzz_libfuzzer.c src/core/*.c \
-            third_party/utf8proc/utf8proc.c -I src -I third_party/utf8proc -lm -L"$(dirname "$(gcc -print-libgcc-file-name)")"
-      - uses: actions/cache/restore@v4
-        with:
-          path: corpus-msan
-          key: fuzz-corpus-msan-${{ github.run_id }}
-          restore-keys: fuzz-corpus-msan-
-      - name: run campaign
-        env:
-          MSAN_OPTIONS: halt_on_error=1:exit_code=86
-        run: |
-          MINUTES=8
-          # long campaign when this push bumps the version (release candidate)
-          # or when manually requested — that is the differential moment:
-          # the tree about to ship gets deep coverage, quiet trees do not
-          if [ "${{ github.event_name }}" = "push" ]; then
-            if git diff HEAD~1 HEAD -- meson.build 2>/dev/null | grep -qE '^\+.*version'; then
-              echo "version bump detected — release candidate long campaign"
-              MINUTES=120
-            fi
-          fi
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.long_campaign }}" = "true" ]; then
-            MINUTES=120
-          fi
-          mkdir -p artifacts-msan corpus-msan
-          ./lfuzz-msan corpus-msan verification/fuzz/seed_corpus \
-            -artifact_prefix=artifacts-msan/ \
-            -max_len=2048 -timeout=10 -rss_limit_mb=2048 \
-            -max_total_time=$((MINUTES * 60)) -print_final_stats=1
-      - uses: actions/cache/save@v4
-        # only a successful campaign's corpus is persisted — a crashing run
-        # would store its crash input as a permanent seed and rediscover
-        # the same crash instantly on every future run
-        if: success()
-        with:
-          path: corpus-msan
-          key: fuzz-corpus-msan-${{ github.run_id }}
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: msan-fuzz-artifacts
-          path: artifacts-msan/
-          if-no-files-found: ignore
-
-  asan-fuzz:
-    # the established asan+ubsan campaign — moved here so every pr gets a
-    # short burst and the nightly gets the long run, instead of fuzzing
-    # being a manual activity.
-    name: asan+ubsan fuzz campaign
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2  # version-bump detection diffs against HEAD~1
-      - name: system dependencies
-        run: |
-          wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
-          chmod +x /tmp/llvm.sh
-          sudo /tmp/llvm.sh 23 all >/dev/null 2>&1 || true
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends clang-23 libutf8proc-dev g++
-      - name: build asan fuzzer
-        run: |
-          clang-23 -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
-            -o lfuzz-asan verification/fuzz/fuzz_libfuzzer.c src/core/*.c \
-            third_party/utf8proc/utf8proc.c -I src -I third_party/utf8proc -lm -L"$(dirname "$(gcc -print-libgcc-file-name)")"
-      - uses: actions/cache/restore@v4
-        with:
-          path: corpus-asan
-          key: fuzz-corpus-asan-${{ github.run_id }}
-          restore-keys: fuzz-corpus-asan-
-      - name: run campaign
-        run: |
-          MINUTES=8
-          # long campaign when this push bumps the version (release candidate)
-          # or when manually requested — that is the differential moment:
-          # the tree about to ship gets deep coverage, quiet trees do not
-          if [ "${{ github.event_name }}" = "push" ]; then
-            if git diff HEAD~1 HEAD -- meson.build 2>/dev/null | grep -qE '^\+.*version'; then
-              echo "version bump detected — release candidate long campaign"
-              MINUTES=120
-            fi
-          fi
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.long_campaign }}" = "true" ]; then
-            MINUTES=120
-          fi
-          mkdir -p artifacts-asan corpus-asan
-          ./lfuzz-asan corpus-asan verification/fuzz/seed_corpus \
-            -artifact_prefix=artifacts-asan/ \
-            -max_len=2048 -timeout=10 -rss_limit_mb=2048 \
-            -max_total_time=$((MINUTES * 60)) -print_final_stats=1
-      - uses: actions/cache/save@v4
-        if: success()
-        with:
-          path: corpus-asan
-          key: fuzz-corpus-asan-${{ github.run_id }}
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: asan-fuzz-artifacts
-          path: artifacts-asan/
-          if-no-files-found: ignore
 
   tsan-build:
     # threadsanitizer is built but deliberately not runtime-tested here:

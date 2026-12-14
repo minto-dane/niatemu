@@ -44,15 +44,16 @@ Each tool covers what the others structurally cannot.
   interleaving. `term_validate_invariants` walks every storage position
   after every mutation; it is what turns memory-accounting bugs that
   silent testing would miss into immediate crashes.
-- **MSan harnesses + MSan fuzz** (CI: `security.yml`) — MemorySanitizer
-  covers the one class ASan cannot: reads of uninitialized memory. The
-  gui binary cannot be instrumented without rebuilding its entire
-  shared-library closure, but the terminal core — the code hostile input
-  actually reaches — links only the in-tree utf8proc, so the core test
-  harnesses and the fuzz target run fully instrumented on every push:
-  test suite plus an 8-minute fuzz campaign, extended to 2 hours nightly.
-  `-ftrivial-auto-var-init=zero` already removes most automatic-variable
-  instances structurally; MSan covers the heap remainder.
+- **MSan harnesses** (CI: `security.yml`) — MemorySanitizer covers the
+  one class ASan cannot: reads of uninitialized memory. The gui binary
+  cannot be instrumented without rebuilding its entire shared-library
+  closure, but the terminal core — the code hostile input actually
+  reaches — links only the in-tree utf8proc, so the core test harnesses
+  run fully instrumented on every push. `-ftrivial-auto-var-init=zero`
+  already removes most automatic-variable instances structurally; MSan
+  covers the heap remainder. Fuzzing is not part of CI by maintainer
+  decision — campaigns run locally (`verification/fuzz/`) where hours of
+  fuzz time do not burn shared runner minutes.
 - **TSan build check** — ThreadSanitizer is kept compilable but has no
   runtime test, deliberately: the concurrency architecture is
   multi-process with explicit shared-memory protocols, the ui process is
