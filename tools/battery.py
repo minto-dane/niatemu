@@ -43,9 +43,14 @@ for t in tests:
     inner = f"openbox & sleep 1; exec python3 tests/{t}.py '{binary}'"
     cmd = ["xvfb-run", "-a", "-s", "-screen 0 1280x800x24",
            "dbus-run-session", "--", "sh", "-c", inner]
+    # per-test output goes to a log file — discarding it made in-ci
+    # failures undebuggable because the same tests pass standalone on a
+    # developer box. ci uploads the directory as an artifact
+    logdir = os.path.join(os.getcwd(), "battery-logs")
+    os.makedirs(logdir, exist_ok=True)
     try:
-        r = subprocess.run(cmd, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=240)
+        with open(os.path.join(logdir, f"{t}.log"), "wb") as logf:
+            r = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT, timeout=240)
         results[t] = "PASS" if r.returncode == 0 else "FAIL"
     except subprocess.TimeoutExpired:
         results[t] = "TIMEOUT"

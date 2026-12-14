@@ -220,6 +220,13 @@ jobs:
           # every test passed — partial passes hid regressions for
           # months when the battery was manual
           grep -q "fails: \[\]" battery.log
+      - name: upload battery logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: battery-logs
+          path: battery-logs/
+          retention-days: 14
 
   verify-release-contents:
     name: package sanity
