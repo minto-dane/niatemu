@@ -8,6 +8,12 @@
 typedef struct PosixPty {
     int master;
     pid_t child;
+    /* true only when this process forked the child itself (direct spawn).
+       broker-spawned shells and adopted parsers belong to another parent:
+       that parent reaps them, and waitpid() here would fail with ECHILD —
+       posix_pty_close must never block on, or escalate against, a pid it
+       does not own (the pid may already have been recycled) */
+    bool owns_child;
 } PosixPty;
 
 bool posix_pty_spawn(PosixPty *pty, const char *shell, uint16_t columns, uint16_t rows);

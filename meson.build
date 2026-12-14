@@ -1,5 +1,5 @@
 project('niatemu', 'c',
-  version: '0.1.35',
+  version: '0.1.36',
   default_options: [
     'c_std=c17',
     'warning_level=3',
@@ -530,6 +530,26 @@ m_dep = cc.find_library('m', required: false)
     dependencies: [fcft],
   )
   test('font broker instantiates new faces after sandboxing', font_broker_test)
+
+  # every fork+exec helper owner must reap its child on stop: these two
+  # executables assert kill(pid, 0) returns ESRCH after stop (a zombie
+  # would still answer), which is the regression shape of the defunct
+  # children the ui used to strand per window
+  image_child_test = executable('image-child-test',
+    'tests/image_child_test.c',
+    'src/platform/image_child.c',
+    'src/render/image_decode.c',
+    include_directories: core_inc,
+    dependencies: [m_dep],
+  )
+  test('image decoder helper reaped on stop', image_child_test)
+
+  iso_view_damage_test = executable('iso-view-damage-test',
+    'tests/iso_view_damage_test.c',
+    'src/isolation/iso_client.c',
+    include_directories: core_inc,
+  )
+  test('iso view damage-range conversion', iso_view_damage_test)
 
   split_layout_test = executable('split-layout-test',
     'tests/split_layout_test.c',

@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/prctl.h>
@@ -416,6 +417,7 @@ int main(int argc, char **argv)
     };
     pid_t child = forkpty(&master, NULL, NULL, &initial_size);
     if (child == 0) {
+        (void)signal(SIGCHLD, SIG_DFL); /* ignored dispositions survive exec */
         setenv("TERM", "xterm-256color", 1);
         setenv("COLORTERM", "truecolor", 1);
         /* the shell argument is a command line (the integration wrapper
@@ -599,6 +601,13 @@ int main(int argc, char **argv)
            reflect them so the client can size its window to match */
         header->columns = term_columns(terminal);
         header->rows = term_rows(terminal);
+        /* the publish loops below use the live termcore geometry, never
+           the spawn/resize-message locals: a core-initiated resize
+           (DECCOLM, CSI 8) changes term_rows() without any ui message,
+           and writing the stale locals under a header claiming the new
+           geometry would publish a torn shape */
+        uint16_t live_columns = header->columns;
+        uint16_t live_rows = header->rows;
         /* offset zero is the absent-string sentinel for every consumer,
            so interning starts at byte 1 — otherwise the first string of a
            frame is indistinguishable from "no string" */
@@ -653,7 +662,7 @@ int main(int argc, char **argv)
         uint16_t sb_count = term_scrollback_count(terminal);
         memset(header->visible_wrapped, 0, sizeof(header->visible_wrapped));
         memset(header->scrollback_wrapped, 0, sizeof(header->scrollback_wrapped));
-        for (uint16_t row = 0; row < rows && row < 256; row++) {
+        for (uint16_t row = 0; row < live_rows && row < 256; row++) {
             if (term_logical_row_wrapped(terminal, (uint32_t)sb_count + row)) {
                 header->visible_wrapped[row / 8] |= (uint8_t)(1u << (row % 8));
             }
@@ -665,10 +674,37 @@ int main(int argc, char **argv)
         }
 
         IsoCell *cells = (IsoCell *)(base + header->cell_region_off);
-        for (uint16_t row = 0; row < rows; row++) {
-            iso_write_row(base, header, cells + (size_t)row * ISO_LAYOUT_COLUMNS, terminal,
-                          iso_visible_row_at, row, columns, 0);
+        /* damage-accurate publishing: stage each row, compare its wire
+           bytes (including the grapheme/hyperlink string offsets just
+           interned into this frame's string region) against what the
+           segment already holds, and only rewrite rows that differ.
+           the reported range [damage_lo, damage_hi) is then exactly the
+           set of rows the ui must reconvert — previously this claimed
+           the full screen every frame, forcing full conversion in every
+           consumer. a row whose bytes compare equal keeps its old cells,
+           which stay valid because its strings were re-interned at the
+           same offsets during staging. a geometry change invalidates
+           the comparison basis, so it rewrites (and reports) everything */
+        static IsoCell staged_row[ISO_LAYOUT_COLUMNS];
+        static uint16_t published_columns = 0;
+        static uint16_t published_rows = 0;
+        bool geometry_changed = live_columns != published_columns || live_rows != published_rows;
+        uint32_t damage_lo = live_rows;
+        uint32_t damage_hi = 0;
+        for (uint16_t row = 0; row < live_rows; row++) {
+            iso_write_row(base, header, staged_row, terminal,
+                          iso_visible_row_at, row, live_columns, 0);
+            IsoCell *destination = cells + (size_t)row * ISO_LAYOUT_COLUMNS;
+            if (geometry_changed ||
+                memcmp(staged_row, destination, (size_t)live_columns * sizeof(IsoCell)) != 0) {
+                memcpy(destination, staged_row, (size_t)live_columns * sizeof(IsoCell));
+                if ((uint32_t)row < damage_lo) damage_lo = row;
+                damage_hi = (uint32_t)row + 1u;
+            }
         }
+        if (damage_hi == 0) damage_lo = 0; /* empty range: lo == hi == 0 */
+        published_columns = live_columns;
+        published_rows = live_rows;
         /* scrollback ring: publish the logical lines newest-region-first
            exactly as term_scrollback_cell_at indexes them — the ui reads
            them for scrollback viewing, search and selection. rows beyond
@@ -689,7 +725,7 @@ int main(int argc, char **argv)
             uint16_t scrollback_count = term_scrollback_count(terminal);
             for (uint16_t line = 0; line < scrollback_count && line < ISO_SCROLLBACK_ROWS; line++) {
                 iso_write_row(base, header, scrollback + (size_t)line * ISO_LAYOUT_COLUMNS, terminal,
-                              iso_scrollback_row_at, line, columns, 0);
+                              iso_scrollback_row_at, line, live_columns, 0);
             }
             last_published_count = current_count;
         }
@@ -708,8 +744,8 @@ int main(int argc, char **argv)
             placements[placement].span_pending = info.span_pending ? 1u : 0u;
         }
 
-        header->damage_row_lo = 0;
-        header->damage_row_hi = rows;
+        header->damage_row_lo = damage_lo;
+        header->damage_row_hi = damage_hi;
         __sync_synchronize();
         header->seqlock_hi++;
 
@@ -838,7 +874,28 @@ int main(int argc, char **argv)
        and the memory-safe boundary pointlessly alive) */
     kill(child, SIGHUP);
     kill(child, SIGTERM);
-    int status = 0;
-    (void)waitpid(child, &status, 0);
+    /* bounded reap with SIGKILL escalation: a shell that ignores SIGHUP
+       and SIGTERM (or is stopped) must not hold the parser — and with it
+       the ui's teardown — forever; the ui escalates against us next */
+    {
+        int status = 0;
+        bool reaped = false;
+        for (int attempt = 0; attempt < 50 && !reaped; attempt++) {
+            pid_t result = waitpid(child, &status, WNOHANG);
+            if (result == child || (result < 0 && errno == ECHILD)) reaped = true;
+            else if (result < 0 && errno != EINTR) reaped = true;
+            else {
+                struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000L};
+                (void)nanosleep(&delay, NULL);
+            }
+        }
+        if (!reaped) {
+            kill(child, SIGKILL);
+            for (;;) {
+                pid_t result = waitpid(child, &status, 0);
+                if (result == child || (result < 0 && errno != EINTR)) break;
+            }
+        }
+    }
     return 0;
 }

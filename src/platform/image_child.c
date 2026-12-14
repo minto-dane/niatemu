@@ -8,6 +8,8 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #if defined(__linux__)
 #include <stddef.h>
@@ -211,6 +213,10 @@ bool image_decoder_start(ImageDecoderChild *child)
         return false;
     }
     if (pid == 0) {
+        /* ignored dispositions survive exec — if this ui was itself
+           spawned by the session broker it may carry SIG_IGN for SIGCHLD;
+           the helper must start from defaults like any fresh program */
+        (void)signal(SIGCHLD, SIG_DFL);
         /* the parent's pipe ends must not survive into the helper, or the
            helper itself keeps the pipe open and EOF never reaches it when
            the parent dies — the helper would leak forever */
@@ -284,4 +290,41 @@ void image_decoder_stop(ImageDecoderChild *child)
     if (child->from_child[0] >= 0) close(child->from_child[0]);
     child->to_child[1] = child->from_child[0] = -1;
     child->active = false;
+    /* closing the request pipe is the helper's EOF exit path, but the
+       helper is this process's child: without waitpid it stays behind
+       as a defunct entry for the rest of the window's lifetime (one per
+       window — the helper is started exactly once per ui process).
+       reap with escalation; ECHILD means already reaped/auto-reaped */
+    if (child->pid > 0) {
+        pid_t pid = child->pid;
+        int status = 0;
+        bool reaped = false;
+        for (int attempt = 0; attempt < 20 && !reaped; attempt++) {
+            pid_t result = waitpid(pid, &status, WNOHANG);
+            if (result == pid || (result < 0 && errno == ECHILD)) reaped = true;
+            else if (result < 0 && errno != EINTR) reaped = true;
+            else {
+                struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000L};
+                (void)nanosleep(&delay, NULL);
+            }
+        }
+        if (!reaped) (void)kill(pid, SIGTERM);
+        for (int attempt = 0; attempt < 20 && !reaped; attempt++) {
+            pid_t result = waitpid(pid, &status, WNOHANG);
+            if (result == pid || (result < 0 && errno == ECHILD)) reaped = true;
+            else if (result < 0 && errno != EINTR) reaped = true;
+            else {
+                struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000L};
+                (void)nanosleep(&delay, NULL);
+            }
+        }
+        if (!reaped) {
+            (void)kill(pid, SIGKILL);
+            for (;;) {
+                pid_t result = waitpid(pid, &status, 0);
+                if (result == pid || (result < 0 && errno != EINTR)) break;
+            }
+        }
+        child->pid = -1;
+    }
 }

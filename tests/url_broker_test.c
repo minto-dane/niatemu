@@ -3,6 +3,8 @@
 
 #include "platform/url_broker.h"
 
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,9 +63,27 @@ int main(void)
         struct timespec delay = {.tv_sec = 0, .tv_nsec = 20000000L};
         nanosleep(&delay, NULL);
     }
+    /* stop must actually reap the broker child: a zombie still answers
+       kill(pid, 0), a reaped pid is gone (ESRCH). the old single-WNOHANG
+       stop raced the broker's exit and stranded exactly that zombie */
+    pid_t broker_pid = broker.child;
     url_broker_stop(&broker);
+    CHECK(broker_pid > 0);
+    CHECK(kill(broker_pid, 0) < 0 && errno == ESRCH);
     CHECK(observed);
     CHECK(strcmp(output, "https://example.invalid/safe\n") == 0);
+
+    /* repeated start/stop cycles must not accumulate defunct children */
+    for (unsigned cycle = 0; cycle < 3; cycle++) {
+        UrlBroker again;
+        url_broker_init(&again);
+        CHECK(url_broker_start(&again));
+        pid_t again_pid = again.child;
+        url_broker_stop(&again);
+        CHECK(again_pid > 0);
+        CHECK(kill(again_pid, 0) < 0 && errno == ESRCH);
+        CHECK(again.child == -1);
+    }
 
     unlink(script_path);
     unlink(output_path);

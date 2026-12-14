@@ -35,7 +35,15 @@ static int connect_control_socket(const char *path)
     if (connection < 0) return -1;
     struct sockaddr_un address = {0};
     address.sun_family = AF_UNIX;
-    snprintf(address.sun_path, sizeof(address.sun_path), "%s", path);
+    /* sun_path is a fixed 108 bytes: a longer runtime path can never be
+       addressed, and silently truncating it would connect to a wrong
+       (possibly attacker-chosen) socket name — fail explicitly instead */
+    size_t path_length = strlen(path);
+    if (path_length >= sizeof(address.sun_path)) {
+        close(connection);
+        return -1;
+    }
+    memcpy(address.sun_path, path, path_length + 1u);
     if (connect(connection, (struct sockaddr *)&address, sizeof(address)) != 0) {
         close(connection);
         return -1;
@@ -285,8 +293,12 @@ static void broker_loop(int socket, const char *shell)
                            socket name so it can be excluded */
                         if (strcmp(entry->d_name, request.working_directory) == 0) continue;
                         char path[256];
-                        if (strlen(directory) + 1u + strlen(entry->d_name) >= sizeof(path)) continue;
-                        snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
+                        size_t directory_length = strlen(directory);
+                        size_t entry_length = strlen(entry->d_name);
+                        if (directory_length + 1u + entry_length + 1u > sizeof(path)) continue;
+                        memcpy(path, directory, directory_length);
+                        path[directory_length] = '/';
+                        memcpy(path + directory_length + 1u, entry->d_name, entry_length + 1u);
                         int connection = connect_control_socket(path);
                         if (connection < 0) continue;
                         ssize_t written = 0;
@@ -489,6 +501,11 @@ static void broker_loop(int socket, const char *shell)
                 self_exe[0] != '\0' && strcmp(request.command, self_exe) == 0) {
                 pid_t detach_child = fork();
                 if (detach_child == 0) {
+                    /* this broker ignores SIGCHLD (SA_NOCLDWAIT auto-reap
+                       above); ignored dispositions survive exec, so reset
+                       explicitly or the new window inherits them and its
+                       own children's reaping silently changes meaning */
+                    (void)signal(SIGCHLD, SIG_DFL);
                     if (passed_fd != 245) {
                         (void)dup2(passed_fd, 245);
                     } else {
@@ -537,6 +554,7 @@ static void broker_loop(int socket, const char *shell)
                 strcmp(request.command, self_exe) == 0) {
                 pid_t window_child = fork();
                 if (window_child == 0) {
+                    (void)signal(SIGCHLD, SIG_DFL); /* see detach_child */
                     execl(request.command, request.command, (char *)NULL);
                     _exit(127);
                 }
@@ -579,6 +597,7 @@ static void broker_loop(int socket, const char *shell)
                 escaped[out] = '\0';
                 pid_t notify_child = fork();
                 if (notify_child == 0) {
+                    (void)signal(SIGCHLD, SIG_DFL); /* see detach_child */
                     execlp("gdbus", "gdbus", "call", "--session",
                            "--dest", "org.freedesktop.Notifications",
                            "--object-path", "/org/freedesktop/Notifications",
@@ -626,6 +645,7 @@ static void broker_loop(int socket, const char *shell)
             }
             pid_t child = fork();
             if (child == 0) {
+                (void)signal(SIGCHLD, SIG_DFL); /* see detach_child */
                 /* close the ui end of the control socket BEFORE exec: the
                    forked child inherits every broker fd, and keeping pair[0]
                    open here means the channel never sees EOF when the ui
@@ -764,6 +784,9 @@ static bool session_broker_spawn_internal(SessionBroker *broker, PosixPty *pty, 
     }
     pty->master = master;
     pty->child = (pid_t)response.child;
+    /* the broker forked this shell: it is the broker's child to reap
+       (SA_NOCLDWAIT there), never ours — posix_pty_close must not waitpid */
+    pty->owns_child = false;
     return true;
 }
 
@@ -1027,6 +1050,36 @@ bool session_broker_spawn(SessionBroker *broker, PosixPty *pty, uint16_t columns
     return session_broker_spawn_cwd(broker, pty, columns, rows, NULL);
 }
 
+/* reap one owned broker child with escalation: closing its socket gives
+   it an EOF exit path, SIGTERM covers a wedged loop, SIGKILL is the last
+   resort. EINTR retries; ECHILD (already reaped, or auto-reaped under an
+   inherited SIG_IGN) ends the wait instead of spinning on a dead pid */
+static void broker_reap_child(pid_t child)
+{
+    if (child <= 0) return;
+    int status = 0;
+    for (int attempt = 0; attempt < 20; attempt++) {
+        pid_t result = waitpid(child, &status, WNOHANG);
+        if (result == child || (result < 0 && errno == ECHILD)) return;
+        if (result < 0 && errno != EINTR) return;
+        struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000L};
+        (void)nanosleep(&delay, NULL);
+    }
+    (void)kill(child, SIGTERM);
+    for (int attempt = 0; attempt < 20; attempt++) {
+        pid_t result = waitpid(child, &status, WNOHANG);
+        if (result == child || (result < 0 && errno == ECHILD)) return;
+        if (result < 0 && errno != EINTR) return;
+        struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000L};
+        (void)nanosleep(&delay, NULL);
+    }
+    (void)kill(child, SIGKILL);
+    for (;;) {
+        pid_t result = waitpid(child, &status, 0);
+        if (result == child || (result < 0 && errno != EINTR)) return;
+    }
+}
+
 void session_broker_stop(SessionBroker *broker)
 {
     if (broker->socket >= 0) {
@@ -1034,17 +1087,7 @@ void session_broker_stop(SessionBroker *broker)
         broker->socket = -1;
     }
     if (broker->child > 0) {
-        int status;
-        for (int attempt = 0; attempt < 20; attempt++) {
-            pid_t result = waitpid(broker->child, &status, WNOHANG);
-            if (result == broker->child || result < 0) break;
-            struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000};
-            (void)nanosleep(&delay, NULL);
-        }
-        if (waitpid(broker->child, &status, WNOHANG) == 0) {
-            kill(broker->child, SIGTERM);
-            (void)waitpid(broker->child, &status, 0);
-        }
+        broker_reap_child(broker->child);
         broker->child = -1;
     }
 }

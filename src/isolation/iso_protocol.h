@@ -71,7 +71,13 @@ typedef struct IsoHeader {
     uint32_t string_region_used;
     uint32_t title_off;        /* byte offset in the string region, or 0 */
     uint32_t damage_row_lo;    /* inclusive first dirty row this frame */
-    uint32_t damage_row_hi;    /* inclusive last dirty row, or 0 when none */
+    uint32_t damage_row_hi;    /* exclusive end of the dirty range: rows are
+                                  [damage_row_lo, damage_row_hi); lo == hi
+                                  (both 0) means no visible cell changed.
+                                  the parser computes this from the exact
+                                  wire bytes it rewrote, so consumers may
+                                  reconvert only this range */
+
     uint64_t modes;            /* TermMode bitset — input encoding and ui
                                   behavior depend on parser-owned modes */
     uint8_t cursor_style;      /* TermCursorStyle as integer */

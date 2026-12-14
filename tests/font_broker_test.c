@@ -3,6 +3,8 @@
 
 #include <fcft/fcft.h>
 
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -66,7 +68,15 @@ int main(void)
     }
     fcft_destroy(after);
     fcft_destroy(before);
+    /* stop must reap the broker child: a zombie still answers
+       kill(pid, 0), a reaped pid is gone. this check runs before the
+       _exit below that intentionally skips the atexit pipeline */
+    pid_t broker_pid = broker.child;
     font_broker_stop(&broker);
+    if (broker_pid <= 0 || !(kill(broker_pid, 0) < 0 && errno == ESRCH)) {
+        fprintf(stderr, "font broker child %ld not reaped after stop\n", (long)broker_pid);
+        return 1;
+    }
     fcft_fini();
     /* lsan cannot scan inside the seccomp-confined process it correctly
        confined — leave through _exit, skipping the atexit pipeline */

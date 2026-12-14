@@ -314,6 +314,36 @@ void font_broker_memory_release(FontBrokerMemory *memory)
     memory->length = 0;
 }
 
+/* reap one owned broker child with escalation: closing its socket gives
+   it an EOF exit path, SIGTERM covers a wedged loop, SIGKILL is the last
+   resort. EINTR retries; ECHILD (already reaped, or auto-reaped under an
+   inherited SIG_IGN) ends the wait instead of spinning on a dead pid */
+static void broker_reap_child(pid_t child)
+{
+    if (child <= 0) return;
+    int status = 0;
+    for (int attempt = 0; attempt < 20; attempt++) {
+        pid_t result = waitpid(child, &status, WNOHANG);
+        if (result == child || (result < 0 && errno == ECHILD)) return;
+        if (result < 0 && errno != EINTR) return;
+        struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000L};
+        (void)nanosleep(&delay, NULL);
+    }
+    (void)kill(child, SIGTERM);
+    for (int attempt = 0; attempt < 20; attempt++) {
+        pid_t result = waitpid(child, &status, WNOHANG);
+        if (result == child || (result < 0 && errno == ECHILD)) return;
+        if (result < 0 && errno != EINTR) return;
+        struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000L};
+        (void)nanosleep(&delay, NULL);
+    }
+    (void)kill(child, SIGKILL);
+    for (;;) {
+        pid_t result = waitpid(child, &status, 0);
+        if (result == child || (result < 0 && errno != EINTR)) return;
+    }
+}
+
 void font_broker_stop(FontBroker *broker)
 {
     if (broker->socket >= 0) {
@@ -321,17 +351,7 @@ void font_broker_stop(FontBroker *broker)
         broker->socket = -1;
     }
     if (broker->child > 0) {
-        int status;
-        for (int attempt = 0; attempt < 20; attempt++) {
-            pid_t result = waitpid(broker->child, &status, WNOHANG);
-            if (result == broker->child || result < 0) break;
-            struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000};
-            (void)nanosleep(&delay, NULL);
-        }
-        if (waitpid(broker->child, &status, WNOHANG) == 0) {
-            kill(broker->child, SIGTERM);
-            (void)waitpid(broker->child, &status, 0);
-        }
+        broker_reap_child(broker->child);
         broker->child = -1;
     }
 }

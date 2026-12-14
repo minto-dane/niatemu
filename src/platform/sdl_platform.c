@@ -2148,6 +2148,7 @@ static bool terminal_session_create(TerminalSession *session, const TermConfig *
     (void)effective_command;
     session->pty.master = iso_shim_input_fd(session->terminal);
     session->pty.child = iso_shim_child_pid(session->terminal);
+    session->pty.owns_child = false; /* parser is the broker's child to reap */
     bool spawned = session->pty.master >= 0 && session->pty.child > 0;
     (void)broker; (void)columns; (void)rows; (void)working_directory;
 #else
@@ -5571,6 +5572,8 @@ int niatemu_platform_run(int argc, char **argv)
         posix_pty_close(&pty);
         term_renderer_free(renderer);
         term_free(terminal);
+        image_decoder_stop(&image_decoder);
+        g_image_decoder = NULL;
         return 1;
     }
     TerminalSession sessions[PTY_HUB_MAX_SESSIONS] = {0};
@@ -8443,6 +8446,12 @@ int niatemu_platform_run(int argc, char **argv)
     url_broker_stop(&url_broker);
     font_broker_stop(&font_broker);
     session_broker_stop(&session_broker);
+    /* reap the image helper: it is this process's child, and leaving its
+       teardown to process exit strands a defunct entry for every broker
+       stop above that takes real time (and forever if this path is ever
+       reused without exiting) */
+    image_decoder_stop(&image_decoder);
+    g_image_decoder = NULL;
     if (history_file != NULL) fclose(history_file);
     if (session_fd >= 0) close(session_fd);
     if (scrollback_export_fd >= 0) close(scrollback_export_fd);

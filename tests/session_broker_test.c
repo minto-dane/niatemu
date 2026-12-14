@@ -1,12 +1,36 @@
+#define _GNU_SOURCE
 #include "platform/session_broker.h"
 
+#include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
 int main(void)
 {
+    /* a directly spawned (owned) pty child must be reaped by close:
+       killed-but-not-waited shells used to linger as zombies under the
+       ui for its whole lifetime, one per closed session */
+    {
+        PosixPty direct = {.master = -1, .child = -1};
+        if (!posix_pty_spawn_cwd(&direct, "/bin/sh", 80, 24, NULL)) {
+            fprintf(stderr, "failed to spawn direct pty\n");
+            return 1;
+        }
+        pid_t direct_pid = direct.child;
+        if (!direct.owns_child) {
+            fprintf(stderr, "direct spawn did not mark child ownership\n");
+            return 1;
+        }
+        posix_pty_close(&direct);
+        if (!(kill(direct_pid, 0) < 0 && errno == ESRCH)) {
+            fprintf(stderr, "direct pty child %ld not reaped after close (zombie left behind)\n",
+                    (long)direct_pid);
+            return 1;
+        }
+    }
     SessionBroker broker;
     session_broker_init(&broker);
     if (!session_broker_start(&broker, "/bin/sh")) {
@@ -66,10 +90,19 @@ int main(void)
         }
     }
     posix_pty_close(&pty);
+    /* the broker child itself must be reaped by stop (a zombie would
+       still answer kill(pid, 0)); broker-spawned shells are the broker's
+       to reap, verified indirectly by the clean stop below */
+    pid_t broker_pid = broker.child;
     session_broker_stop(&broker);
+    if (broker_pid <= 0 || !(kill(broker_pid, 0) < 0 && errno == ESRCH)) {
+        fprintf(stderr, "session broker child %ld not reaped after stop\n", (long)broker_pid);
+        return 1;
+    }
     if (!found) {
         fprintf(stderr, "broker working directory output missing /tmp: %s\n", output);
         return 1;
     }
+    puts("session broker reap tests passed");
     return 0;
 }

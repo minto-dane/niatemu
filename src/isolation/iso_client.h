@@ -19,6 +19,11 @@ typedef struct IsoClient {
     uint8_t *base;
     size_t segment_size;
     uint32_t last_frame;
+    /* true only when iso_client_spawn forked the parser in this process.
+       broker-spawned and handoff-adopted parsers belong to the broker:
+       it reaps them, waitpid here can only fail with ECHILD, and death
+       must be probed without waitpid (see iso_client_alive) */
+    bool owns_child;
 } IsoClient;
 
 /* spawn the parser process for one terminal session. returns false when
@@ -73,6 +78,7 @@ typedef struct IsoViewState {
     IsoClient *client;
     TermCell *shadow;        /* columns*rows cells in renderer form */
     IsoCell *raw;            /* matching iso cells — grapheme decoding needs offsets */
+    IsoCell *scratch;        /* staging for parser-reported damaged rows only */
     uint16_t columns;
     uint16_t rows;
     uint16_t scroll_offset;
@@ -81,6 +87,13 @@ typedef struct IsoViewState {
        without this gate every single cell access re-copied the entire
        frame (measured: idle ui burned >10% cpu from blink repaints alone) */
     uint32_t refreshed_frame;
+    /* a converted frame exists in shadow/raw (first refresh always takes
+       the full path, whatever damage range the parser reports) */
+    bool has_frame;
+    /* next refresh must reconvert everything: geometry changed under a
+       failed realloc, or a torn damage-range read may have left the
+       shadow/raw pair inconsistent */
+    bool force_full;
 } IsoViewState;
 
 bool iso_view_init(IsoViewState *state, IsoClient *client, uint16_t columns, uint16_t rows);

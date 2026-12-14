@@ -44,6 +44,9 @@ bool iso_client_spawn(IsoClient *client, const char *parser_path,
     }
     pid_t child = fork();
     if (child == 0) {
+        /* ignored dispositions survive exec: never hand the parser an
+           inherited SIGCHLD=SIG_IGN (e.g. when this ui was broker-spawned) */
+        (void)signal(SIGCHLD, SIG_DFL);
         char cfd[16], sfd[16], cols[8], rws[8];
         snprintf(cfd, sizeof(cfd), "%d", pair[1]);
         snprintf(sfd, sizeof(sfd), "%d", client->shm_fd);
@@ -65,6 +68,7 @@ bool iso_client_spawn(IsoClient *client, const char *parser_path,
         return false;
     }
     client->child = child;
+    client->owns_child = true; /* we forked it: ours to reap in destroy */
     client->control_fd = pair[0];
     client->segment_size = iso_segment_size_for(columns, rows);
     /* the parser truncates the segment itself; wait for the header to
@@ -237,9 +241,30 @@ void iso_client_drain(IsoClient *client)
 bool iso_client_alive(IsoClient *client)
 {
     if (client->child <= 0) return false;
-    int status;
-    pid_t result = waitpid(client->child, &status, WNOHANG);
-    return result == 0;
+    if (client->owns_child) {
+        int status;
+        pid_t result;
+        do {
+            result = waitpid(client->child, &status, WNOHANG);
+        } while (result < 0 && errno == EINTR);
+        if (result == client->child || (result < 0 && errno == ECHILD)) {
+            /* reaped just now, or already reaped earlier: dead either
+               way — forget the pid so it can never be probed/signalled
+               again after the kernel recycles it */
+            client->child = -1;
+            return false;
+        }
+        return result == 0;
+    }
+    /* not our child (the session broker forked the parser): waitpid can
+       only answer ECHILD, which the old code misread as "dead" — every
+       adopted parser looked permanently dead. the broker auto-reaps
+       (SA_NOCLDWAIT), so existence is the available probe; instant pid
+       recycling within one session is not a practical concern, and the
+       shim's control-channel EOF probe remains the authoritative check
+       on the render path */
+    if (kill(client->child, 0) == 0 || errno == EPERM) return true;
+    return errno != ESRCH;
 }
 
 void iso_client_destroy(IsoClient *client)
@@ -249,19 +274,40 @@ void iso_client_destroy(IsoClient *client)
     /* the parser exits on control-channel eof, but do not rely on it: the
        child is both a resource and a security boundary, so teardown is
        explicit. sigterm first (the parser kills its shell on exit), then
-       reap — the ui is the parent and an unreaped child is a zombie leak */
+       reap when it is ours — the ui is then the parent and an unreaped
+       child is a zombie leak. for adopted parsers the broker parent
+       reaps; waiting with waitpid here would spin on ECHILD for a full
+       second per tab and then SIGKILL a possibly recycled pid, so poll
+       existence briefly instead and never escalate against a pid we do
+       not own */
     if (client->child > 0) {
-        kill(client->child, SIGTERM);
+        pid_t child = client->child;
+        kill(child, SIGTERM);
         int status;
-        for (int attempt = 0; attempt < 50; attempt++) {
-            pid_t reaped = waitpid(client->child, &status, WNOHANG);
-            if (reaped == client->child) break;
-            if (attempt == 49) {
-                kill(client->child, SIGKILL);
-                (void)waitpid(client->child, &status, 0);
+        if (client->owns_child) {
+            bool reaped = false;
+            for (int attempt = 0; attempt < 25 && !reaped; attempt++) {
+                pid_t result = waitpid(child, &status, WNOHANG);
+                if (result == child || (result < 0 && errno == ECHILD)) reaped = true;
+                else if (result < 0 && errno != EINTR) reaped = true;
+                else {
+                    struct timespec tiny = {.tv_sec = 0, .tv_nsec = 20000000L};
+                    nanosleep(&tiny, NULL);
+                }
             }
-            struct timespec tiny = {.tv_sec = 0, .tv_nsec = 20000000};
-            nanosleep(&tiny, NULL);
+            if (!reaped) {
+                kill(child, SIGKILL);
+                for (;;) {
+                    pid_t result = waitpid(child, &status, 0);
+                    if (result == child || (result < 0 && errno != EINTR)) break;
+                }
+            }
+        } else {
+            for (int attempt = 0; attempt < 25; attempt++) {
+                if (kill(child, 0) < 0 && errno == ESRCH) break;
+                struct timespec tiny = {.tv_sec = 0, .tv_nsec = 20000000L};
+                nanosleep(&tiny, NULL);
+            }
         }
         client->child = -1;
     }
@@ -344,16 +390,70 @@ bool iso_view_init(IsoViewState *state, IsoClient *client, uint16_t columns, uin
     size_t count = (size_t)columns * rows;
     state->shadow = calloc(count, sizeof(TermCell));
     state->raw = calloc(count, sizeof(IsoCell));
-    if (state->shadow == NULL || state->raw == NULL) {
-        free(state->shadow); free(state->raw);
-        state->shadow = NULL; state->raw = NULL;
+    state->scratch = calloc(count, sizeof(IsoCell));
+    if (state->shadow == NULL || state->raw == NULL || state->scratch == NULL) {
+        free(state->shadow); free(state->raw); free(state->scratch);
+        state->shadow = NULL; state->raw = NULL; state->scratch = NULL;
         return false;
     }
     state->client = client;
     state->columns = columns;
     state->rows = rows;
     state->scroll_offset = 0;
+    state->refreshed_frame = 0;
+    state->has_frame = false;
+    state->force_full = false;
     return true;
+}
+
+static void iso_convert_cell(TermCell *out, const IsoCell *in)
+{
+    out->scalar = in->scalar;
+    out->width = in->width;
+    out->continuation = in->continuation != 0;
+    out->drawn = in->scalar != 0 || in->grapheme_off != 0u;
+    out->attrs = in->attrs;
+    out->hyperlink = 0; /* indices are parser-local — hyperlink ui wiring is a protocol extension */
+    out->foreground = in->foreground;
+    out->background = in->background;
+}
+
+/* one consistent snapshot of the header fields refresh depends on:
+   geometry, damage range and the publish counter must all come from the
+   same seqlock generation, or a torn mix could convert cells from one
+   frame under another frame's damage range */
+typedef struct IsoFrameSnapshot {
+    uint32_t stamp;
+    uint32_t frame_counter;
+    uint16_t columns;
+    uint16_t rows;
+    uint32_t damage_lo; /* inclusive */
+    uint32_t damage_hi; /* exclusive; lo == hi means no cell damage */
+} IsoFrameSnapshot;
+
+static bool iso_frame_snapshot(const IsoHeader *header, IsoFrameSnapshot *out)
+{
+    for (int retry = 0; retry < 8; retry++) {
+        uint32_t lo = header->seqlock_lo;
+        __sync_synchronize();
+        uint16_t columns = header->columns;
+        uint16_t rows = header->rows;
+        uint32_t damage_lo = header->damage_row_lo;
+        uint32_t damage_hi = header->damage_row_hi;
+        uint32_t counter = header->frame_counter;
+        __sync_synchronize();
+        uint32_t hi = header->seqlock_hi;
+        if (lo == hi && lo != 0) {
+            out->stamp = lo;
+            out->frame_counter = counter;
+            out->columns = columns;
+            out->rows = rows;
+            out->damage_lo = damage_lo;
+            out->damage_hi = damage_hi;
+            return true;
+        }
+    }
+    return false;
 }
 
 bool iso_view_refresh(IsoViewState *state)
@@ -367,37 +467,108 @@ bool iso_view_refresh(IsoViewState *state)
     uint32_t published = header->frame_counter;
     __sync_synchronize();
     if (state->refreshed_frame == published && state->shadow != NULL) return true;
-    size_t needed = (size_t)header->columns * header->rows;
+
+    /* one consistent generation for geometry + damage + counter */
+    IsoFrameSnapshot frame;
+    if (!iso_frame_snapshot(header, &frame)) return false;
+    if (state->refreshed_frame == frame.frame_counter && state->shadow != NULL) return true;
+    if (frame.columns == 0 || frame.rows == 0) return false;
+    size_t needed = (size_t)frame.columns * frame.rows;
     size_t have = (size_t)state->columns * state->rows;
-    if (needed != have) {
-        /* resize the shadow to match the parser's geometry — resize protocol
-           is capped by the fixed segment size, so this only shrinks/grows
-           within bounded cost */
+    bool geometry_changed = needed != have || state->shadow == NULL ||
+                            state->raw == NULL || state->scratch == NULL;
+    if (geometry_changed) {
+        /* resize the shadow family to match the parser's geometry —
+           resize protocol is capped by the fixed segment size, so this
+           only shrinks/grows within bounded cost. assign each successful
+           realloc immediately: the old code returned false with the old
+           pointers still in the struct even after realloc had moved or
+           freed them (use-after-free on the next refresh) */
         TermCell *shadow = realloc(state->shadow, needed * sizeof(TermCell));
+        if (shadow != NULL) state->shadow = shadow;
         IsoCell *raw = realloc(state->raw, needed * sizeof(IsoCell));
-        if (shadow == NULL || raw == NULL || needed == 0) return false;
-        state->shadow = shadow;
-        state->raw = raw;
-        state->columns = header->columns;
-        state->rows = header->rows;
+        if (raw != NULL) state->raw = raw;
+        IsoCell *scratch = realloc(state->scratch, needed * sizeof(IsoCell));
+        if (scratch != NULL) state->scratch = scratch;
+        if (shadow == NULL || raw == NULL || scratch == NULL || needed == 0) {
+            /* partial resize leaves the three buffers at different sizes,
+               and no single geometry is then safe to index all of them
+               with — drop them all (dims zero makes cell_at return NULL)
+               and let the next refresh reallocate from scratch */
+            free(state->shadow); free(state->raw); free(state->scratch);
+            state->shadow = NULL; state->raw = NULL; state->scratch = NULL;
+            state->columns = 0;
+            state->rows = 0;
+            state->has_frame = false;
+            state->force_full = true;
+            return false;
+        }
+        state->columns = frame.columns;
+        state->rows = frame.rows;
         have = needed;
+        state->force_full = true; /* grown tail is uninitialised until a full pass */
     }
-    size_t cells = (size_t)header->columns * header->rows;
-    if (cells > have) cells = have;
-    if (!iso_client_read_frame(state->client, state->raw, cells)) return false;
-    for (size_t i = 0; i < cells; i++) {
-        TermCell *out = &state->shadow[i];
-        const IsoCell *in = &state->raw[i];
-        out->scalar = in->scalar;
-        out->width = in->width;
-        out->continuation = in->continuation != 0;
-        out->drawn = in->scalar != 0 || in->grapheme_off != 0u;
-        out->attrs = in->attrs;
-        out->hyperlink = 0; /* indices are parser-local — hyperlink ui wiring is a protocol extension */
-        out->foreground = in->foreground;
-        out->background = in->background;
+
+    bool damage_sane = frame.damage_lo <= frame.damage_hi &&
+                       frame.damage_hi <= (uint32_t)frame.rows;
+    bool use_damage = !geometry_changed && !state->force_full && state->has_frame &&
+                      state->scratch != NULL && damage_sane;
+    if (use_damage && frame.damage_lo == frame.damage_hi) {
+        /* parser published without touching any visible cell (colour-only
+           or event-only frame): the shadow is already the newest frame */
+        state->refreshed_frame = frame.frame_counter;
+        return true;
     }
-    state->refreshed_frame = published;
+    if (use_damage) {
+        /* damage-based differential conversion, in two phases so a torn
+           read can never mutate the displayed shadow:
+           1. stage only the damaged rows from the segment and re-verify
+              the seqlock stamp — a mismatch abandons the refresh with
+              shadow/raw untouched (the previous frame stays correct);
+           2. convert only cells whose wire bytes actually changed
+              (a damaged row from a scroll still differs in few cells,
+              and grapheme/hyperlink offset shifts compare unequal and
+              are reconverted with their new offsets) */
+        const IsoCell *cells = (const IsoCell *)(state->client->base + header->cell_region_off);
+        for (uint32_t row = frame.damage_lo; row < frame.damage_hi; row++) {
+            memcpy(state->scratch + (size_t)row * frame.columns,
+                   cells + (size_t)row * ISO_LAYOUT_COLUMNS,
+                   (size_t)frame.columns * sizeof(IsoCell));
+        }
+        __sync_synchronize();
+        if (header->seqlock_hi != frame.stamp) return false;
+        for (uint32_t row = frame.damage_lo; row < frame.damage_hi; row++) {
+            size_t base_index = (size_t)row * frame.columns;
+            bool row_changed = false;
+            for (uint16_t column = 0; column < frame.columns; column++) {
+                size_t index = base_index + column;
+                if (memcmp(&state->scratch[index], &state->raw[index], sizeof(IsoCell)) != 0) {
+                    iso_convert_cell(&state->shadow[index], &state->scratch[index]);
+                    row_changed = true;
+                }
+            }
+            if (row_changed) {
+                memcpy(state->raw + base_index, state->scratch + base_index,
+                       (size_t)frame.columns * sizeof(IsoCell));
+            }
+        }
+        state->refreshed_frame = frame.frame_counter;
+        state->has_frame = true;
+        return true;
+    }
+
+    /* full path: first frame, geometry change, forced rebuild, or a
+       damage range we cannot trust (insane values from a buggy or
+       malicious parser degrade to correct-but-slower, never wrong) */
+    size_t cells_count = needed;
+    if (cells_count > have) cells_count = have;
+    if (!iso_client_read_frame(state->client, state->raw, cells_count)) return false;
+    for (size_t i = 0; i < cells_count; i++) {
+        iso_convert_cell(&state->shadow[i], &state->raw[i]);
+    }
+    state->refreshed_frame = frame.frame_counter;
+    state->has_frame = true;
+    state->force_full = false;
     return true;
 }
 
@@ -427,8 +598,12 @@ void iso_view_destroy(IsoViewState *state)
 {
     free(state->shadow);
     free(state->raw);
+    free(state->scratch);
     state->shadow = NULL;
     state->raw = NULL;
+    state->scratch = NULL;
+    state->has_frame = false;
+    state->force_full = false;
 }
 
 /* adopt a parser spawned elsewhere (the session broker — required once the
@@ -440,6 +615,7 @@ bool iso_client_adopt(IsoClient *client, int control_fd, int shm_fd, pid_t child
     client->control_fd = control_fd;
     client->shm_fd = shm_fd;
     client->child = child;
+    client->owns_child = false; /* broker/handoff parent reaps it */
     client->segment_size = iso_segment_size_for(columns, rows);
     client->base = MAP_FAILED;
     return true;
