@@ -80,6 +80,9 @@ hardening_link_flags = cc.get_supported_link_arguments([
 
 runtime_checks = get_option('runtime_checks')
 asan_active = (runtime_checks == 'asan' or runtime_checks == 'maximum') or get_option('b_sanitize') != 'none'
+# msan/tsan also replace the allocator and conflict with scudo/cfi/lto
+allocator_replaced = asan_active or runtime_checks == 'msan' or runtime_checks == 'tsan'
+shadow_sanitizer = runtime_checks == 'msan' or runtime_checks == 'tsan'
 # safestack and the sanitizer runtimes share sanitizer-common symbols and
 # cannot be linked together, so any active runtime sanitizer displaces it
 sanitizer_active = runtime_checks != 'none' or asan_active
@@ -106,7 +109,9 @@ if cc.get_id() == 'clang'
   endif
   # CFI requires LTO and explicit visibility in the same invocation, so probe them as a unit.
   cfi_args = ['-flto', '-fsanitize=cfi', '-fvisibility=hidden']
-  if cc.has_multi_arguments(cfi_args) and cc.has_multi_link_arguments(cfi_args)
+  # tsan is documented incompatible with cfi, and msan-instrumented lto
+  # objects break the cfi lowering — the shadow flavors get neither
+  if not shadow_sanitizer and cc.has_multi_arguments(cfi_args) and cc.has_multi_link_arguments(cfi_args)
     hardening_flags += cfi_args
     hardening_link_flags += cfi_args
   endif
@@ -117,7 +122,7 @@ if cc.get_id() == 'clang'
   # asan already replaces the allocator, so the sanitize build must skip it.
   # scudo + ubsan coexist fine (verified); only asan replaces the allocator.
   # safestack is the conflicting piece and is handled above.
-  if not asan_active
+  if not allocator_replaced
     scudo_args = ['-fsanitize=scudo']
     if cc.has_multi_link_arguments(scudo_args)
       hardening_link_flags += scudo_args
@@ -171,6 +176,26 @@ if runtime_checks != 'none' and get_option('b_sanitize') == 'none'
   elif runtime_checks == 'asan'
     rc_args = cc.get_supported_arguments([
       '-fsanitize=address,undefined',
+      '-fno-sanitize-recover=all',
+      '-fno-omit-frame-pointer',
+    ])
+  elif runtime_checks == 'msan'
+    # memorysanitizer: uninitialized-memory detection. mutually exclusive
+    # with asan (shadow-memory conflict) and only meaningful when every
+    # linked library is instrumented too — used for the core-only test
+    # harnesses in ci, never for the gui binary. track-origins=2 records
+    # the full allocation chain of the poisoned memory.
+    rc_args = cc.get_supported_arguments([
+      '-fsanitize=memory',
+      '-fsanitize-memory-track-origins=2',
+      '-fno-sanitize-recover=all',
+      '-fno-omit-frame-pointer',
+    ])
+  elif runtime_checks == 'tsan'
+    # threadsanitizer: data-race detection. also mutually exclusive with
+    # asan. pie is mandatory for tsan and already forced globally.
+    rc_args = cc.get_supported_arguments([
+      '-fsanitize=thread',
       '-fno-sanitize-recover=all',
       '-fno-omit-frame-pointer',
     ])

@@ -1,0 +1,187 @@
+name: security
+
+# deep security validation beyond the per-pr build: memory/origin tracking
+# (msan), data-race detection build (tsan) and coverage-guided fuzzing.
+# these flavors are mutually exclusive with the asan release build, so they
+# live in their own workflow. per-pr runs are short; the nightly schedule
+# runs the long campaigns whose minutes actually buy coverage.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  schedule:
+    - cron: '17 4 * * *'  # nightly long fuzz campaign
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  msan-core:
+    # memorysanitizer detects reads of uninitialized memory — the class
+    # asan cannot see. the gui binary cannot be msan-instrumented without
+    # rebuilding its entire shared-library closure (x11/fontconfig/pixman
+    # and everything beneath them), but the terminal core — the code that
+    # actually processes hostile input — links only the vendored utf8proc,
+    # which IS compiled here and therefore instrumented. libc itself is
+    # covered by msan's interceptors for the functions the core uses.
+    name: msan core harnesses
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: system dependencies
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 23 all >/dev/null 2>&1 || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang-23 meson ninja-build pkg-config cmake git wget \
+            libfontconfig-dev libfreetype-dev libharfbuzz-dev libutf8proc-dev \
+            libpixman-1-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxtst-dev libxss-dev libgl1-mesa-dev libegl1-mesa-dev \
+            libdbus-1-dev libibus-1.0-dev
+      - name: cache vendored dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('tools/build-deps.sh') }}-v1
+      - name: build vendored dependencies
+        run: tools/build-deps.sh
+      - name: build msan core harnesses
+        env:
+          CC: clang-23
+        run: |
+          export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
+          meson setup build-msan --buildtype=release -Druntime_checks=msan
+          ninja -C build-msan termcore-test chunk-determinism-test edge-case-test \
+            sixel-test image-test progress-test protocol-combination-test
+      - name: run msan harnesses
+        env:
+          MSAN_OPTIONS: halt_on_error=1:abort_on_error=1:print_stacktrace=1:exit_code=86
+        run: |
+          ./build-msan/termcore-test
+          ./build-msan/chunk-determinism-test
+          ./build-msan/edge-case-test
+          ./build-msan/sixel-test
+          ./build-msan/image-test
+          ./build-msan/progress-test
+          ./build-msan/protocol-combination-test
+
+  msan-fuzz:
+    # the coverage-guided fuzzer built with msan instead of asan — hunts
+    # uninitialized reads across the input space rather than the fixed
+    # test vectors. same closure argument as msan-core makes this sound:
+    # the target links only core + vendored utf8proc.
+    name: msan fuzz campaign
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: system dependencies
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 23 all >/dev/null 2>&1 || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang-23 libutf8proc-dev g++
+      - name: build msan fuzzer
+        run: |
+          clang-23 -O1 -g -fsanitize=fuzzer,memory -fsanitize-memory-track-origins=2 \
+            -fno-sanitize-recover=all -fno-omit-frame-pointer \
+            -o lfuzz-msan verification/fuzz/fuzz_libfuzzer.c src/core/*.c \
+            third_party/utf8proc/utf8proc.c -I src -I third_party/utf8proc -lm -L"$(dirname "$(gcc -print-libgcc-file-name)")"
+      - name: run campaign
+        env:
+          MSAN_OPTIONS: halt_on_error=1:exit_code=86
+        run: |
+          MINUTES=8
+          if [ "${{ github.event_name }}" = "schedule" ]; then MINUTES=120; fi
+          mkdir -p artifacts-msan
+          ./lfuzz-msan verification/fuzz/seed_corpus -artifact_prefix=artifacts-msan/ \
+            -max_len=2048 -timeout=10 -rss_limit_mb=2048 \
+            -max_total_time=$((MINUTES * 60)) -print_final_stats=1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: msan-fuzz-artifacts
+          path: artifacts-msan/
+          if-no-files-found: ignore
+
+  asan-fuzz:
+    # the established asan+ubsan campaign — moved here so every pr gets a
+    # short burst and the nightly gets the long run, instead of fuzzing
+    # being a manual activity.
+    name: asan+ubsan fuzz campaign
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: system dependencies
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 23 all >/dev/null 2>&1 || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang-23 libutf8proc-dev g++
+      - name: build asan fuzzer
+        run: |
+          clang-23 -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
+            -o lfuzz-asan verification/fuzz/fuzz_libfuzzer.c src/core/*.c \
+            third_party/utf8proc/utf8proc.c -I src -I third_party/utf8proc -lm -L"$(dirname "$(gcc -print-libgcc-file-name)")"
+      - name: run campaign
+        run: |
+          MINUTES=8
+          if [ "${{ github.event_name }}" = "schedule" ]; then MINUTES=120; fi
+          mkdir -p artifacts-asan
+          ./lfuzz-asan verification/fuzz/seed_corpus -artifact_prefix=artifacts-asan/ \
+            -max_len=2048 -timeout=10 -rss_limit_mb=2048 \
+            -max_total_time=$((MINUTES * 60)) -print_final_stats=1
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: asan-fuzz-artifacts
+          path: artifacts-asan/
+          if-no-files-found: ignore
+
+  tsan-build:
+    # threadsanitizer is built but deliberately not runtime-tested here:
+    # niatemu's concurrency is multi-PROCESS with explicit shared-memory
+    # protocols, not threads — the ui process is seccomp-confined without
+    # clone/fork, which tsan's runtime threads require, and tsan cannot
+    # model the lock-free cross-process protocol regardless (it would be a
+    # false-positive oracle, and meaningless tests are worse than none).
+    # the build check keeps the flavor compilable so threaded components
+    # can opt into it deliberately in future.
+    name: tsan flavor build check
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: system dependencies
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 23 all >/dev/null 2>&1 || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            clang-23 meson ninja-build pkg-config cmake git wget \
+            libfontconfig-dev libfreetype-dev libharfbuzz-dev libutf8proc-dev \
+            libpixman-1-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxtst-dev libxss-dev libgl1-mesa-dev libegl1-mesa-dev \
+            libdbus-1-dev libibus-1.0-dev
+      - name: cache vendored dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('tools/build-deps.sh') }}-v1
+      - name: build vendored dependencies
+        run: tools/build-deps.sh
+      - name: build tsan binary
+        env:
+          CC: clang-23
+        run: |
+          export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
+          meson setup build-tsan --buildtype=release -Druntime_checks=tsan
+          ninja -C build-tsan niatemu-iso termcore-test
