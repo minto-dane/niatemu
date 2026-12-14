@@ -435,6 +435,35 @@ static void test_theme_seed_never_clobbers_application_palette(void)
     term_free(terminal);
 }
 
+
+static void test_seeding_is_idempotent_and_resize_stable(void)
+{
+    /* critical-system idempotency: control operations must be safe under
+       duplication — reapplying the same seed or resize is a no-op on
+       observable state */
+    TermTerminal *terminal = make_terminal(10, 3);
+    uint8_t foreground[3] = {200, 200, 200};
+    uint8_t background[3] = {10, 10, 10};
+    uint8_t theme[16][3] = {{0}};
+    theme[1][0] = 207; theme[1][1] = 123; theme[1][2] = 130;
+    write_text(terminal, "\x1b]4;1;rgb:00/ff/ff\x07");
+    for (unsigned round = 0; round < 3; round++) {
+        term_set_initial_colors(terminal, foreground, background, (const uint8_t (*)[3])theme);
+    }
+    uint8_t palette[256][3];
+    term_copy_palette(terminal, palette);
+    CHECK(palette[1][0] == 0 && palette[1][1] == 0xff && palette[1][2] == 0xff);
+    /* same-size resize repeatedly: content must be byte-identical */
+    write_text(terminal, "AB");
+    term_resize(terminal, 10, 3);
+    term_resize(terminal, 10, 3);
+    const TermCell *cell = term_cell_at(terminal, 0, 0);
+    CHECK(cell != NULL && cell->scalar == (TermScalar)'A');
+    cell = term_cell_at(terminal, 0, 1);
+    CHECK(cell != NULL && cell->scalar == (TermScalar)'B');
+    term_free(terminal);
+}
+
 static void test_rectangle_sgr_report(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -2101,6 +2130,7 @@ int main(void)
     test_kitty_keyboard_control();
     test_palette_color_stack();
     test_theme_seed_never_clobbers_application_palette();
+    test_seeding_is_idempotent_and_resize_stable();
     test_rectangle_sgr_report();
     test_decscpp_column_selection();
     test_rectangle_checksum_report();

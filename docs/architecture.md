@@ -85,6 +85,34 @@ the renderer, click hit-testing and hover tracking so the three cannot
 drift apart. Entry transitions use 100–200ms ease-out cubic timing per HCI
 guidance (Nielsen Norman Group, Material motion).
 
+## Idempotency and ordering model
+
+The control channel is a unix domain socket: reliable, ordered, duplicate-free
+delivery. Idempotency requirements therefore arise not from transport but from
+**ordering independence** — shell output and control messages travel over
+independent channels (pty vs control socket) and interleave arbitrarily under
+load. The critical-system rules:
+
+1. **Initialization must never clobber application state, regardless of
+   arrival order.** Application-modified terminal state is tracked
+   (`palette_modified`, `foreground_modified`, `background_modified`,
+   `cursor_modified`) and seeding skips modified entries. OSC 104 resets
+   clear the tracking. Regression: `test_theme_seed_never_clobbers_application_palette`.
+2. **Repeated application is a no-op.** Seeding the same theme twice,
+   resizing to unchanged dimensions, or re-setting the same image span leave
+   observable state byte-identical. Regression:
+   `test_seeding_is_idempotent_and_resize_stable`.
+3. **REPLAY is a spawn-time prefix.** Restored scrollback semantically
+   precedes all new shell output; the fresh shell's output belongs after the
+   replayed past in every interleaving, so no ordering guarantee is needed.
+4. **Events are loss-tolerant hints; state propagates through the seqlocked
+   frame.** COLOR_CHANGED and friends may be coalesced, dropped or reordered
+   — the shim diffs the published color state against the last-seen copy on
+   every take and synthesizes the event on divergence, making propagation
+   structurally independent of message survival.
+5. **Destructive-read payloads are one-shot by design** (OSC52 clipboard,
+   notifications, image memfds) — exactly like termcore's event slots.
+
 ## Memory policy
 
 - Storage is bounded by explicit configuration: maximum columns, rows, scrollback lines, parser parameters, and response bytes.

@@ -1442,6 +1442,8 @@ void term_set_initial_colors(TermTerminal *terminal, const uint8_t foreground[3]
         memcpy(terminal->base_cursor_rgb, foreground, 3);
         if (!terminal->foreground_modified) {
             memcpy(terminal->foreground_rgb, foreground, 3);
+        }
+        if (!terminal->cursor_modified) {
             memcpy(terminal->cursor_rgb, foreground, 3);
         }
     }
@@ -3988,6 +3990,7 @@ static void terminal_set_default_rgb(TermTerminal *terminal, unsigned command, c
         command == 11 ? terminal->background_rgb : terminal->cursor_rgb;
     if (command == 10) terminal->foreground_modified = true;
     if (command == 11) terminal->background_modified = true;
+    if (command == 12) terminal->cursor_modified = true;
     if (memcmp(destination, rgb, 3) != 0) {
         memcpy(destination, rgb, 3);
         terminal->events |= TERM_EVENT_COLOR_CHANGED;

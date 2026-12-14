@@ -265,6 +265,7 @@ struct TermTerminal {
     uint32_t palette_modified[8];
     bool foreground_modified;
     bool background_modified;
+    bool cursor_modified;
     uint8_t foreground_rgb[3];
     uint8_t background_rgb[3];
     uint8_t base_foreground_rgb[3];
