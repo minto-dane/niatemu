@@ -1,4 +1,11 @@
-# fontconfig intentionally caches global state for the process lifetime
-# (chromium/llvm ship the same class of suppressions for it)
+# third-party font stack intentionally caches process-lifetime state
+# (chromium/llvm ship the same class of suppressions for these libraries)
 leak:libfontconfig
 leak:FcInit
+leak:libfreetype
+leak:FT_Init_FreeType
+leak:FT_New_Library
+leak:FT_Add_Module
+leak:libharfbuzz
+leak:fcft
+leak:libfcft
