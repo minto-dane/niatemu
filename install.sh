@@ -78,7 +78,8 @@ echo "==> building vendored SDL3/fcft (one-time, cached in .deps)"
 sh "$ROOT/tools/build-deps.sh"
 
 cd "$ROOT"
-export PKG_CONFIG_PATH="$ROOT/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$ROOT/.deps/sdl3/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+MULTIARCH=$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || gcc -print-multiarch 2>/dev/null || echo x86_64-linux-gnu)
+export PKG_CONFIG_PATH="$ROOT/.deps/fcft-shaped/lib/$MULTIARCH/pkgconfig:$ROOT/.deps/sdl3/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
 # fcft may install into lib/ rather than lib/x86_64-linux-gnu on some distros
 for pc in "$ROOT"/.deps/fcft-shaped/lib*/pkgconfig "$ROOT"/.deps/fcft-shaped/lib/*/pkgconfig; do
     [ -d "$pc" ] && PKG_CONFIG_PATH="$pc:$PKG_CONFIG_PATH"
@@ -124,12 +125,16 @@ if [ -x build-release/niatemu-iso ] && [ -x build-release/niatemu-parser ]; then
     # them (libc.so.6666 vs libc.so), so copy exactly what the parser
     # binary declares as NEEDED plus the loader itself
     FILRT=""
+    LD_FIL=""
     for cand in /opt/fil/lib "$ROOT/.deps/filc-toolchain/pizfix/lib"; do
-        [ -f "$cand/ld-fil1-x86_64.so" ] && FILRT="$cand" && break
+        for loader in "$cand"/ld-fil1-*.so; do
+            [ -f "$loader" ] && FILRT="$cand" && LD_FIL="$loader" && break
+        done
+        [ -n "$FILRT" ] && break
     done
     if [ -n "$FILRT" ]; then
         mkdir -p "$LIBDIR/fil-rt"
-        cp -L "$FILRT/ld-fil1-x86_64.so" "$LIBDIR/fil-rt/" 2>/dev/null || true
+        cp -L "$LD_FIL" "$LIBDIR/fil-rt/" 2>/dev/null || true
         # copy the parser's direct deps plus the transitive closure (the
         # fil-c runtime libs depend on each other); iterate to a fixed point
         NEEDED_LIBS=$(readelf -d "$LIBDIR/niatemu-parser" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p')
@@ -148,14 +153,15 @@ if [ -x build-release/niatemu-iso ] && [ -x build-release/niatemu-parser ]; then
                 ""|*" ")[ -z "$(printf '%s' "$TODO" | tr -d ' ')" ] && break ;;
             esac
         done
-        if [ -f "$LIBDIR/fil-rt/ld-fil1-x86_64.so" ]; then
+        LD_FIL_BASE=$(basename "$LD_FIL")
+        if [ -f "$LIBDIR/fil-rt/$LD_FIL_BASE" ]; then
             if ! need_cmd patchelf; then
                 echo "error: patchelf is required to relocate the fil-c parser runtime." >&2
                 echo "       install it (apt/dnf/pacman: patchelf) or the parser would" >&2
                 echo "       silently depend on /opt/fil existing on this machine." >&2
                 exit 1
             fi
-            patchelf --set-interpreter "$LIBDIR/fil-rt/ld-fil1-x86_64.so" \
+            patchelf --set-interpreter "$LIBDIR/fil-rt/$LD_FIL_BASE" \
                      --set-rpath "$LIBDIR/fil-rt" "$LIBDIR/niatemu-parser"
         fi
     fi
@@ -166,7 +172,8 @@ else
 fi
 # bundle the exact shared libraries the build linked against
 cp -L "$ROOT"/.deps/sdl3/lib/libSDL3.so* "$LIBDIR/" 2>/dev/null || true
-cp -L "$ROOT"/.deps/fcft-shaped/lib/x86_64-linux-gnu/libfcft.so* "$LIBDIR/" 2>/dev/null || \
+MULTIARCH=$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || gcc -print-multiarch 2>/dev/null || echo x86_64-linux-gnu)
+cp -L "$ROOT"/.deps/fcft-shaped/lib/"$MULTIARCH"/libfcft.so* "$LIBDIR/" 2>/dev/null || \
     cp -L "$ROOT"/.deps/fcft-shaped/lib/libfcft.so* "$LIBDIR/" 2>/dev/null || true
 # bundle libutf8proc: its soname differs across distributions (so.2 on
 # ubuntu, so.3 on debian 13), so depending on the system package is fragile

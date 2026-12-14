@@ -25,7 +25,14 @@ cp -r "$SRC_PREFIX"/lib/niatemu/* "$STAGE/opt/niatemu/"
 # deb whose memory-safe parser cannot start silently degrades to nothing.
 ARCH=$(dpkg --print-architecture 2>/dev/null || echo amd64)
 if [ -f "$STAGE/opt/niatemu/niatemu-parser" ]; then
-    patchelf --set-interpreter /opt/niatemu/fil-rt/ld-fil1-x86_64.so              --set-rpath /opt/niatemu/fil-rt              "$STAGE/opt/niatemu/niatemu-parser"
+    # the loader name is arch-specific (ld-fil1-x86_64.so / ld-fil1-aarch64.so)
+    # — use whatever install.sh actually bundled rather than hardcoding
+    LD_FIL_BASE=$(basename "$(ls "$STAGE"/opt/niatemu/fil-rt/ld-fil1-*.so 2>/dev/null | head -1)" 2>/dev/null)
+    if [ -z "$LD_FIL_BASE" ] || [ ! -f "$STAGE/opt/niatemu/fil-rt/$LD_FIL_BASE" ]; then
+        echo "error: no fil-c loader in the staged tree — parser would be dead on user machines" >&2
+        exit 1
+    fi
+    patchelf --set-interpreter "/opt/niatemu/fil-rt/$LD_FIL_BASE"              --set-rpath /opt/niatemu/fil-rt              "$STAGE/opt/niatemu/niatemu-parser"
 fi
 # libdecor loads its GTK plugin by preference when present: the GTK stack
 # costs tens of megabytes of RSS and performs runtime file IO that crashes
