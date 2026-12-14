@@ -85,6 +85,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2  # version-bump detection diffs against HEAD~1
       - name: system dependencies
         run: |
           wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
@@ -134,6 +136,8 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2  # version-bump detection diffs against HEAD~1
       - name: system dependencies
         run: |
           wget -q https://apt.llvm.org/llvm.sh -O /tmp/llvm.sh
