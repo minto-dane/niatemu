@@ -170,7 +170,7 @@ jobs:
             libxi-dev libxtst-dev libxss-dev libxkbcommon-x11-dev libgl1-mesa-dev \
             libegl1-mesa-dev fonts-jetbrains-mono libdbus-1-dev libibus-1.0-dev fcitx5-frontend-gtk3 \
             xvfb openbox xdotool wmctrl x11-utils imagemagick xterm xsel \
-            dbus-x11 python3-pil patchelf linux-libc-dev less tmux
+            dbus-x11 python3-pil patchelf linux-libc-dev less tmux scrot
       - name: cache vendored dependencies
         uses: actions/cache@v4
         with:
