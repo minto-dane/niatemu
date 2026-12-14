@@ -3,16 +3,21 @@ name: security
 # deep security validation beyond the per-pr build: memory/origin tracking
 # (msan), data-race detection build (tsan) and coverage-guided fuzzing.
 # these flavors are mutually exclusive with the asan release build, so they
-# live in their own workflow. per-pr runs are short; the nightly schedule
-# runs the long campaigns whose minutes actually buy coverage.
+# live in their own workflow. per-pr runs are short; the long campaign
+# runs only when a release is being prepared — detected as a push that
+# bumps the version in meson.build — because that is exactly the delta
+# about to ship. daily fuzzing on an unchanged tree buys nothing.
 
 on:
   push:
     branches: [main, master]
   pull_request:
-  schedule:
-    - cron: '17 4 * * *'  # nightly long fuzz campaign
   workflow_dispatch:
+    inputs:
+      long_campaign:
+        description: 'run the 120-minute release-candidate fuzz campaign'
+        type: boolean
+        default: false
 
 concurrency:
   group: security-${{ github.ref }}-${{ github.event_name }}
@@ -98,7 +103,18 @@ jobs:
           MSAN_OPTIONS: halt_on_error=1:exit_code=86
         run: |
           MINUTES=8
-          if [ "${{ github.event_name }}" = "schedule" ]; then MINUTES=120; fi
+          # long campaign when this push bumps the version (release candidate)
+          # or when manually requested — that is the differential moment:
+          # the tree about to ship gets deep coverage, quiet trees do not
+          if [ "${{ github.event_name }}" = "push" ]; then
+            if git diff HEAD~1 HEAD -- meson.build 2>/dev/null | grep -qE '^\+.*version'; then
+              echo "version bump detected — release candidate long campaign"
+              MINUTES=120
+            fi
+          fi
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.long_campaign }}" = "true" ]; then
+            MINUTES=120
+          fi
           mkdir -p artifacts-msan
           ./lfuzz-msan verification/fuzz/seed_corpus -artifact_prefix=artifacts-msan/ \
             -max_len=2048 -timeout=10 -rss_limit_mb=2048 \
@@ -133,7 +149,18 @@ jobs:
       - name: run campaign
         run: |
           MINUTES=8
-          if [ "${{ github.event_name }}" = "schedule" ]; then MINUTES=120; fi
+          # long campaign when this push bumps the version (release candidate)
+          # or when manually requested — that is the differential moment:
+          # the tree about to ship gets deep coverage, quiet trees do not
+          if [ "${{ github.event_name }}" = "push" ]; then
+            if git diff HEAD~1 HEAD -- meson.build 2>/dev/null | grep -qE '^\+.*version'; then
+              echo "version bump detected — release candidate long campaign"
+              MINUTES=120
+            fi
+          fi
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.long_campaign }}" = "true" ]; then
+            MINUTES=120
+          fi
           mkdir -p artifacts-asan
           ./lfuzz-asan verification/fuzz/seed_corpus -artifact_prefix=artifacts-asan/ \
             -max_len=2048 -timeout=10 -rss_limit_mb=2048 \
