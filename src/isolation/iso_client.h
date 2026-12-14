@@ -76,6 +76,11 @@ typedef struct IsoViewState {
     uint16_t columns;
     uint16_t rows;
     uint16_t scroll_offset;
+    /* last published frame_counter the shadow was converted from — the
+       refresh is a no-op unless the parser actually published again;
+       without this gate every single cell access re-copied the entire
+       frame (measured: idle ui burned >10% cpu from blink repaints alone) */
+    uint32_t refreshed_frame;
 } IsoViewState;
 
 bool iso_view_init(IsoViewState *state, IsoClient *client, uint16_t columns, uint16_t rows);

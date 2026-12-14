@@ -360,6 +360,13 @@ bool iso_view_refresh(IsoViewState *state)
 {
     const IsoHeader *header = iso_client_header(state->client);
     if (header == NULL || header->magic != ISO_MAGIC) return false;
+    /* counter gate: frame conversion is the dominant cost of any render
+       pass and callers arrive once per cell — skip unless the parser
+       published. a torn read of the counter is benign: a spurious refresh
+       costs one frame copy, a missed one is corrected by the next call */
+    uint32_t published = header->frame_counter;
+    __sync_synchronize();
+    if (state->refreshed_frame == published && state->shadow != NULL) return true;
     size_t needed = (size_t)header->columns * header->rows;
     size_t have = (size_t)state->columns * state->rows;
     if (needed != have) {
@@ -390,6 +397,7 @@ bool iso_view_refresh(IsoViewState *state)
         out->foreground = in->foreground;
         out->background = in->background;
     }
+    state->refreshed_frame = published;
     return true;
 }
 
