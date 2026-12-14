@@ -59,6 +59,14 @@ typedef struct IsoShimTerminal {
        semantics exactly like termcore's event slots */
     pthread_mutex_t event_lock;
     uint32_t pending_events;
+    /* shadow of the last header-published color state the ui was told
+       about — the control-channel event is a hint, but the authoritative
+       copy is the seqlocked frame itself; comparing on every take closes
+       the race where the hint arrives before the ui is ready to listen */
+    uint8_t seen_palette[16 * 3];
+    uint8_t seen_fg[3];
+    uint8_t seen_bg[3];
+    int colors_seen_valid;
     uint8_t osc52_targets;
     char *osc52_text;
     size_t osc52_length;
@@ -460,6 +468,23 @@ uint32_t term_take_events(TermTerminal *terminal)
     pthread_mutex_lock(&shim->event_lock);
     uint32_t events = shim->pending_events;
     shim->pending_events = 0;
+    /* color propagation must not depend on the transient event message
+       surviving every startup race: the seqlocked frame always carries
+       the authoritative palette, so treat any divergence as a color
+       change even if the hint was never seen */
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&shim->client);
+    if (header != NULL) {
+        if (!shim->colors_seen_valid ||
+            memcmp(shim->seen_palette, header->palette, sizeof(shim->seen_palette)) != 0 ||
+            memcmp(shim->seen_fg, header->default_fg, 3) != 0 ||
+            memcmp(shim->seen_bg, header->default_bg, 3) != 0) {
+            memcpy(shim->seen_palette, header->palette, sizeof(shim->seen_palette));
+            memcpy(shim->seen_fg, header->default_fg, 3);
+            memcpy(shim->seen_bg, header->default_bg, 3);
+            shim->colors_seen_valid = 1;
+            events |= TERM_EVENT_COLOR_CHANGED;
+        }
+    }
     pthread_mutex_unlock(&shim->event_lock);
     return events;
 }
