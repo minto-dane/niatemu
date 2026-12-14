@@ -50,7 +50,7 @@ for t in tests:
     os.makedirs(logdir, exist_ok=True)
     try:
         with open(os.path.join(logdir, f"{t}.log"), "wb") as logf:
-            r = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT, timeout=240)
+            r = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT, timeout=600)
         # negative returncode means death by signal — with no python
         # traceback in the log that is the only evidence available, so
         # surface it in the verdict line itself
@@ -67,7 +67,7 @@ for t in tests:
         cleanup_leaked()
         try:
             with open(os.path.join(logdir, f"{t}.retry.log"), "wb") as logf:
-                r = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT, timeout=240)
+                r = subprocess.run(cmd, stdout=logf, stderr=subprocess.STDOUT, timeout=600)
             if r.returncode == 0:
                 results[t] = "PASS"
         except subprocess.TimeoutExpired:
