@@ -44,6 +44,21 @@ Each tool covers what the others structurally cannot.
   interleaving. `term_validate_invariants` walks every storage position
   after every mutation; it is what turns memory-accounting bugs that
   silent testing would miss into immediate crashes.
+- **MSan harnesses + MSan fuzz** (CI: `security.yml`) — MemorySanitizer
+  covers the one class ASan cannot: reads of uninitialized memory. The
+  gui binary cannot be instrumented without rebuilding its entire
+  shared-library closure, but the terminal core — the code hostile input
+  actually reaches — links only the in-tree utf8proc, so the core test
+  harnesses and the fuzz target run fully instrumented on every push:
+  test suite plus an 8-minute fuzz campaign, extended to 2 hours nightly.
+  `-ftrivial-auto-var-init=zero` already removes most automatic-variable
+  instances structurally; MSan covers the heap remainder.
+- **TSan build check** — ThreadSanitizer is kept compilable but has no
+  runtime test, deliberately: the concurrency architecture is
+  multi-process with explicit shared-memory protocols, the ui process is
+  seccomp-confined without clone/fork (tsan's runtime threads cannot
+  even start), and tsan cannot model cross-process lock-free protocols —
+  a false-positive oracle would be worse than no test.
 - **tmux differential** — final visible cells, cursor position, and
   scrollback counts compared with tmux for unambiguous cursor movement,
   insertion/deletion, scroll-region, origin-mode, wrapping, alternate
