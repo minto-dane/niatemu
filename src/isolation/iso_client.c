@@ -511,8 +511,15 @@ bool iso_view_refresh(IsoViewState *state)
 
     bool damage_sane = frame.damage_lo <= frame.damage_hi &&
                        frame.damage_hi <= (uint32_t)frame.rows;
+    /* the parser's damage range describes only the transition from the
+       immediately previous publish to this one. if this client skipped
+       frames (counter jumped by more than one — replay bursts, fast
+       output), rows changed by the skipped frames are outside the range
+       and would be lost forever, so the differential path is sound only
+       for the exactly-next frame; anything else takes the full path */
     bool use_damage = !geometry_changed && !state->force_full && state->has_frame &&
-                      state->scratch != NULL && damage_sane;
+                      state->scratch != NULL && damage_sane &&
+                      frame.frame_counter == state->refreshed_frame + 1u;
     if (use_damage && frame.damage_lo == frame.damage_hi) {
         /* parser published without touching any visible cell (colour-only
            or event-only frame): the shadow is already the newest frame */

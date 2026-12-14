@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include "platform/font_broker.h"
 #include "platform/sandbox.h"
 

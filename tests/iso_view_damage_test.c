@@ -175,10 +175,36 @@ int main(void)
         CHECK(count == 2 && scalars[0] == 'e' && scalars[1] == 0x301u);
     }
 
-    /* frame 3: damage row 0 only, and the grapheme string moved (padding
+    /* frames 3+4, skipped: two publishes with no refresh in between.
+       frame 4's damage range covers only its own row — the row frame 3
+       changed would be lost forever if the differential path trusted a
+       range whose frame is not exactly the next one. the refresh after
+       the skip must land BOTH changes (full-path fallback) */
+    publish_begin(&seg, 3, 2, 3);
+    grapheme_off = seg_intern(&seg, "e\xcc\x81", 3);
+    seg_set_cell(&seg, 0, 1, 'e', 0x111111u, grapheme_off);
+    seg_set_cell(&seg, 2, 0, 'R', 0x777777u, 0);
+    publish_end(&seg);
+    publish_begin(&seg, 4, 0, 1);
+    grapheme_off = seg_intern(&seg, "e\xcc\x81", 3);
+    seg_set_cell(&seg, 0, 0, 'S', 0x111111u, 0);
+    seg_set_cell(&seg, 0, 1, 'e', 0x111111u, grapheme_off);
+    seg_set_cell(&seg, 2, 0, 'R', 0x777777u, 0);
+    publish_end(&seg);
+    CHECK(iso_view_refresh(&view));
+    CHECK(shadow_at(&view, 2, 0)->scalar == 'R');
+    CHECK(shadow_at(&view, 0, 0)->scalar == 'S');
+    CHECK(shadow_at(&view, 1, 0)->scalar == 'Z');
+    {
+        uint32_t scalars[4] = {0, 0, 0, 0};
+        size_t count = iso_view_grapheme(&view, shadow_at(&view, 0, 1), scalars, 4);
+        CHECK(count == 2 && scalars[0] == 'e' && scalars[1] == 0x301u);
+    }
+
+    /* frame 5: damage row 0 only, and the grapheme string moved (padding
        interned first shifts its offset). the cell's wire bytes differ in
        grapheme_off, so it must reconvert and resolve at the new offset */
-    publish_begin(&seg, 3, 0, 1);
+    publish_begin(&seg, 5, 0, 1);
     (void)seg_intern(&seg, "xx", 2);
     grapheme_off = seg_intern(&seg, "e\xcc\x81", 3);
     CHECK(grapheme_off != 1u);
@@ -192,9 +218,9 @@ int main(void)
     }
     CHECK(shadow_at(&view, 1, 0)->scalar == 'Z');
 
-    /* frame 4: published with an empty damage range (colour-only style
+    /* frame 6: published with an empty damage range (colour-only style
        frame): refresh succeeds and the shadow is untouched */
-    publish_begin(&seg, 4, 0, 0);
+    publish_begin(&seg, 6, 0, 0);
     (void)seg_intern(&seg, "xx", 2);
     grapheme_off = seg_intern(&seg, "e\xcc\x81", 3);
     seg_set_cell(&seg, 0, 1, 'e', 0x111111u, grapheme_off);
@@ -202,10 +228,10 @@ int main(void)
     CHECK(iso_view_refresh(&view));
     CHECK(shadow_at(&view, 1, 0)->scalar == 'Z');
 
-    /* frame 5, torn: writer bumped the counter and mutated a cell but
+    /* frame 7, torn: writer bumped the counter and mutated a cell but
        has not closed the seqlock. refresh must refuse and keep showing
        the previous consistent frame; completing the publish then works */
-    publish_begin(&seg, 5, 1, 2);
+    publish_begin(&seg, 7, 1, 2);
     (void)seg_intern(&seg, "xx", 2);
     grapheme_off = seg_intern(&seg, "e\xcc\x81", 3);
     seg_set_cell(&seg, 0, 1, 'e', 0x111111u, grapheme_off);
@@ -216,9 +242,9 @@ int main(void)
     CHECK(iso_view_refresh(&view));
     CHECK(shadow_at(&view, 1, 1)->scalar == 'T');
 
-    /* frame 6: insane damage range (hi beyond rows) degrades to the
+    /* frame 8: insane damage range (hi beyond rows) degrades to the
        full path instead of being trusted — the change still lands */
-    publish_begin(&seg, 6, 2, 99);
+    publish_begin(&seg, 8, 2, 99);
     (void)seg_intern(&seg, "xx", 2);
     grapheme_off = seg_intern(&seg, "e\xcc\x81", 3);
     seg_set_cell(&seg, 0, 1, 'e', 0x111111u, grapheme_off);
@@ -228,9 +254,9 @@ int main(void)
     CHECK(shadow_at(&view, 2, 3)->scalar == 'Q');
     CHECK(shadow_at(&view, 1, 0)->scalar == 'Z');
 
-    /* frame 7: geometry change (4x3 -> 3x2) reallocates the shadow
+    /* frame 9: geometry change (4x3 -> 3x2) reallocates the shadow
        family and reconverts fully under the new shape */
-    publish_begin(&seg, 7, 0, 2);
+    publish_begin(&seg, 9, 0, 2);
     grapheme_off = seg_intern(&seg, "e\xcc\x81", 3);
     seg.header->columns = 3;
     seg.header->rows = 2;
