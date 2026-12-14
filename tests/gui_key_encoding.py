@@ -311,7 +311,10 @@ def run_dynamic_color_case(application: Path) -> None:
             cyan = 0
             # generous: in a fully loaded serial battery the asan-instrumented
             # iso startup plus first frame can take several seconds
-            deadline = time.time() + 8.0
+            # generous beyond local need: each xwd capture itself costs
+            # over a second on a loaded two-core shared runner, so an 8s
+            # budget there is only a few real attempts
+            deadline = time.time() + 25.0
             while time.time() < deadline:
                 subprocess.run(["sh", "-c", f"xwd -id {window} -silent -out {screenshot}.xwd && convert {screenshot}.xwd {screenshot}"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
