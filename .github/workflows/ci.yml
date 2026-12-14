@@ -124,7 +124,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            cbmc default-jre-headless coq wget || true
+            cbmc default-jre-headless coq wget libutf8proc-dev || true
           # frama-c is not packaged for ubuntu 22.04; the wp script skips
           # gracefully (exit 77) when the prover is absent
       - name: tla+ tools
