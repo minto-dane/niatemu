@@ -43,7 +43,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps
-          key: deps-${{ matrix.arch }}-${{ runner.os }}-${{ hashFiles('tools/build-deps.sh') }}-v1
+          key: deps-${{ matrix.arch }}-${{ runner.os }}-${{ hashFiles('tools/build-deps.sh') }}-v2
 
       - name: build vendored dependencies
         run: tools/build-deps.sh
