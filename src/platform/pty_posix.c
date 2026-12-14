@@ -12,11 +12,7 @@
 #include <unistd.h>
 #include <sys/prctl.h>
 
-#if defined(__FreeBSD__)
-#include <libutil.h>
-#else
 #include <pty.h>
-#endif
 
 bool posix_pty_spawn_cwd(PosixPty *pty, const char *shell, uint16_t columns, uint16_t rows, const char *working_directory)
 {

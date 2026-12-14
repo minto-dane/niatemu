@@ -10,7 +10,7 @@
 static uint64_t hash_state(TermTerminal *terminal)
 {
     uint64_t hash = 1469598103934665603ull;
-    #define MIX(v) do { uint64_t x_ = (uint64_t)(v); hash ^= x_; hash *= 1099511628211ull; hash ^= hash >> 29; } while (0)
+    #define MIX(v) do { uint64_t x_ = 0; x_ = (v); hash ^= x_; hash *= 1099511628211ull; hash ^= hash >> 29; } while (0)
 
     uint16_t columns = term_columns(terminal);
     uint16_t rows = term_rows(terminal);

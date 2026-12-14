@@ -100,8 +100,6 @@ confirms each property; throughput is measurably unchanged.
 - **Debian 13 packaging** — the `.deb` and APT repository flow are
   verified by installing and launching inside a clean Debian 13 container
   on every release.
-- **FreeBSD** — Capsicum entry point exists but build/runtime behavior is
-  unverified until a real FreeBSD machine is available.
 
 ## Known unverified or incomplete behavior
 

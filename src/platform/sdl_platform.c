@@ -4258,7 +4258,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
     }
     if (unicode_input != NULL && unicode_input->active) {
         char line[24];
-        (void)snprintf(line, sizeof(line), "U+%0*X", unicode_input->digits, unicode_input->value);
+        (void)snprintf(line, sizeof(line), "U+%0*X", (int)unicode_input->digits, unicode_input->value);
         int width = (int)strlen(line) * term_renderer_cell_width(renderer) + 28;
         int row = (int)(content_rows + 1u) * cell_height - cell_height - 20;
         draw_prompt_bar(renderer, 12, row, width, NULL, line, cell_height);
@@ -5802,7 +5802,10 @@ int niatemu_platform_run(int argc, char **argv)
        window is realized, rebuild the font stack at the true pixel ratio so
        glyphs are rasterized — not upscaled — at device resolution. */
     float initial_scale = measure_window_scale(window);
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
     if (initial_scale != 1.0f) {
+#pragma GCC diagnostic pop
         g_font_scale = initial_scale;
         (void)apply_font_size(window, &presenter, &renderer, &ui_config, sessions, tabs,
                               &content_columns, &content_rows, ui_config.font_size);
@@ -6052,7 +6055,10 @@ int niatemu_platform_run(int argc, char **argv)
             /* SDL3 reports mouse coordinates in logical window units while
                every layout metric here is in device pixels; convert once at
                the dequeue point so all hit-testing stays in pixel space. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wfloat-equal"
             if (g_font_scale != 1.0f) {
+#pragma GCC diagnostic pop
                 if (event.type == SDL_EVENT_MOUSE_MOTION) {
                     event.motion.x *= g_font_scale;
                     event.motion.y *= g_font_scale;
@@ -6396,7 +6402,7 @@ int niatemu_platform_run(int argc, char **argv)
                             unsigned reopened_tab = active_tab_index(sessions, slot);
                             if (reopened_tab < PTY_HUB_MAX_SESSIONS && closed.renamed && closed.title[0] != '\0') {
                                 snprintf(tabs[reopened_tab].custom_title, sizeof(tabs[reopened_tab].custom_title),
-                                         "%s", closed.title);
+                                         "%.63s", closed.title);
                             }
                             pending_switch = (int)slot;
                         } else {

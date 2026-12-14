@@ -31,7 +31,22 @@
 #pragma GCC diagnostic ignored "-Wtype-limits"
 #pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
 #define STBI_MAX_DIMENSIONS 4096
+/* third-party decoder header — its internal type-punning is upstream's
+   design, not ours to fix; suppress project-level alignment pedantry for
+   the inclusion only */
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-align"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wcast-align"
+#endif
 #include "stb_image.h"
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 #pragma GCC diagnostic pop
 
 uint8_t *image_decode_rgba(const uint8_t *data, size_t length, int *width, int *height)

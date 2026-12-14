@@ -96,6 +96,16 @@ static bool iso_client_map(IsoClient *client)
     return false;
 }
 
+/* client->base is an mmap() result — page-aligned by the posix contract,
+   so every struct view onto it is aligned by construction; -Wcast-align
+   cannot see through the uint8_t* storage type */
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-align"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wcast-align"
+#endif
 const IsoHeader *iso_client_header(IsoClient *client)
 {
     if (!iso_client_map(client)) return NULL;
@@ -164,9 +174,12 @@ bool iso_client_input(IsoClient *client, const uint8_t *bytes, size_t length)
     header[0] = ISO_MSG_INPUT;
     uint32_t len32 = (uint32_t)length;
     memcpy(header + 1, &len32, sizeof(len32));
-#ifdef __clang__
+#if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-qual"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wcast-qual"
 #endif
     struct iovec iov[2] = {
         {.iov_base = header, .iov_len = sizeof(header)},
@@ -174,8 +187,10 @@ bool iso_client_input(IsoClient *client, const uint8_t *bytes, size_t length)
            though sendmsg never writes through it */
         {.iov_base = (void *)bytes, .iov_len = length},
     };
-#ifdef __clang__
+#if defined(__clang__)
 #pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
 #endif
     struct msghdr message = {.msg_iov = iov, .msg_iovlen = 2};
     ssize_t sent;
@@ -421,3 +436,9 @@ bool iso_client_adopt(IsoClient *client, int control_fd, int shm_fd, pid_t child
     client->base = MAP_FAILED;
     return true;
 }
+
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif

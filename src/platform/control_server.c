@@ -121,10 +121,10 @@ static void *control_server_main(void *argument)
                      header != NULL && found < 3;
                      header = CMSG_NXTHDR(&message, header)) {
                     if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) continue;
-                    int *fds = (int *)CMSG_DATA(header);
                     unsigned count = (unsigned)((header->cmsg_len - CMSG_LEN(0)) / sizeof(int));
                     for (unsigned i = 0; i < count && found < 3; i++) {
-                        passed[found++] = fds[i];
+                        memcpy(&passed[found], CMSG_DATA(header) + i * sizeof(int), sizeof(int));
+                        found++;
                     }
                 }
                 /* the master fd must actually be a terminal — adopting an

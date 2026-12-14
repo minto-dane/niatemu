@@ -116,9 +116,10 @@ static bool send_fds2(int socket, int fd, int fd2, void *bytes, size_t length)
     header->cmsg_level = SOL_SOCKET;
     header->cmsg_type = SCM_RIGHTS;
     header->cmsg_len = CMSG_LEN(2 * sizeof(int));
-    int *fds = (int *)CMSG_DATA(header);
-    fds[0] = fd;
-    fds[1] = fd2;
+    {
+        const int fds[2] = {fd, fd2};
+        memcpy(CMSG_DATA(header), fds, sizeof(fds));
+    }
     ssize_t sent;
     do {
         sent = sendmsg(socket, &message, 0);
@@ -503,10 +504,10 @@ static void broker_loop(int socket, const char *shell)
                             header->cmsg_level = SOL_SOCKET;
                             header->cmsg_type = SCM_RIGHTS;
                             header->cmsg_len = CMSG_LEN(3 * sizeof(int));
-                            int *fds = (int *)CMSG_DATA(header);
-                            fds[0] = passed_fd;
-                            fds[1] = state_fd;
-                            fds[2] = passed_fd2;
+                            {
+                                const int fds[3] = {passed_fd, state_fd, passed_fd2};
+                                memcpy(CMSG_DATA(header), fds, sizeof(fds));
+                            }
                             ssize_t sent = sendmsg(target, &message, 0);
                             if (sent == 1) {
                                 response.status = 0;
@@ -541,9 +542,10 @@ static void broker_loop(int socket, const char *shell)
                             header->cmsg_level = SOL_SOCKET;
                             header->cmsg_type = SCM_RIGHTS;
                             header->cmsg_len = CMSG_LEN(2 * sizeof(int));
-                            int *fds = (int *)CMSG_DATA(header);
-                            fds[0] = passed_fd;
-                            fds[1] = state_fd;
+                            {
+                                const int fds[2] = {passed_fd, state_fd};
+                                memcpy(CMSG_DATA(header), fds, sizeof(fds));
+                            }
                             ssize_t sent = sendmsg(target, &message, 0);
                             if (sent == 1) {
                                 response.status = 0;

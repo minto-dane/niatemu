@@ -8,10 +8,6 @@ On Linux the UI process installs a `no_new_privs` seccomp-bpf filter after SDL, 
 
 The automated `sandbox blocks new filesystem access` test enters the real production filter and proves that both filesystem opening and `execve` are denied. The live GUI was also run with `Seccomp: 2`, rendered Unicode/color emoji, accepted input, and resized while keeping the filter active.
 
-## FreeBSD sandbox
-
-The platform boundary calls `cap_enter()` on FreeBSD at the same point in startup. This is implemented behind `src/platform/sandbox.c`, but it has not yet been executed on a FreeBSD machine. It must not be described as verified until the FreeBSD runtime matrix exists.
-
 ## Escape-vector policy
 
 The parser consumes but does not trust network access or shell-integration command execution. OSC 52 clipboard writes are implemented but gated behind an explicit per-use confirmation prompt (and a disabled-by-default config flag). Image protocols (kitty/sixel) are implemented with strict dimension, size and count bounds, decoded in a separate helper process.

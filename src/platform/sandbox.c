@@ -7,11 +7,6 @@
 
 #include <stdlib.h>
 
-#if defined(__FreeBSD__)
-#include <sys/capsicum.h>
-#include <unistd.h>
-#endif
-
 #if defined(__linux__)
 #include <errno.h>
 #include <stddef.h>
@@ -400,8 +395,6 @@ SandboxResult platform_sandbox_enter(void)
     }
 #if defined(__linux__)
     return install_seccomp_filter() ? SANDBOX_ENABLED : SANDBOX_FAILED;
-#elif defined(__FreeBSD__)
-    return cap_enter() == 0 ? SANDBOX_ENABLED : SANDBOX_FAILED;
 #else
     return SANDBOX_UNSUPPORTED;
 #endif

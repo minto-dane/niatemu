@@ -1,6 +1,6 @@
 # niatemu
 
-A small C17 terminal emulator project for Linux and FreeBSD, with a pure terminal core and replaceable SDL3 UI boundary.
+A small C17 terminal emulator project for Linux, with a pure terminal core and replaceable SDL3 UI boundary.
 
 Current status: active development. Escape-sequence parsing runs in a dedicated [Fil-C](https://fil-c.org) memory-safe process (`niatemu-iso` + `niatemu-parser`), so malformed or hostile terminal output is handled by a component where memory corruption is structurally impossible rather than merely detected. The release build additionally stacks every compatible clang sanitizer — AddressSanitizer, the UBSan family, and implicit-conversion checks — in no-recover mode, turning any residual memory error into immediate safe process death instead of exploitable corruption (x86-64 and aarch64; aarch64 uses the same ASan configuration plus PAC/BTI branch protection).
 

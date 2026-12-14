@@ -37,7 +37,6 @@ typedef struct IsoInputBridge {
 } IsoInputBridge;
 static bool iso_input_bridge_start(IsoInputBridge *bridge, IsoClient *client, void *shim);
 static void iso_mux_unregister(IsoInputBridge *bridge);
-static void iso_mux_unregister(IsoInputBridge *bridge);
 
 
 typedef struct IsoShimTerminal {
@@ -81,9 +80,12 @@ static IsoShimTerminal *iso_shim(TermTerminal *terminal)
    read, physically a cache write. the casts below only ever drop const to
    update that cache, never to alter terminal semantics. the warning is
    suppressed locally because the alternation is the entire point */
-#ifdef __clang__
+#if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-qual"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wcast-qual"
 #endif
 #define ISO_CACHE(shim_ptr) ((IsoShimTerminal *)(void *)(uintptr_t)(const void *)(shim_ptr))
 
@@ -264,9 +266,12 @@ size_t term_write(TermTerminal *terminal, const uint8_t *bytes, size_t length)
         header[0] = ISO_MSG_REPLAY;
         uint32_t len32 = (uint32_t)chunk;
         memcpy(header + 1, &len32, sizeof(len32));
-#ifdef __clang__
+#if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-qual"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wcast-qual"
 #endif
         struct iovec iov[2] = {
             {.iov_base = header, .iov_len = sizeof(header)},
@@ -274,8 +279,10 @@ size_t term_write(TermTerminal *terminal, const uint8_t *bytes, size_t length)
                iov_base is void* though sendmsg never writes through it */
             {.iov_base = (void *)(bytes + sent_total), .iov_len = chunk},
         };
-#ifdef __clang__
+#if defined(__clang__)
 #pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
 #endif
         struct msghdr message = {.msg_iov = iov, .msg_iovlen = 2};
         ssize_t sent;
@@ -1050,8 +1057,10 @@ bool term_validate_invariants(const TermTerminal *terminal)
     return iso_client_alive(&shim->client);
 }
 
-#ifdef __clang__
+#if defined(__clang__)
 #pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
 #endif
 
 /* --- input multiplexer ------------------------------------------------------
