@@ -287,14 +287,22 @@ def run_dynamic_color_case(application: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="niatemu-colortest-") as directory:
         root = Path(directory)
         script = root / "write-color.sh"
+        # the second printf queries the palette back — the response arrives
+        # on the tty as input and the background cat captures it. comparing
+        # the reported color with the rendered color splits core-state bugs
+        # from render-propagation bugs decisively
         script.write_text(
             "#!/bin/sh\n"
             "printf '\\033]4;1;rgb:00/ff/ff\\007\\033[31mRRRRRRRRRR'\n"
+            "(cat > \"$1\" < /dev/tty &)\n"
+            "sleep 1\n"
+            "printf '\\033]4;1;?\\007'\n"
             "sleep 30\n"
         )
         script.chmod(0o700)
+        response_file = root / "palette-response.txt"
         process = subprocess.Popen(
-            [str(application), str(script)],
+            [str(application), str(script), str(response_file)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -333,7 +341,14 @@ def run_dynamic_color_case(application: Path) -> None:
                     _shutil.copy(screenshot, debug_copy)
                 except Exception:
                     pass
-                raise AssertionError(f"dynamic palette color: expected cyan glyph pixels, found {cyan}")
+                reported = ""
+                try:
+                    reported = response_file.read_bytes()[:120]
+                except Exception:
+                    pass
+                raise AssertionError(
+                    f"dynamic palette color: expected cyan glyph pixels, found {cyan}; "
+                    f"core-reported palette bytes: {reported!r}")
         finally:
             process.terminate()
             try:
