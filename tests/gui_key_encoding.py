@@ -313,8 +313,8 @@ def run_dynamic_color_case(application: Path) -> None:
             # iso startup plus first frame can take several seconds
             deadline = time.time() + 8.0
             while time.time() < deadline:
-                subprocess.run(["sh", "-c", f"xwd -id {window} -silent | convert xwd:- {screenshot}"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                subprocess.run(["sh", "-c", f"xwd -id {window} -silent -out {screenshot}.xwd && convert {screenshot}.xwd {screenshot}"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
                 cyan = scan_cyan_pixels(screenshot)
                 if cyan >= 20:
                     break
@@ -437,8 +437,8 @@ def run_blink_case(application: Path) -> None:
             screenshots = []
             for index in range(6):
                 screenshot = root / f"window-{index}.png"
-                subprocess.run(["sh", "-c", f"xwd -id {window} -silent | convert xwd:- {screenshot}"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                subprocess.run(["sh", "-c", f"xwd -id {window} -silent -out {screenshot}.xwd && convert {screenshot}.xwd {screenshot}"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
                 screenshots.append(screenshot.read_bytes())
                 time.sleep(0.23 if index % 2 == 0 else 0.41)
             if len(set(screenshots)) < 2:
@@ -469,7 +469,11 @@ def main() -> int:
         try:
             run_case(application, *case)
         except Exception as error:  # report all independent cases
-            failures.append(str(error))
+            detail = str(error)
+            captured = getattr(error, "stderr", None)
+            if captured:
+                detail += " stderr: " + captured.decode(errors="replace")[:200]
+            failures.append(detail)
         print(f"case {case[0]}: done", flush=True)
     if shutil.which("xsel") is None:
         failures.append("OSC 52 clipboard write: xsel is unavailable")
