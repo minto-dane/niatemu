@@ -17,7 +17,20 @@ The UI localizes to Japanese automatically under a `ja` locale.
 
 ## Install
 
-### Direct .deb download (Debian 13 / Ubuntu 22.04+)
+### APT repository — recommended (Debian 13 / Ubuntu 22.04+, amd64 + arm64)
+
+```
+curl -fsSL https://minto-dane.github.io/niatemu/niatemu-archive-key.asc | \
+  sudo gpg --dearmor -o /usr/share/keyrings/niatemu-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/niatemu-archive-keyring.gpg] https://minto-dane.github.io/niatemu stable main" | \
+  sudo tee /etc/apt/sources.list.d/niatemu.list
+sudo apt update && sudo apt install niatemu
+```
+
+Once set up, `sudo apt update && sudo apt upgrade` picks up every new release —
+no manual downloads.
+
+### Direct .deb download
 
 Download `niatemu_*_amd64.deb` (x86-64) or `niatemu_*_arm64.deb` (aarch64) from the
 [latest release](https://github.com/minto-dane/niatemu/releases/latest), then
