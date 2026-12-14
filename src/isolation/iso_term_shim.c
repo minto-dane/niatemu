@@ -26,6 +26,16 @@
 #include <string.h>
 #include <stdio.h>
 
+/* every IsoCell/IsoHeader view in this file is a cast onto the shared
+   memory region, whose base is an mmap() result — page-aligned by the
+   posix contract, so the alignment increase cannot actually occur.
+   -Wcast-align cannot see through the uint8_t* storage type */
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wcast-align"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wcast-align"
+#endif
+
 /* the shim object masquerades as an opaque TermTerminal. ownership: one
    parser process + one shadow view per shim instance */
 typedef struct IsoInputBridge {

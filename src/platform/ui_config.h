@@ -24,7 +24,6 @@ typedef enum UiAction {
     UI_ACTION_NONE = 0,
     UI_ACTION_VI_TOGGLE,
     UI_ACTION_SEARCH_TOGGLE,
-    UI_ACTION_SAVE_WORKSPACE,
     UI_ACTION_NEW_TAB,
     UI_ACTION_CLOSE_TAB,
     UI_ACTION_NEXT_TAB,
@@ -122,7 +121,6 @@ typedef struct UiConfig {
     unsigned scrollback_lines;
     char history_file[512];
     char session_file[512];
-    char serial_device[256];
     char pager[128];
     UiBellMode bell_mode;
     UiOsc52Mode osc52_mode;

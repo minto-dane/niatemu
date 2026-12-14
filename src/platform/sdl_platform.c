@@ -5334,12 +5334,6 @@ int niatemu_platform_run(int argc, char **argv)
         if (fcntl(adopt_fd, F_GETFD) < 0) {
             fprintf(stderr, "adopt: fd %d invalid: %s\n", adopt_fd, strerror(errno));
         }
-    } else if (ui_config.serial_device[0] != '\0') {
-        initial_spawned = session_broker_available &&
-            session_broker_spawn_serial(&session_broker, &pty, cfg_initial_columns, cfg_initial_rows, ui_config.serial_device);
-        if (!initial_spawned) {
-            fprintf(stderr, "failed to open serial device '%s'\n", ui_config.serial_device);
-        }
     } else if (g_integration_command[0] != '\0') {
         initial_spawned = posix_pty_spawn_command(&pty, g_integration_command, cfg_initial_columns, cfg_initial_rows, initial_working_directory);
         if (!initial_spawned) {
@@ -6584,15 +6578,6 @@ int niatemu_platform_run(int argc, char **argv)
                         update_search_direction(terminal, &search, &scroll_offset, true, !shift);
                     }
                     dirty = true;
-                } else if (key_action == UI_ACTION_SAVE_WORKSPACE) {
-                    if (session_fd >= 0) {
-                        WorkspaceSnapshot snapshot;
-                        build_workspace_snapshot(sessions, tabs, active_index, &snapshot);
-                snapshot_fill_window_size(window, &snapshot);
-                        if (!workspace_snapshot_write_fd(session_fd, &snapshot)) {
-                            fprintf(stderr, "failed to save workspace session\n");
-                        }
-                    }
                 } else if (key_action == UI_ACTION_NEW_WINDOW) {
                     if (!session_broker_available) {
                         fprintf(stderr, "session broker unavailable; cannot create window\n");

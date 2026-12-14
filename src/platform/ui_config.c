@@ -46,7 +46,6 @@ void ui_config_defaults(UiConfig *config)
     };
     default_keybinding(config, 0, ' ', UI_ACTION_VI_TOGGLE);
     default_keybinding(config, 1, 'f', UI_ACTION_SEARCH_TOGGLE);
-    default_keybinding(config, 2, 's', UI_ACTION_SAVE_WORKSPACE);
     default_keybinding(config, 3, 't', UI_ACTION_NEW_TAB);
     default_keybinding(config, 4, 'w', UI_ACTION_CLOSE_TAB);
     default_keybinding(config, 5, 'c', UI_ACTION_COPY);
@@ -196,7 +195,6 @@ static bool parse_action(const char *text, UiAction *action)
     static const struct ActionName names[] = {
         {"vi_toggle", UI_ACTION_VI_TOGGLE},
         {"search_toggle", UI_ACTION_SEARCH_TOGGLE},
-        {"save_workspace", UI_ACTION_SAVE_WORKSPACE},
         {"new_tab", UI_ACTION_NEW_TAB},
         {"close_tab", UI_ACTION_CLOSE_TAB},
         {"next_tab", UI_ACTION_NEXT_TAB},
@@ -449,14 +447,6 @@ bool ui_config_load_file(UiConfig *config, const char *path)
             valid = strlen(value) < sizeof(parsed.session_file);
             if (valid) {
                 memcpy(parsed.session_file, value, strlen(value) + 1u);
-            }
-        } else if (strcmp(key, "serial_device") == 0) {
-            valid = strlen(value) < sizeof(parsed.serial_device) &&
-                    strchr(value, '|') == NULL && strchr(value, ';') == NULL &&
-                    strchr(value, '&') == NULL && strchr(value, '`') == NULL &&
-                    strstr(value, "$(") == NULL;
-            if (valid) {
-                memcpy(parsed.serial_device, value, strlen(value) + 1u);
             }
         } else if (strcmp(key, "pager") == 0) {
             valid = strlen(value) < sizeof(parsed.pager) && strchr(value, ';') == NULL &&
