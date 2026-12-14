@@ -109,6 +109,41 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=0:print_stacktrace=1
         run: meson test -C build-san --timeout-multiplier 4 --print-errorlogs
 
+  formal-verification:
+    # the proof layer only earns its place if it gates regressions — it was
+    # installed in ci for months without a single invocation. this job runs
+    # every proof that can execute unattended: cbmc model checking of the
+    # utf-8 decoder and drop filter, the tla+ model of the pty stream
+    # protocol, the coq machine-checked decoder proofs, and frama-c/wp
+    # contracts when the prover is available (exits 77 = skip, not fail).
+    name: formal verification
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: prover dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            cbmc default-jre-headless coq wget || true
+          # frama-c is not packaged for ubuntu 22.04; the wp script skips
+          # gracefully (exit 77) when the prover is absent
+      - name: tla+ tools
+        run: |
+          mkdir -p .deps/tla
+          wget -q https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar \
+            -O .deps/tla/tla2tools.jar
+      - name: cbmc proofs
+        run: sh verification/verify_cbmc.sh
+      - name: tla+ model check
+        run: sh verification/verify_tla.sh
+      - name: coq machine-checked proofs
+        # coqc IS the proof check: a proof that no longer goes through fails
+        # compilation, so a green build here means the machine-checked
+        # decoder correctness theorems still hold
+        run: coqc verification/coq/Utf8Decoder.v
+      - name: frama-c wp contracts
+        run: sh verification/framac/run_wp.sh || [ $? -eq 77 ]
+
   verify-release-contents:
     name: package sanity
     runs-on: ubuntu-22.04
