@@ -408,6 +408,33 @@ static void test_palette_color_stack(void)
     term_free(terminal);
 }
 
+
+static void test_theme_seed_never_clobbers_application_palette(void)
+{
+    /* the iso architecture seeds the theme over a control channel that
+       races shell output — an application that sets palette entries before
+       the seed lands must keep its colors regardless of arrival order */
+    TermTerminal *terminal = make_terminal(10, 3);
+    write_text(terminal, "\x1b]4;1;rgb:00/ff/ff\x07");
+    uint8_t foreground[3] = {200, 200, 200};
+    uint8_t background[3] = {10, 10, 10};
+    uint8_t theme[16][3] = {{0}};
+    theme[1][0] = 207; theme[1][1] = 123; theme[1][2] = 130;
+    theme[2][0] = 1; theme[2][1] = 2; theme[2][2] = 3;
+    term_set_initial_colors(terminal, foreground, background, (const uint8_t (*)[3])theme);
+    uint8_t palette[256][3];
+    term_copy_palette(terminal, palette);
+    CHECK(palette[1][0] == 0 && palette[1][1] == 0xff && palette[1][2] == 0xff);
+    CHECK(palette[2][0] == 1 && palette[2][1] == 2 && palette[2][2] == 3);
+    /* resetting the entry re-enables seeding for it */
+    write_text(terminal, "\x1b]104;1\x07");
+    theme[1][0] = 9; theme[1][1] = 9; theme[1][2] = 9;
+    term_set_initial_colors(terminal, foreground, background, (const uint8_t (*)[3])theme);
+    term_copy_palette(terminal, palette);
+    CHECK(palette[1][0] == 9 && palette[1][1] == 9 && palette[1][2] == 9);
+    term_free(terminal);
+}
+
 static void test_rectangle_sgr_report(void)
 {
     TermTerminal *terminal = make_terminal(10, 3);
@@ -2073,6 +2100,7 @@ int main(void)
     test_command_output_range();
     test_kitty_keyboard_control();
     test_palette_color_stack();
+    test_theme_seed_never_clobbers_application_palette();
     test_rectangle_sgr_report();
     test_decscpp_column_selection();
     test_rectangle_checksum_report();

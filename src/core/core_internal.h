@@ -259,6 +259,12 @@ struct TermTerminal {
     uint32_t events;
     uint8_t palette[256][3];
     uint8_t base_palette[256][3];
+    /* entries explicitly set by the application via OSC4 — theme seeding
+       is initialization and must never clobber application state, however
+       late the seed arrives relative to shell output */
+    uint32_t palette_modified[8];
+    bool foreground_modified;
+    bool background_modified;
     uint8_t foreground_rgb[3];
     uint8_t background_rgb[3];
     uint8_t base_foreground_rgb[3];

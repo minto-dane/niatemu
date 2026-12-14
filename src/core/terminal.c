@@ -1438,18 +1438,25 @@ void term_set_initial_colors(TermTerminal *terminal, const uint8_t foreground[3]
 {
     if (terminal == NULL) return;
     if (foreground != NULL) {
-        memcpy(terminal->foreground_rgb, foreground, 3);
         memcpy(terminal->base_foreground_rgb, foreground, 3);
-        memcpy(terminal->cursor_rgb, foreground, 3);
         memcpy(terminal->base_cursor_rgb, foreground, 3);
+        if (!terminal->foreground_modified) {
+            memcpy(terminal->foreground_rgb, foreground, 3);
+            memcpy(terminal->cursor_rgb, foreground, 3);
+        }
     }
     if (background != NULL) {
-        memcpy(terminal->background_rgb, background, 3);
         memcpy(terminal->base_background_rgb, background, 3);
+        if (!terminal->background_modified) {
+            memcpy(terminal->background_rgb, background, 3);
+        }
     }
     if (palette16 != NULL) {
-        memcpy(terminal->palette, palette16, 16u * 3u);
         memcpy(terminal->base_palette, palette16, 16u * 3u);
+        for (unsigned index = 0; index < 16u; index++) {
+            if ((terminal->palette_modified[index / 32u] & (1u << (index % 32u))) != 0) continue;
+            memcpy(terminal->palette[index], palette16[index], 3);
+        }
     }
 }
 
@@ -3968,6 +3975,7 @@ static void terminal_report_default_color(TermTerminal *terminal, unsigned comma
 static void terminal_set_palette_rgb(TermTerminal *terminal, unsigned index, const uint8_t rgb[3])
 {
     if (index > 255u) return;
+    terminal->palette_modified[index / 32u] |= 1u << (index % 32u);
     if (memcmp(terminal->palette[index], rgb, 3) != 0) {
         memcpy(terminal->palette[index], rgb, 3);
         terminal->events |= TERM_EVENT_COLOR_CHANGED;
@@ -3978,6 +3986,8 @@ static void terminal_set_default_rgb(TermTerminal *terminal, unsigned command, c
 {
     uint8_t *destination = command == 10 ? terminal->foreground_rgb :
         command == 11 ? terminal->background_rgb : terminal->cursor_rgb;
+    if (command == 10) terminal->foreground_modified = true;
+    if (command == 11) terminal->background_modified = true;
     if (memcmp(destination, rgb, 3) != 0) {
         memcpy(destination, rgb, 3);
         terminal->events |= TERM_EVENT_COLOR_CHANGED;
@@ -4026,6 +4036,7 @@ static void terminal_reset_palette_entries(TermTerminal *terminal, const uint8_t
     if (length == 0) {
         changed = memcmp(terminal->palette, terminal->base_palette, sizeof(terminal->palette)) != 0;
         memcpy(terminal->palette, terminal->base_palette, sizeof(terminal->palette));
+        memset(terminal->palette_modified, 0, sizeof(terminal->palette_modified));
     } else {
         size_t position = 0;
         while (position < length) {
@@ -4039,9 +4050,12 @@ static void terminal_reset_palette_entries(TermTerminal *terminal, const uint8_t
             if (digits == 0) return;
             position += digits;
             if (position < length && payload[position] == ';') position++;
-            if (index <= 255u && memcmp(terminal->palette[index], terminal->base_palette[index], 3) != 0) {
-                memcpy(terminal->palette[index], terminal->base_palette[index], 3);
-                changed = true;
+            if (index <= 255u) {
+                terminal->palette_modified[index / 32u] &= ~(1u << (index % 32u));
+                if (memcmp(terminal->palette[index], terminal->base_palette[index], 3) != 0) {
+                    memcpy(terminal->palette[index], terminal->base_palette[index], 3);
+                    changed = true;
+                }
             }
         }
     }
