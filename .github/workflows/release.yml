@@ -53,7 +53,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps/filc-toolchain
-          key: filc-0.687-linux-${{ matrix.arch }}-v1
+          key: filc-0.687-linux-${{ matrix.arch }}-v2
 
       - name: install fil-c toolchain
         if: steps.filc-cache.outputs.cache-hit != 'true'
@@ -72,22 +72,23 @@ jobs:
           mkdir -p .deps/filc-toolchain
           tar -xJf /tmp/filc.tar.xz -C .deps/filc-toolchain --strip-components=1
           cd .deps/filc-toolchain && sh setup.sh >/dev/null 2>&1 || true
-          # the aarch64 fil-c tarball ships an incomplete set of kernel
-          # headers: its bundled linux/types.h includes <asm/types.h> which
-          # is absent. the x86_64 tarball is complete. backfill from
-          # linux-libc-dev — on arm64 asm/ is asm-generic plus a handful of
-          # arch headers — so the parser's seccomp blocklist compiles
-          if [ "${{ matrix.arch }}" = arm64 ]; then
-            cd "$GITHUB_WORKSPACE"
-            for incdir in .deps/filc-toolchain/pizfix/os-include .deps/filc-toolchain/include; do
-              if [ -d "$incdir" ] && [ ! -e "$incdir/asm/types.h" ]; then
-                cp -r /usr/include/asm-generic "$incdir/asm" 2>/dev/null || true
-                for f in /usr/include/asm/*.h; do
-                  [ -e "$f" ] && cp "$f" "$incdir/asm/" 2>/dev/null || true
-                done
-              fi
-            done
-          fi
+
+      - name: backfill fil-c kernel headers (arm64)
+        if: matrix.arch == 'arm64'
+        run: |
+          # the aarch64 fil-c 0.687 tarball ships linux/types.h without the
+          # asm/ tree it depends on (the x86_64 tarball is complete). this
+          # must run even when the toolchain came from the cache, because
+          # the cache entry was populated before the backfill existed
+          for incdir in .deps/filc-toolchain/pizfix/os-include .deps/filc-toolchain/include; do
+            if [ -d "$incdir" ] && [ ! -e "$incdir/asm/types.h" ]; then
+              cp -r /usr/include/asm-generic "$incdir/asm"
+              for f in /usr/include/asm/*.h; do
+                [ -e "$f" ] && cp "$f" "$incdir/asm/" || true
+              done
+            fi
+          done
+          ls .deps/filc-toolchain/pizfix/os-include/asm/types.h
 
       - name: build release binary
         env:
