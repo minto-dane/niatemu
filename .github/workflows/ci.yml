@@ -228,5 +228,5 @@ jobs:
           sh -n install.sh
           sh -n tools/build-deb.sh
           sh -n tools/release.sh
-          sh -n tools/build-apt-repo.sh
+          bash -n tools/build-apt-repo.sh
           sh -n dist/tailscale-install.sh
