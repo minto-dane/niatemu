@@ -4,6 +4,7 @@
 #include <fcft/fcft.h>
 
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 
 static bool memory_load(const char *path, const uint8_t **data, size_t *size,
@@ -67,5 +68,9 @@ int main(void)
     fcft_destroy(before);
     font_broker_stop(&broker);
     fcft_fini();
-    return 0;
+    /* lsan cannot scan inside the seccomp-confined process it correctly
+       confined — leave through _exit, skipping the atexit pipeline */
+    fflush(stdout);
+    fflush(stderr);
+    _exit(0);
 }

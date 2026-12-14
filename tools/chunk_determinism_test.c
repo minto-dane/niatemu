@@ -83,14 +83,18 @@ static TermTerminal *make_term(void)
     return term_new(&config, &error);
 }
 
-/* xorshift deterministic chunk splitter */
+/* splitmix64 deterministic chunk splitter — multiplication and right
+   shifts only, so the mixing stays clear of even the pedantic
+   unsigned-shift-base ubsan check */
 static unsigned long long rng_state = 88172645463325252ull;
 static unsigned rng_next(unsigned limit)
 {
-    rng_state ^= rng_state << 13;
-    rng_state ^= rng_state >> 7;
-    rng_state ^= rng_state << 17;
-    return (unsigned)(rng_state % limit);
+    rng_state += 0x9e3779b97f4a7c15ull;
+    unsigned long long z = rng_state;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    z = z ^ (z >> 31);
+    return (unsigned)(z % limit);
 }
 
 static int failures = 0;

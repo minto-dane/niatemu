@@ -1,0 +1,4 @@
+# fontconfig intentionally caches global state for the process lifetime
+# (chromium/llvm ship the same class of suppressions for it)
+leak:libfontconfig
+leak:FcInit

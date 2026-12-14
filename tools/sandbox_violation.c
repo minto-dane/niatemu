@@ -39,5 +39,10 @@ int main(void)
         return 45;
     }
     puts("filesystem-and-exec-blocked");
-    return 43;
+    fflush(stdout);
+    /* lsan scans memory at exit using syscalls the production filter
+       deliberately forbids — a seccomp-confined process must leave
+       through _exit, skipping the atexit pipeline entirely. this test
+       allocates nothing, so no leak checking is lost */
+    _exit(43);
 }

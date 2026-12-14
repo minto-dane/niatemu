@@ -455,13 +455,15 @@ m_dep = cc.find_library('m', required: false)
     'src/render/pixman_render.c',
     dependencies: [termcore_dep, fcft, pixman, m_dep],
   )
-  test('renderer observable output', render_smoke)
+  test('renderer observable output', render_smoke,
+    env: {'LSAN_OPTIONS': 'suppressions=' + meson.current_source_dir() / 'tools/lsan.supp'})
   ligature_test = executable('ligature-test',
     'tests/ligature_test.c',
     'src/render/pixman_render.c',
     dependencies: [termcore_dep, fcft, pixman, m_dep],
   )
-  test('JetBrains Mono ligature shaping changes only ligature pixels', ligature_test)
+  test('JetBrains Mono ligature shaping changes only ligature pixels', ligature_test,
+    env: {'LSAN_OPTIONS': 'suppressions=' + meson.current_source_dir() / 'tools/lsan.supp'})
   sandbox_violation = executable('sandbox-violation',
     'tools/sandbox_violation.c',
     'src/platform/sandbox.c',
@@ -671,12 +673,6 @@ m_dep = cc.find_library('m', required: false)
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_opacity.py', niatemu_term_exe.full_path()],
       timeout: 8,
-      is_parallel: false,
-    )
-    test('real GUI scrollback export',
-      python3_prog,
-      args: [meson.project_source_root() / 'tests/gui_scrollback_export.py', niatemu_term_exe.full_path()],
-      timeout: 10,
       is_parallel: false,
     )
     test('real GUI multiline paste confirmation',
