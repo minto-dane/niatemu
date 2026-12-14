@@ -323,6 +323,16 @@ def run_dynamic_color_case(application: Path) -> None:
                     break
                 time.sleep(0.2)
             if cyan < 20:
+                # preserve the last capture for the ci artifact — whether it
+                # shows red glyphs, no glyphs or a black window decides
+                # between a palette-propagation bug and a rendering bug
+                try:
+                    import shutil as _shutil
+                    debug_copy = Path.cwd() / "battery-logs" / "dynamic-color-debug.png"
+                    debug_copy.parent.mkdir(exist_ok=True)
+                    _shutil.copy(screenshot, debug_copy)
+                except Exception:
+                    pass
                 raise AssertionError(f"dynamic palette color: expected cyan glyph pixels, found {cyan}")
         finally:
             process.terminate()
