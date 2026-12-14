@@ -291,18 +291,18 @@ def run_dynamic_color_case(application: Path) -> None:
         # on the tty as input and the background cat captures it. comparing
         # the reported color with the rendered color splits core-state bugs
         # from render-propagation bugs decisively
+        response_file = root / "palette-response.txt"
         script.write_text(
             "#!/bin/sh\n"
             "printf '\\033]4;1;rgb:00/ff/ff\\007\\033[31mRRRRRRRRRR'\n"
-            "(cat > \"$1\" < /dev/tty &)\n"
+            f"(cat > '{response_file}' < /dev/tty &)\n"
             "sleep 1\n"
             "printf '\\033]4;1;?\\007'\n"
             "sleep 30\n"
         )
         script.chmod(0o700)
-        response_file = root / "palette-response.txt"
         process = subprocess.Popen(
-            [str(application), str(script), str(response_file)],
+            [str(application), str(script)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
