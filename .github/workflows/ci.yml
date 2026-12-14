@@ -153,7 +153,7 @@ jobs:
     # made them flaky on long-lived dev boxes.
     name: gui battery
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: system dependencies
@@ -200,7 +200,11 @@ jobs:
           CC: clang-23
         run: |
           export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
-          meson setup build-gui --buildtype=release -Dwerror=true
+          # the battery verifies functional behavior, not memory safety —
+          # memory safety is gated by the msan/fuzz jobs. the sanitizer-
+          # instrumented build runs each gui test several minutes, which
+          # pushes a 34-test serial battery past any reasonable job timeout
+          meson setup build-gui --buildtype=release -Dwerror=true -Druntime_checks=none
           ninja -C build-gui niatemu niatemu-iso niatemu-parser
       - name: run gui battery
         env:
