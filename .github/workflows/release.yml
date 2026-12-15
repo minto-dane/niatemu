@@ -176,9 +176,23 @@ jobs:
             SHA256SUMS-${{ matrix.arch }}.sig
           generate_release_notes: true
 
+  apt-repository:
+    # one job publishes the apt repository after both arch builds finish.
+    # per-arch matrix jobs used to each fetch only their own deb (and only
+    # amd64 was copied), then race force-pushes to gh-pages — the arm64 job
+    # always failed on the missing amd64 deb and the repo could be left
+    # without the new arm64 package.
+    name: update apt repository
+    runs-on: ubuntu-22.04
+    needs: [release]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
       - name: update apt repository
         env:
           NIATEMU_APT_KEY: ${{ secrets.NIATEMU_APT_KEY }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ -z "$NIATEMU_APT_KEY" ]; then
             echo "::warning::NIATEMU_APT_KEY secret not set; skipping apt repository update"
@@ -192,8 +206,15 @@ jobs:
           git clone --depth 1 --branch gh-pages \
             "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" "$WORK/pages" 2>/dev/null || mkdir -p "$WORK/pages"
           mkdir -p "$WORK/newdebs"
-          cp niatemu_*_amd64.deb "$WORK/newdebs/"
+          # carry forward existing packages, then overlay both new-arch debs
+          # straight from the published release assets (clobbering any same-
+          # version leftovers so a re-run publishes the freshly built files)
           cp "$WORK/pages"/pool/main/n/niatemu/*.deb "$WORK/newdebs/" 2>/dev/null || true
+          gh release download "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern 'niatemu_*_*.deb' \
+            --dir "$WORK/newdebs" --clobber
+          ls -l "$WORK/newdebs"
           tools/build-apt-repo.sh "$WORK"/newdebs/*.deb "$WORK/out" "$GNUPGHOME"
           cd "$WORK/out"
           git init -q . && git checkout -q --orphan gh-pages
