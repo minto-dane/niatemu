@@ -63,7 +63,7 @@ cat > index.html <<'HTML'
 <p>Debian 13 / Ubuntu (amd64). One-time setup:</p>
 <pre style="background:#222;color:#eee;padding:1em;border-radius:6px">curl -fsSL https://minto-dane.github.io/niatemu/niatemu-archive-key.asc \
   | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/niatemu-archive-keyring.gpg
-echo "deb [signed-by=/usr/share/keyrings/niatemu-archive-keyring.gpg] https://minto-dane.github.io/niatemu/ stable main" \
+echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/niatemu-archive-keyring.gpg] https://minto-dane.github.io/niatemu/ stable main" \
   | sudo tee /etc/apt/sources.list.d/niatemu.list</pre>
 <p>Then:</p>
 <pre style="background:#222;color:#eee;padding:1em;border-radius:6px">sudo apt update
