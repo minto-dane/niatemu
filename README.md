@@ -21,7 +21,7 @@ The UI localizes to Japanese automatically under a `ja` locale.
 
 ```
 curl -fsSL https://minto-dane.github.io/niatemu/niatemu-archive-key.asc | \
-  sudo gpg --dearmor -o /usr/share/keyrings/niatemu-archive-keyring.gpg
+  sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/niatemu-archive-keyring.gpg
 echo "deb [signed-by=/usr/share/keyrings/niatemu-archive-keyring.gpg] https://minto-dane.github.io/niatemu stable main" | \
   sudo tee /etc/apt/sources.list.d/niatemu.list
 sudo apt update && sudo apt install niatemu
