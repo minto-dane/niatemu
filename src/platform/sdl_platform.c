@@ -1765,7 +1765,7 @@ static bool g_tab_anim_valid[PTY_HUB_MAX_SESSIONS];
    while any tab is still sliding — the main loop reads it to keep
    producing frames, without which the animation only advanced when
    unrelated input happened to arrive (the visible "jank") */
-static uint64_t g_tab_anim_clock_ms = 0;
+static uint64_t g_tab_anim_clock_ns = 0;
 static bool g_tab_anim_in_progress = false;
 /* live pointer position while a tab drag is in progress; the floating drag
    pill follows this rather than the slot position */
@@ -4501,7 +4501,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         g_tab_title_cap = compute_tab_title_cap(tabs, avail_cells);
         g_tab_avail_cells = avail_cells;
         unsigned active_tab = active_tab_index(sessions, active_index);
-        uint64_t anim_now = SDL_GetTicks();
+        uint64_t anim_now = SDL_GetTicksNS();
         g_tab_anim_in_progress = false;
         unsigned cell_x = 0;
         unsigned ordinal = 0;
@@ -4551,14 +4551,14 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                     vis_x = (float)target_px;
                 } else {
                     /* dt is measured against the PREVIOUS frame's clock
-                       (g_tab_anim_clock_ms is updated once per present at
+                       (g_tab_anim_clock_ns is updated once per present at
                        the end of the strip pass). it used to be reset to
                        "now" right before this loop, so dt was always ~1ms
                        and the exponential approach advanced ~2% per frame:
                        a reorder kept redrawing for hundreds of frames
                        instead of settling in ~150ms. clamp to one 60hz
                        frame's worth so an idle gap cannot teleport the pill */
-                    float dt = (float)(anim_now - g_tab_anim_clock_ms);
+                    float dt = (float)(anim_now - g_tab_anim_clock_ns) / 1000000.0f;
                     if (dt < 1.0f) dt = 1.0f;
                     if (dt > 34.0f) dt = 34.0f;
                     /* exponential approach: fraction covered this frame is
@@ -4649,7 +4649,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             term_renderer_draw_text(renderer, fx + cell_width, strip_y + 2, pill_label, CHROME_TAB_TEXT_ACTIVE);
         }
         g_plus_button_cell = cell_x;
-        g_tab_anim_clock_ms = anim_now;
+        g_tab_anim_clock_ns = anim_now;
     }
     /* New-tab '+' button immediately after the last tab — the chrome/firefox
        placement users expect — instead of pinned at the far right end. the
@@ -6327,7 +6327,8 @@ int niatemu_platform_run(int argc, char **argv)
                     term_renderer_set_blink_visible(renderer, true);
                     dirty = true;
                 }
-            } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+            } else if (event.type == SDL_EVENT_MOUSE_WHEEL ||
+                       (event.type == SDL_EVENT_MOUSE_MOTION && tab_drag_pane >= 0)) {
                 frame_interval_ns = INPUT_INTERVAL_NS;
             }
             if (event.type == blink_event_type && blink_event_type != 0) {
@@ -7983,6 +7984,11 @@ int niatemu_platform_run(int argc, char **argv)
                     g_tab_drag_mouse_y = event.motion.y;
                     g_tab_drag_pill_x = event.motion.x - tab_drag_grab_dx;
                     g_tab_drag_active_pane = tab_drag_pane;
+                    /* The floating pill follows every pointer update; without
+                       marking the frame dirty here the strip only repainted
+                       on hover/reorder changes, so dragging across another
+                       tab stepped and froze between those events. */
+                    dirty = true;
                     /* the drop target is resolved at button release, not mid-drag:
                        dragging back into the strip cancels a tear-off exactly like
                        chrome. while outside the strip, hit-test the pointer (in
