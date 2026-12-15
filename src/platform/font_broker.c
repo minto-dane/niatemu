@@ -5,6 +5,7 @@
 #endif
 
 #include "platform/font_broker.h"
+#include "platform/broker_fds.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -276,7 +277,7 @@ bool font_broker_start(FontBroker *broker)
     }
     if (child == 0) {
         close(pair[0]);
-        font_broker_loop(pair[1]);
+        font_broker_loop(broker_child_channel(pair[1]));
     }
     close(pair[1]);
     broker->socket = pair[0];

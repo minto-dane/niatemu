@@ -78,6 +78,8 @@ typedef struct IsoShimTerminal {
     uint8_t seen_fg[3];
     uint8_t seen_bg[3];
     int colors_seen_valid;
+    char title[256];
+    uint32_t title_stamp;
     uint8_t osc52_targets;
     char *osc52_text;
     size_t osc52_length;
@@ -86,6 +88,8 @@ typedef struct IsoShimTerminal {
     /* latched image event: the memfd holds payload bytes (kitty) or RGBA
        pixels (sixel); consumed one-shot exactly like termcore's slots */
     int image_fd;
+    int pending_image_fd;
+    IsoImageEvent pending_image;
     uint32_t image_id;
     uint8_t image_flags;
     uint32_t image_width;
@@ -165,6 +169,53 @@ void iso_shim_set_adopt(int control_fd, int shm_fd, pid_t child,
     g_iso_adopt_columns = columns;
     g_iso_adopt_rows = rows;
 }
+
+void iso_shim_discard_adopt(void)
+{
+    if (g_iso_adopt_control_fd >= 0) close(g_iso_adopt_control_fd);
+    if (g_iso_adopt_shm_fd >= 0) close(g_iso_adopt_shm_fd);
+    g_iso_adopt_control_fd = g_iso_adopt_shm_fd = -1;
+    g_iso_adopt_child = -1;
+}
+
+/* The three cell arrays dominate allocation traffic when opening and
+   closing tabs. Keep only cleared storage, never a session, fd or client.
+   The UI expires this slot even if there is no further user input. */
+static IsoViewState spare_view;
+
+void iso_shim_drop_view(void)
+{
+    iso_view_destroy(&spare_view);
+}
+
+bool iso_shim_recycle_view(void *terminal)
+{
+    if (terminal == NULL) return false;
+    IsoViewState *view = &iso_shim(terminal)->view;
+    size_t n = view->capacity;
+    if (n == 0 || n > 512u * 1024u / (sizeof(TermCell) + 2u * sizeof(IsoCell))) return false;
+    iso_shim_drop_view();
+    memset(view->shadow, 0, n * sizeof(*view->shadow));
+    memset(view->raw, 0, n * sizeof(*view->raw));
+    memset(view->scratch, 0, n * sizeof(*view->scratch));
+    spare_view = (IsoViewState){.capacity = n, .shadow = view->shadow,
+                                .raw = view->raw, .scratch = view->scratch};
+    *view = (IsoViewState){0};
+    return true;
+}
+
+static bool init_session_view(IsoShimTerminal *shim, const TermConfig *config)
+{
+    size_t n = (size_t)config->columns * config->rows;
+    if (n > spare_view.capacity || spare_view.capacity > n * 2u)
+        return iso_view_init(&shim->view, &shim->client, config->columns, config->rows);
+    shim->view = spare_view;
+    spare_view = (IsoViewState){0};
+    shim->view.client = &shim->client;
+    shim->view.columns = config->columns;
+    shim->view.rows = config->rows;
+    return true;
+}
 /* once the ui is seccomp-confined it cannot fork — parser spawning must be
    delegated to the session broker, which the ui wires up at startup */
 static void *g_iso_broker = NULL;
@@ -236,7 +287,7 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
         if (error_out != NULL) *error_out = TERM_ERROR_ALLOCATION;
         return NULL;
     }
-    if (!iso_view_init(&shim->view, &shim->client, config->columns, config->rows)) {
+    if (!init_session_view(shim, config)) {
         fprintf(stderr, "iso: view init failed (parser map timeout?)\n");
         iso_client_destroy(&shim->client);
         free(shim);
@@ -245,9 +296,11 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     }
     pthread_mutex_init(&shim->event_lock, NULL);
     shim->image_fd = -1;
+    shim->pending_image_fd = -1;
     shim->bridge = calloc(1, sizeof(IsoInputBridge));
     if (shim->bridge == NULL || !iso_input_bridge_start(shim->bridge, &shim->client, shim)) {
         free(shim->bridge);
+        pthread_mutex_destroy(&shim->event_lock);
         iso_view_destroy(&shim->view);
         iso_client_destroy(&shim->client);
         free(shim);
@@ -264,18 +317,20 @@ void term_free(TermTerminal *terminal)
 {
     if (terminal == NULL) return;
     IsoShimTerminal *shim = iso_shim(terminal);
-    if (shim->image_fd >= 0) close(shim->image_fd);
-    free(shim->osc52_text);
-    free(shim->notification_text);
-    pthread_mutex_destroy(&shim->event_lock);
     if (shim->bridge != NULL) {
         /* unregister first — the multiplexer stops touching the fds before
            they close, so no poll ever observes a recycled descriptor */
-        iso_mux_unregister(shim->bridge);
+        if (shim->bridge->registered) iso_mux_unregister(shim->bridge);
         close(shim->bridge->ui_fd);
         close(shim->bridge->pair_fd);
         free(shim->bridge);
     }
+    /* No mux snapshot can still be writing the event slots or their lock. */
+    if (shim->image_fd >= 0) close(shim->image_fd);
+    if (shim->pending_image_fd >= 0) close(shim->pending_image_fd);
+    free(shim->osc52_text);
+    free(shim->notification_text);
+    pthread_mutex_destroy(&shim->event_lock);
     iso_view_destroy(&shim->view);
     iso_client_destroy(&shim->client);
     free(shim);
@@ -496,18 +551,53 @@ const char *term_cell_hyperlink(const TermTerminal *terminal, const TermCell *ce
     return iso_client_string(state->client, off);
 }
 
+/* A handoff can arrive after the old window consumed the title event.
+   Derive title changes from a stable frame and keep a bounded local copy
+   while the parser reuses the shared string pool for the next frame. */
+static bool refresh_title(IsoShimTerminal *shim, const IsoHeader *header)
+{
+    uint32_t stamp = header->seqlock_hi;
+    if (stamp == shim->title_stamp) return false;
+    __sync_synchronize();
+    uint32_t offset = header->title_off;
+    char title[sizeof(shim->title)] = {0};
+    if (offset > 0 && offset < ISO_STRING_REGION_BYTES && offset < header->string_region_used) {
+        size_t length = ISO_STRING_REGION_BYTES - offset;
+        if (length >= sizeof(title)) length = sizeof(title) - 1u;
+        memcpy(title, shim->client.base + ISO_STRINGS_OFF + offset, length);
+    }
+    __sync_synchronize();
+    if (stamp != header->seqlock_lo) return false;
+    shim->title_stamp = stamp;
+    if (strcmp(shim->title, title) == 0) return false;
+    memcpy(shim->title, title, sizeof(title));
+    return true;
+}
+
 uint32_t term_take_events(TermTerminal *terminal)
 {
     IsoShimTerminal *shim = ISO_CACHE(terminal);
     pthread_mutex_lock(&shim->event_lock);
     uint32_t events = shim->pending_events;
     shim->pending_events = 0;
+    /* Transfer a whole event to the UI. A later mux arrival must not
+       change the id, size or bytes during a decode of the current one. */
+    if ((events & TERM_EVENT_IMAGE) != 0) {
+        if (shim->image_fd >= 0) close(shim->image_fd);
+        shim->image_fd = shim->pending_image_fd;
+        shim->pending_image_fd = -1;
+        shim->image_id = shim->pending_image.image_id;
+        shim->image_flags = shim->pending_image.flags;
+        shim->image_width = shim->pending_image.width;
+        shim->image_height = shim->pending_image.height;
+    }
     /* color propagation must not depend on the transient event message
        surviving every startup race: the seqlocked frame always carries
        the authoritative palette, so treat any divergence as a color
        change even if the hint was never seen */
     const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&shim->client);
     if (header != NULL) {
+        if (refresh_title(shim, header)) events |= TERM_EVENT_TITLE_CHANGED;
         if (!shim->colors_seen_valid ||
             memcmp(shim->seen_palette, header->palette, sizeof(shim->seen_palette)) != 0 ||
             memcmp(shim->seen_fg, header->default_fg, 3) != 0 ||
@@ -708,7 +798,24 @@ size_t term_image_placement_count(const TermTerminal *terminal)
     if (shim == NULL || shim->view.client == NULL || shim->view.client->base == NULL) return 0;
     const IsoHeader *header = (const IsoHeader *)shim->view.client->base;
     if (header->magic != ISO_MAGIC) return 0;
-    return header->placement_count;
+    uint16_t count = header->placement_count;
+    return count < ISO_MAX_PLACEMENTS ? count : ISO_MAX_PLACEMENTS;
+}
+bool term_image_is_placed(const TermTerminal *terminal, uint32_t image_id)
+{
+    /* Retain on racing publication. Only a stable absence may evict a
+       decoded image, since its original payload is no longer available. */
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    if (shim == NULL || shim->client.base == NULL || shim->client.base == MAP_FAILED) return true;
+    const IsoHeader *header = (const IsoHeader *)shim->client.base;
+    uint32_t stamp = header->seqlock_hi;
+    __sync_synchronize();
+    const IsoPlacement *placements = (const IsoPlacement *)(shim->client.base + ISO_PLACEMENTS_OFF);
+    size_t count = term_image_placement_count(terminal);
+    for (size_t i = 0; i < count; i++)
+        if (placements[i].image_id == image_id) return true;
+    __sync_synchronize();
+    return stamp != header->seqlock_lo;
 }
 bool term_image_placement_at(const TermTerminal *terminal, size_t index, TermImagePlacementInfo *out)
 {
@@ -791,9 +898,17 @@ size_t term_image_copy_payload(const TermTerminal *terminal, char *destination, 
         ssize_t got = pread(shim->image_fd, destination, (size_t)end, 0);
         if (got < 0) got = 0;
         destination[got] = '\0';
+        length = got;
     }
     pthread_mutex_unlock((pthread_mutex_t *)&shim->event_lock);
     return length > 0 ? (size_t)length : 0;
+}
+void term_image_payload_release(TermTerminal *terminal)
+{
+    if (terminal == NULL) return;
+    IsoShimTerminal *shim = iso_shim(terminal);
+    if (shim->image_fd >= 0) close(shim->image_fd);
+    shim->image_fd = -1;
 }
 size_t term_image_payload_length(const TermTerminal *terminal)
 {
@@ -824,7 +939,8 @@ uint8_t *term_sixel_take_rgba(TermTerminal *terminal, int *width, int *height)
     if (shim->image_fd >= 0 && (shim->image_flags & 2u) != 0) {
         ssize_t length = iso_shim_image_length(shim);
         size_t expected = (size_t)shim->image_width * (size_t)shim->image_height * 4u;
-        if (length > 0 && (size_t)length == expected) {
+        if (shim->image_width <= 4096u && shim->image_height <= 4096u &&
+            length > 0 && (size_t)length == expected) {
             result = malloc((size_t)length);
             if (result != NULL) {
                 ssize_t got = pread(shim->image_fd, result, (size_t)length, 0);
@@ -1067,15 +1183,7 @@ bool term_cursor_blink(const TermTerminal *terminal)
 const char *term_title(const TermTerminal *terminal)
 {
     if (terminal == NULL) return "";
-    IsoShimTerminal *shim = ISO_CACHE(terminal);
-    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&shim->client);
-    if (header == NULL || header->title_off == 0) return "";
-    /* the returned pointer lives in shared memory — callers treat it as
-       ephemeral. safe against malicious mutation in the memory-safety
-       sense (bounded region), though content can obviously lie. the
-       legacy contract is never-null, hence the empty-string fallback */
-    const char *title = iso_client_string((IsoClient *)(void *)(uintptr_t)(const void *)&shim->client, header->title_off);
-    return title != NULL ? title : "";
+    return ISO_CACHE(terminal)->title;
 }
 
 void term_set_initial_colors(TermTerminal *terminal, const uint8_t foreground[3], const uint8_t background[3],
@@ -1250,12 +1358,9 @@ static void iso_mux_control_message(IsoInputBridge *bridge, const uint8_t *packe
         IsoImageEvent meta;
         memcpy(&meta, packet + 5, sizeof(meta));
         pthread_mutex_lock(&shim->event_lock);
-        if (shim->image_fd >= 0) close(shim->image_fd);
-        shim->image_fd = attached_fd;
-        shim->image_id = meta.image_id;
-        shim->image_flags = meta.flags;
-        shim->image_width = meta.width;
-        shim->image_height = meta.height;
+        if (shim->pending_image_fd >= 0) close(shim->pending_image_fd);
+        shim->pending_image_fd = attached_fd;
+        shim->pending_image = meta;
         if (attached_fd >= 0) shim->pending_events |= TERM_EVENT_IMAGE;
         pthread_mutex_unlock(&shim->event_lock);
         attached_fd = -1;
@@ -1338,28 +1443,41 @@ static void *iso_mux_main(void *opaque)
             pthread_mutex_unlock(&g_mux_lock);
             if (!live) continue;
 
-            if ((control_revents & (POLLIN | POLLHUP)) != 0) {
+            if ((control_revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
                 uint8_t packet[65536 + 8];
                 char ancillary[CMSG_SPACE(sizeof(int))];
                 struct iovec iov = {.iov_base = packet, .iov_len = sizeof(packet)};
                 struct msghdr message = {.msg_iov = &iov, .msg_iovlen = 1,
                                          .msg_control = ancillary, .msg_controllen = sizeof(ancillary)};
-                ssize_t got = recvmsg(iso_client_poll_fd(bridge->client), &message, MSG_DONTWAIT);
-                if (got == 0) {
-                    /* parser gone — teardown unregisters the bridge; mark
-                       dead now so poll stops waking on the HUP fd */
+                ssize_t got = recvmsg(iso_client_poll_fd(bridge->client), &message, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
+                int attached_fd = -1;
+                if (got >= 0) {
+                    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
+                    if (cmsg != NULL && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS &&
+                        cmsg->cmsg_len >= CMSG_LEN(sizeof(int))) {
+                        /* Ancillary padding may fit an additional fd. Only
+                           the first one can belong to an image payload. */
+                        size_t bytes = cmsg->cmsg_len - CMSG_LEN(0);
+                        for (size_t off = 0; off + sizeof(int) <= bytes; off += sizeof(int)) {
+                            int received;
+                            memcpy(&received, CMSG_DATA(cmsg) + off, sizeof(received));
+                            if (off == 0) attached_fd = received;
+                            else close(received);
+                        }
+                    }
+                    iso_mux_control_message(bridge, packet, got, attached_fd);
+                }
+                if (got == 0 || (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                    /* The parser is gone. Drop the HUP descriptor from
+                       future polls after closing any ancillary fds. */
                     pthread_mutex_lock(&g_mux_lock);
                     bridge->peer_closed = true;
                     pthread_mutex_unlock(&g_mux_lock);
+                    /* A silent shell may exit without a final frame. Wake
+                       the UI once so it can observe EOF even when idle. */
+                    uint8_t wake = 0;
+                    (void)send(bridge->pair_fd, &wake, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
                     continue;
-                }
-                int attached_fd = -1;
-                if (got > 0) {
-                    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
-                    if (cmsg != NULL && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
-                        memcpy(&attached_fd, CMSG_DATA(cmsg), sizeof(int));
-                    }
-                    iso_mux_control_message(bridge, packet, got, attached_fd);
                 }
             }
             if ((pair_revents & (POLLIN | POLLHUP)) != 0) {
@@ -1385,23 +1503,26 @@ static bool iso_mux_register(IsoInputBridge *bridge)
         pthread_mutex_unlock(&g_mux_lock);
         return false;
     }
-    g_mux_bridges[g_mux_count++] = bridge;
-    bridge->registered = true;
-    bool need_start = !g_mux_started;
-    pthread_mutex_unlock(&g_mux_lock);
-    if (need_start) {
+    if (!g_mux_started) {
         /* first registration happens with the initial terminal, before the
            ui sandbox exists — the only moment a thread can ever be created */
-        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, g_mux_pipe) != 0) return false;
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, g_mux_pipe) != 0) {
+            pthread_mutex_unlock(&g_mux_lock);
+            return false;
+        }
         if (pthread_create(&g_mux_thread, NULL, iso_mux_main, NULL) != 0) {
             close(g_mux_pipe[0]);
             close(g_mux_pipe[1]);
             g_mux_pipe[0] = -1;
             g_mux_pipe[1] = -1;
+            pthread_mutex_unlock(&g_mux_lock);
             return false;
         }
         g_mux_started = true;
     }
+    g_mux_bridges[g_mux_count++] = bridge;
+    bridge->registered = true;
+    pthread_mutex_unlock(&g_mux_lock);
     iso_mux_signal();
     return true;
 }
@@ -1472,31 +1593,30 @@ pid_t iso_shim_child_pid(void *terminal)
     return shim->client.child;
 }
 
-/* detach/merge handoff: extract the parser endpoints so another window
-   can adopt them. ownership of the control socket and shm memfd moves to
-   the caller — the shim is left inert: the mux stops bridging it, the
-   input pipe is closed (input routing belongs to the adopting window now)
-   and term_free will neither close the stolen fds nor kill the parser */
-bool iso_shim_steal(void *terminal, int *control_fd_out, int *shm_fd_out,
-                    pid_t *child_out, uint16_t *columns_out, uint16_t *rows_out)
+bool iso_shim_begin_handoff(void *terminal, int *control_fd_out, int *shm_fd_out,
+                            pid_t *child_out, uint16_t *columns_out, uint16_t *rows_out)
 {
     if (terminal == NULL) return false;
     IsoShimTerminal *shim = (IsoShimTerminal *)terminal;
     if (shim->client.control_fd < 0 || shim->client.shm_fd < 0) return false;
-    if (shim->bridge != NULL) {
-        iso_mux_unregister(shim->bridge);
-        close(shim->bridge->ui_fd);
-        close(shim->bridge->pair_fd);
-        free(shim->bridge);
-        shim->bridge = NULL;
-    }
+    if (shim->bridge == NULL || !shim->bridge->registered) return false;
+    iso_mux_unregister(shim->bridge);
     if (control_fd_out != NULL) *control_fd_out = shim->client.control_fd;
     if (shm_fd_out != NULL) *shm_fd_out = shim->client.shm_fd;
     if (child_out != NULL) *child_out = shim->client.child;
     if (columns_out != NULL) *columns_out = (uint16_t)shim->view.columns;
     if (rows_out != NULL) *rows_out = (uint16_t)shim->view.rows;
-    shim->client.control_fd = -1;
-    shim->client.shm_fd = -1;
-    shim->client.child = -1;
     return true;
+}
+
+void iso_shim_finish_handoff(void *terminal, bool transferred)
+{
+    IsoShimTerminal *shim = iso_shim(terminal);
+    if (transferred) {
+        /* The adopter is responsible for stopping the parser now. */
+        shim->client.child = -1;
+    } else {
+        /* The UI thread just vacated this mux slot. */
+        (void)iso_mux_register(shim->bridge);
+    }
 }

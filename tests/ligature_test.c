@@ -1,6 +1,7 @@
 #include "core/term.h"
 #include "render/render.h"
 
+#include <fcft/fcft.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -106,9 +107,52 @@ static int compare_scrolled_frames(void)
     return 0;
 }
 
+/* Compare the grid shortcut to the full shaper, including mixed-script
+   boundaries. The run must remain usable across glyph cache eviction. */
+static int compare_grid_glyphs(void)
+{
+    const char *names[] = {"JetBrains Mono:size=12"};
+    struct fcft_font *font = fcft_from_name(1, names, NULL);
+    CHECK(font != NULL);
+    const char *samples[] = {"0123456789", "time14:51:15", "log-3.14159", "a=>b", "===", "abcdef"};
+    for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); i++) {
+        size_t n = strlen(samples[i]);
+        uint32_t text[32];
+        for (size_t j = 0; j < n; j++) text[j] = (uint8_t)samples[i][j];
+        struct fcft_text_run *run = fcft_rasterize_text_run_utf32(font, n, text, FCFT_SUBPIXEL_DEFAULT);
+        CHECK(run != NULL);
+        uint32_t cluster[] = {'e', 0x301};
+        (void)fcft_rasterize_grapheme_utf32(font, 2, cluster, FCFT_SUBPIXEL_DEFAULT);
+        fcft_trim_grid_cache(font, 1, 1);
+        if (fcft_simple_grid_run(font, n, text)) {
+            CHECK(run->count == n);
+            for (size_t j = 0; j < n; j++) {
+                const struct fcft_glyph *g = fcft_rasterize_char_utf32(font, text[j], FCFT_SUBPIXEL_DEFAULT);
+                const struct fcft_glyph *ref = run->glyphs[j];
+                CHECK(g != NULL && run->cluster[j] == (int)j);
+                CHECK(g->x == ref->x && g->y == ref->y && g->width == ref->width && g->height == ref->height);
+                pixman_format_code_t format = pixman_image_get_format(g->pix);
+                CHECK(format == pixman_image_get_format(ref->pix));
+                size_t bytes = ((size_t)g->width * PIXMAN_FORMAT_BPP(format) + 7u) / 8u;
+                /* Scanline padding is allocator data, not raster output. */
+                for (size_t row = 0; row < (size_t)g->height; row++) {
+                    const uint8_t *a = (const uint8_t *)pixman_image_get_data(g->pix);
+                    const uint8_t *b = (const uint8_t *)pixman_image_get_data(ref->pix);
+                    CHECK(memcmp(a + row * (size_t)pixman_image_get_stride(g->pix),
+                                 b + row * (size_t)pixman_image_get_stride(ref->pix), bytes) == 0);
+                }
+            }
+        }
+        fcft_text_run_destroy(run);
+    }
+    fcft_destroy(font);
+    return 0;
+}
+
 int main(void)
 {
     CHECK(compare_scrolled_frames() == 0);
+    CHECK(compare_grid_glyphs() == 0);
     size_t count = 0;
     uint32_t *plain_enabled = render_text("ab", true, &count);
     uint32_t *plain_disabled = render_text("ab", false, &count);

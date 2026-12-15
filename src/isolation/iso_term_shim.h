@@ -27,24 +27,27 @@ typedef struct IsoHandoffHeader {
     uint8_t reserved[28];
 } IsoHandoffHeader;
 
-#endif
-
-#include <sys/types.h>
-/* input bridge fd for PosixPty.master in isolated builds */
+/* Borrowed input bridge fd for PosixPty.master in isolated builds. */
 int iso_shim_input_fd(void *terminal);
+/* UI thread only: recycle at most one cleared view between tab changes. */
+bool iso_shim_recycle_view(void *terminal);
+void iso_shim_drop_view(void);
 bool iso_shim_child_alive(void *terminal);
 /* parser pid — the child-death token in isolated builds */
 pid_t iso_shim_child_pid(void *terminal);
 /* pollable fd: readable when the parser published a frame or died */
 int iso_shim_poll_fd(void *terminal);
 
-/* detach/merge handoff: steal extracts the parser control socket and shm
-   memfd from a live terminal so they can be passed to another window.
-   the terminal is left inert — term_free will not close the stolen fds
-   nor kill the parser; the caller must have unbound the session first */
-bool iso_shim_steal(void *terminal, int *control_fd_out, int *shm_fd_out,
-                    pid_t *child_out, uint16_t *columns_out, uint16_t *rows_out);
+/* Pause forwarding while the broker passes copies of the parser fds.
+   Finish resumes forwarding on failure. The original fds stay owned by
+   the shim until term_free, including on successful migration. */
+bool iso_shim_begin_handoff(void *terminal, int *control_fd_out, int *shm_fd_out,
+                            pid_t *child_out, uint16_t *columns_out, uint16_t *rows_out);
+void iso_shim_finish_handoff(void *terminal, bool transferred);
 /* preset consumed by the next term_new: adopt an existing parser instead
    of spawning one — used when this window receives a migrated tab */
 void iso_shim_set_adopt(int control_fd, int shm_fd, pid_t child,
                         uint16_t columns, uint16_t rows);
+void iso_shim_discard_adopt(void);
+
+#endif

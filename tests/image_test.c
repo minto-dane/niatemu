@@ -75,6 +75,26 @@ int main(void)
     CHECK(copied == strlen("AAAACHUNK1CHUNK2CHUNK3"));
     CHECK(memcmp(big_payload, "AAAACHUNK1CHUNK2CHUNK3", copied) == 0);
     CHECK(term_image_payload_length(terminal) == copied);
+    term_image_payload_release(terminal);
+    CHECK(term_image_payload_length(terminal) == 0);
+    CHECK(term_image_placement_count(terminal) == 1);
+    /* Cross two growth boundaries, then complete with an empty chunk. */
+    char chunk[3001];
+    memset(chunk, 'A', sizeof(chunk) - 1u);
+    chunk[sizeof(chunk) - 1u] = '\0';
+    for (int part = 0; part < 3; part++) {
+        feed(terminal, part == 0 ? "\x1b_Ga=T,m=1;" : "\x1b_Gm=1;");
+        feed(terminal, chunk);
+        feed(terminal, "\x1b\\");
+        CHECK((term_take_events(terminal) & TERM_EVENT_IMAGE) == 0);
+    }
+    feed(terminal, "\x1b_Gm=0;\x1b\\");
+    CHECK((term_take_events(terminal) & TERM_EVENT_IMAGE) != 0);
+    CHECK(term_image_payload_length(terminal) == 9000u);
+    char joined[9001];
+    CHECK(term_image_copy_payload(terminal, joined, sizeof(joined)) == 9000u);
+    CHECK(strspn(joined, "A") == 9000u);
+    term_image_payload_release(terminal);
     (void)term_take_events(terminal);
     for (int line = 0; line < 30; line++) {
         feed(terminal, "line\r\n");
@@ -84,9 +104,12 @@ int main(void)
 
     /* deletion commands remove placements */
     feed(terminal, "\x1b_Ga=T,t=d,q=2,i=7;AAAA\x1b\\");
+    CHECK(term_image_is_placed(terminal, 7u));
     (void)term_take_events(terminal);
     CHECK(term_image_placement_count(terminal) == 1);
     feed(terminal, "\x1b_Ga=d,d=i,i=7;\x1b\\");
+    CHECK(!term_image_is_placed(terminal, 7u));
+    CHECK(term_image_payload_length(terminal) == 0u);
     (void)term_take_events(terminal);
     CHECK(term_image_placement_count(terminal) == 0);
     feed(terminal, "\x1b_Ga=T,t=d,q=2,i=8;AAAA\x1b\\");
@@ -133,7 +156,26 @@ int main(void)
     (void)term_take_events(terminal);
     CHECK(term_image_placement_count(terminal) == 0);
 
+    /* Only the initial chunk carries metadata. Deleting its id, cancelling
+       a continuation or starting another image must release partial data. */
+    feed(terminal, "\x1b_Ga=T,t=f,i=17,c=3,r=2,m=1;A\x1b\\\x1b_Gm=0;B\x1b\\");
+    CHECK(term_image_placement_at(terminal, 0, &info));
+    CHECK(info.image_id == 17u && info.rows_span == 2u && info.cols_span == 3u);
+    CHECK(!term_image_event_direct(terminal));
+    feed(terminal, "\x1b_Ga=d,d=a;\x1b\\");
+    feed(terminal, "\x1b_Ga=T,i=8,m=1;part\x1b\\\x1b_Ga=d,d=i,i=8;\x1b\\\x1b_Gm=0;end\x1b\\");
+    CHECK(term_image_placement_count(terminal) == 0);
+    feed(terminal, "\x1b_Ga=T,m=1;part\x1b\\\x1b_Gm=1;more\x18\x1b_Gm=0;end\x1b\\");
+    CHECK(term_image_placement_count(terminal) == 0);
+    feed(terminal, "\x1b_Ga=T,m=1;part\x1b\\\x1b_Ga=T,i=3;new\x1b\\");
+    CHECK(term_image_payload_length(terminal) == 3u);
+    CHECK(term_image_is_placed(terminal, 3u));
+    feed(terminal, "\x1b_Ga=d,d=a;\x1b\\");
+
     /* malformed and unsupported commands are ignored */
+    feed(terminal, "\x1b_Ga=T,m=1;partial\x1b\\\x1b_Ga=d,d=a;\x1b\\");
+    (void)term_take_events(terminal);
+    feed(terminal, "\x1b_Gm=0;old\x1b\\");
     feed(terminal, "\x1b_Ga=X,t=d;AAAA\x1b\\");
     feed(terminal, "\x1b_Xnotimage\x1b\\");
     feed(terminal, "\x1b_Gtruncated");

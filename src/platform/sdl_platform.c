@@ -52,6 +52,7 @@
 static unsigned g_dim_alpha = 60;
 static unsigned g_profile_index = 0;
 static unsigned g_pad_x = 0;
+static bool g_lazy_fonts;
 static unsigned g_pad_y = 0;
 static int g_tab_hover = -1;
 static uint16_t cfg_initial_columns = INITIAL_COLUMNS;
@@ -132,6 +133,8 @@ typedef struct Presenter {
     SDL_Texture *texture;
     bool use_window_surface;
     bool direct_surface;
+    uint64_t zoom_expiry_ms;
+    TermZoomCache zoom_cache;
     /* framebuffer page reclaimer: pages whose content has not been rewritten
        for a grace period are madvise(MADV_DONTNEED)-released after being
        pushed. the window content persists server-side; rewrite-on-demand
@@ -204,10 +207,11 @@ typedef struct SessionUiState {
 } SessionUiState;
 
 #define PLATFORM_IMAGE_CACHE_SIZE 16u
+#define PLATFORM_IMAGE_BUDGET (64u * 1024u * 1024u)
 #define PLATFORM_IMAGE_MAX_FILE_BYTES (8u * 1024u * 1024u)
 
 typedef struct PlatformImage {
-    bool used;
+    const TermTerminal *owner;
     uint32_t id;
     uint8_t *rgba;
     int width;
@@ -215,40 +219,62 @@ typedef struct PlatformImage {
 } PlatformImage;
 
 static PlatformImage platform_images[PLATFORM_IMAGE_CACHE_SIZE];
+static size_t image_count;
+static size_t image_bytes;
 
-static PlatformImage *platform_image_find(uint32_t id)
+static PlatformImage *platform_image_find(const TermTerminal *owner, uint32_t id)
 {
-    for (size_t index = 0; index < PLATFORM_IMAGE_CACHE_SIZE; index++) {
-        if (platform_images[index].used && platform_images[index].id == id) {
+    for (size_t index = 0; index < image_count; index++) {
+        if (platform_images[index].owner == owner && platform_images[index].id == id) {
             return &platform_images[index];
         }
     }
     return NULL;
 }
 
-static void platform_image_store(uint32_t id, uint8_t *rgba, int width, int height)
+static void platform_image_drop(PlatformImage *image)
 {
-    PlatformImage *slot = platform_image_find(id);
-    if (slot == NULL) {
-        for (size_t index = 0; index < PLATFORM_IMAGE_CACHE_SIZE; index++) {
-            if (!platform_images[index].used) {
-                slot = &platform_images[index];
-                break;
-            }
-        }
+    image_bytes -= (size_t)image->width * (size_t)image->height * 4u;
+    image_decode_free(image->rgba);
+    size_t index = (size_t)(image - platform_images);
+    image_count--;
+    memmove(image, image + 1, (image_count - index) * sizeof(*image));
+    platform_images[image_count] = (PlatformImage){0};
+}
+
+static void platform_image_release_session(const TermTerminal *owner)
+{
+    for (size_t i = image_count; i > 0; i--) {
+        if (platform_images[i - 1].owner == owner) platform_image_drop(&platform_images[i - 1]);
     }
-    if (slot == NULL) {
-        slot = &platform_images[0];
-        image_decode_free(slot->rgba);
+}
+
+static bool platform_image_prune(const TermTerminal *owner)
+{
+    size_t before = image_count;
+    for (size_t i = image_count; i > 0; i--) {
+        PlatformImage *image = &platform_images[i - 1];
+        if (image->owner == owner && !term_image_is_placed(owner, image->id))
+            platform_image_drop(image);
     }
-    if (slot->used && slot->rgba != NULL && slot->rgba != rgba) {
-        image_decode_free(slot->rgba);
+    return image_count != before;
+}
+
+static void platform_image_store(const TermTerminal *owner, uint32_t id, uint8_t *rgba, int width, int height)
+{
+    /* A slot count alone allowed sixteen 64 MiB images to remain resident.
+       Evict in insertion order, including replacements with the same id. */
+    size_t bytes = (size_t)width * (size_t)height * 4u;
+    if (bytes > PLATFORM_IMAGE_BUDGET) {
+        image_decode_free(rgba);
+        return;
     }
-    slot->used = true;
-    slot->id = id;
-    slot->rgba = rgba;
-    slot->width = width;
-    slot->height = height;
+    PlatformImage *old = platform_image_find(owner, id);
+    if (old != NULL) platform_image_drop(old);
+    while (image_count == PLATFORM_IMAGE_CACHE_SIZE || image_bytes > PLATFORM_IMAGE_BUDGET - bytes)
+        platform_image_drop(&platform_images[0]);
+    platform_images[image_count++] = (PlatformImage){owner, id, rgba, width, height};
+    image_bytes += bytes;
 }
 
 static ImageDecoderChild *g_image_decoder = NULL;
@@ -266,6 +292,7 @@ static uint8_t *platform_decode_image_isolated(const uint8_t *png, size_t length
 static void platform_handle_image_event(TermTerminal *terminal, int cell_width, int cell_height)
 {
     if (term_image_event_sixel(terminal)) {
+        uint32_t image_id = term_image_event_id(terminal);
         int width = 0;
         int height = 0;
         uint8_t *rgba = term_sixel_take_rgba(terminal, &width, &height);
@@ -273,8 +300,7 @@ static void platform_handle_image_event(TermTerminal *terminal, int cell_width, 
             free(rgba);
             return;
         }
-        uint32_t image_id = term_image_event_id(terminal);
-        platform_image_store(image_id, rgba, width, height);
+        platform_image_store(terminal, image_id, rgba, width, height);
         if (cell_width > 0 && cell_height > 0) {
             unsigned rows_span = ((unsigned)height + (unsigned)cell_height - 1u) / (unsigned)cell_height;
             unsigned cols_span = ((unsigned)width + (unsigned)cell_width - 1u) / (unsigned)cell_width;
@@ -319,7 +345,7 @@ static void platform_handle_image_event(TermTerminal *terminal, int cell_width, 
     uint8_t *rgba = platform_decode_image_isolated(png_buffer, png_length, &width, &height);
     free(png_buffer);
     if (rgba == NULL) return;
-    platform_image_store(image_id, rgba, width, height);
+    platform_image_store(terminal, image_id, rgba, width, height);
     if (cell_width > 0 && cell_height > 0) {
         unsigned rows_span = ((unsigned)height + (unsigned)cell_height - 1u) / (unsigned)cell_height;
         unsigned cols_span = ((unsigned)width + (unsigned)cell_width - 1u) / (unsigned)cell_width;
@@ -1151,18 +1177,31 @@ static void export_scrollback_history(TermTerminal *terminal, FILE *history_file
                                       uint32_t pushes, uint32_t scrollback_count)
 {
     if (history_file == NULL || pushes == 0 || scrollback_count == 0) return;
+    /* All windows may share a history file. Reserve space for complete
+       physical rows under a nonblocking lock, never truncating user data. */
+    const off_t limit = 64 * 1024 * 1024;
+    int fd = fileno(history_file);
+    struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+    if (fcntl(fd, F_SETLK, &lock) < 0) return;
+    struct stat st;
+    size_t remaining = 0;
+    if (fstat(fd, &st) == 0 && st.st_size >= 0 && st.st_size < limit)
+        remaining = (size_t)(limit - st.st_size);
     uint32_t exported = pushes < scrollback_count ? pushes : scrollback_count;
     uint32_t first = scrollback_count - exported;
     char line[32768];
-    for (uint32_t row = first; row < scrollback_count; row++) {
+    for (uint32_t row = first; remaining != 0 && row < scrollback_count; row++) {
         size_t length = term_logical_copy_text(terminal, row, 0, row,
                                                (uint16_t)(term_columns(terminal) - 1u),
                                                (uint8_t *)line, sizeof(line) - 1u);
         if (length >= sizeof(line)) length = sizeof(line) - 1u;
-        if (length != 0) (void)fwrite(line, 1, length, history_file);
-        if (!term_logical_row_wrapped(terminal, row)) (void)fputc('\n', history_file);
+        if (!term_logical_row_wrapped(terminal, row)) line[length++] = '\n';
+        if (length > remaining || fwrite(line, 1, length, history_file) != length) break;
+        remaining -= length;
     }
     (void)fflush(history_file);
+    lock.l_type = F_UNLCK;
+    (void)fcntl(fd, F_SETLK, &lock);
 }
 
 static int tab_active_pane(const TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
@@ -2146,6 +2185,17 @@ static bool shell_is_bash(const char *shell)
     return strcmp(base, "bash") == 0;
 }
 
+static void session_pty_close(PosixPty *pty)
+{
+#ifdef NIATEMU_ISOLATED
+    /* Both values are borrowed. term_free unregisters the bridge before
+       closing it, and the parser client handles its own child. */
+    *pty = (PosixPty){.master = -1, .child = -1};
+#else
+    posix_pty_close(pty);
+#endif
+}
+
 static bool terminal_session_create(TerminalSession *session, const TermConfig *config,
                                     const UiConfig *ui_config, SessionBroker *broker,
                                     PtyHub *hub, uint16_t columns, uint16_t rows,
@@ -2190,7 +2240,7 @@ static bool terminal_session_create(TerminalSession *session, const TermConfig *
     }
     session->hub_slot = pty_hub_attach(hub, session->pty.master);
     if (session->hub_slot < 0) {
-        posix_pty_close(&session->pty);
+        session_pty_close(&session->pty);
         term_free(session->terminal);
         session->terminal = NULL;
         return false;
@@ -2315,31 +2365,9 @@ static bool split_active_pane(TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
     return true;
 }
 
-/* drop a session whose PTY ownership moved to another window: unlike
-   terminal_session_close this must not SIGHUP the child — the shell keeps
-   running attached to the same master fd now owned by the target window */
-static void terminal_session_release_ownership(TerminalSession *session, PtyHub *hub)
-{
-    if (!session->active) return;
-    paste_prompt_clear(&session->ui.paste_prompt);
-    free(session->ui.osc52_prompt.text);
-    session->ui.osc52_prompt.text = NULL;
-    session->ui.osc52_prompt.active = false;
-    session->active = false;
-    if (session->hub_slot >= 0) {
-        pty_hub_deactivate(hub, (unsigned)session->hub_slot);
-        session->hub_slot = -1;
-    }
-    if (session->pty.master >= 0) {
-        close(session->pty.master);
-        session->pty.master = -1;
-    }
-    session->pty.child = -1;
-    free(session->ui.selection.text);
-    session->ui.selection.text = NULL;
-    term_free(session->terminal);
-    session->terminal = NULL;
-}
+#ifdef NIATEMU_ISOLATED
+static uint64_t view_expiry_ms;
+#endif
 
 static void terminal_session_close(TerminalSession *session, PtyHub *hub)
 {
@@ -2353,11 +2381,23 @@ static void terminal_session_close(TerminalSession *session, PtyHub *hub)
         pty_hub_deactivate(hub, (unsigned)session->hub_slot);
         session->hub_slot = -1;
     }
-    posix_pty_close(&session->pty);
+    session_pty_close(&session->pty);
     free(session->ui.selection.text);
     session->ui.selection.text = NULL;
+    platform_image_release_session(session->terminal);
+#ifdef NIATEMU_ISOLATED
+    if (iso_shim_recycle_view(session->terminal)) view_expiry_ms = SDL_GetTicks() + 3000u;
+#endif
     term_free(session->terminal);
     session->terminal = NULL;
+}
+
+/* The target window owns the live shell: drop our local resources without
+   signalling the child. In isolated mode the shim also relinquished it. */
+static void terminal_session_release_ownership(TerminalSession *session, PtyHub *hub)
+{
+    session->pty.child = -1;
+    terminal_session_close(session, hub);
 }
 
 /* pixel height of the tab strip, recomputed per frame; hit tests read the
@@ -2852,6 +2892,9 @@ static void render_selection_overlay(TermRenderer *renderer,
 
 static void presenter_destroy(Presenter *presenter)
 {
+    term_renderer_end_zoom(&presenter->zoom_cache);
+    free(presenter->fb_stamps);
+    presenter->fb_stamps = NULL;
     if (presenter->texture != NULL) {
         SDL_DestroyTexture(presenter->texture);
         presenter->texture = NULL;
@@ -3085,8 +3128,8 @@ static bool migrate_tab_into_socket(TerminalSession sessions[PTY_HUB_MAX_SESSION
     int iso_control = -1, iso_shm = -1;
     pid_t iso_child = -1;
     uint16_t iso_cols = 0, iso_rows = 0;
-    if (iso_shim_steal(sessions[pane].terminal, &iso_control, &iso_shm,
-                       &iso_child, &iso_cols, &iso_rows)) {
+    if (iso_shim_begin_handoff(sessions[pane].terminal, &iso_control, &iso_shm,
+                               &iso_child, &iso_cols, &iso_rows)) {
         size_t wrapped_length = 0;
         char *wrapped = iso_handoff_wrap(state_blob, state_length, iso_child, iso_cols, iso_rows, &wrapped_length);
         if (wrapped != NULL) {
@@ -3094,10 +3137,7 @@ static bool migrate_tab_into_socket(TerminalSession sessions[PTY_HUB_MAX_SESSION
                                                             iso_control, iso_shm);
             free(wrapped);
         }
-        if (!migrated) {
-            close(iso_control);
-            close(iso_shm);
-        }
+        iso_shim_finish_handoff(sessions[pane].terminal, migrated);
     }
 #else
     migrated = state_length != 0 &&
@@ -4260,11 +4300,11 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         TermTerminal *pane_terminal = sessions[pane].terminal;
         if (term_screen(pane_terminal) == TERM_SCREEN_NORMAL) {
             uint16_t pane_scroll = sessions[pane].ui.scroll_offset;
-            size_t image_count = term_image_placement_count(pane_terminal);
-            for (size_t image_index = 0; image_index < image_count; image_index++) {
+            size_t placement_count = term_image_placement_count(pane_terminal);
+            for (size_t image_index = 0; image_index < placement_count; image_index++) {
                 TermImagePlacementInfo info;
                 if (!term_image_placement_at(pane_terminal, image_index, &info) || info.span_pending) continue;
-                PlatformImage *image = platform_image_find(info.image_id);
+                PlatformImage *image = platform_image_find(pane_terminal, info.image_id);
                 if (image == NULL || image->rgba == NULL) continue;
                 int32_t base = (int32_t)term_scrollback_count(pane_terminal) - (int32_t)pane_scroll;
                 int32_t screen_row = (int32_t)info.logical_row - base;
@@ -4968,6 +5008,7 @@ static void renderer_config_from_ui(const UiConfig *ui_config, TermRendererConfi
 {
     *renderer_config = (TermRendererConfig){
         .font_scale = g_font_scale,
+        .lazy_fonts = g_lazy_fonts,
         .minimum_contrast_x10 = ui_config->minimum_contrast_x10,
         .padding_x = ui_config->window_padding_x,
         .padding_y = ui_config->window_padding_y,
@@ -5017,17 +5058,9 @@ static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRender
     ui_config->font_size = new_size;
     TermRendererConfig renderer_config;
     renderer_config_from_ui(ui_config, &renderer_config);
-    uint16_t current_columns = 0;
-    uint16_t current_rows = cfg_initial_rows;
-    for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
-        if (sessions[index].active) {
-            current_columns = term_columns(sessions[index].terminal);
-            current_rows = term_rows(sessions[index].terminal);
-            break;
-        }
-    }
-    if (current_columns == 0) return false;
-    TermRenderer *replacement = term_renderer_new_configured(current_columns, (uint16_t)(current_rows + 2u), &renderer_config);
+    /* Only the new font metrics are needed to compute the final grid.
+       Avoid allocating a temporary framebuffer at the old cell count. */
+    TermRenderer *replacement = term_renderer_prepare_zoom(&presenter->zoom_cache, &renderer_config);
     if (replacement == NULL) {
         ui_config->font_size = old_size;
         return false;
@@ -5074,7 +5107,8 @@ static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRender
         ui_config->font_size = old_size;
         return false;
     }
-    term_renderer_free(*renderer_slot);
+    term_renderer_commit_zoom(&presenter->zoom_cache, replacement, *renderer_slot);
+    presenter->zoom_expiry_ms = SDL_GetTicks() + 3000u;
     *renderer_slot = replacement;
     if (presenter->use_window_surface) {
         (void)presenter_bind_window_surface(window, presenter, replacement);
@@ -5163,6 +5197,7 @@ int niatemu_platform_run(int argc, char **argv)
     bool font_broker_available = font_broker_start(&font_broker);
     if (font_broker_available) {
         fcft_set_memory_face_loader(font_memory_load, font_memory_release, &font_broker);
+        g_lazy_fonts = true;
     }
     UrlBroker url_broker;
     url_broker_init(&url_broker);
@@ -5192,6 +5227,12 @@ int niatemu_platform_run(int argc, char **argv)
     if (shell == NULL) {
         shell = "/bin/sh";
     }
+
+    /* These survived the detached window's exec only for the handoff.
+       Do not carry them through a second exec into the image helper. */
+    if (adopt_fd >= 0) (void)fcntl(adopt_fd, F_SETFD, FD_CLOEXEC);
+    if (adopt_state_fd >= 0) (void)fcntl(adopt_state_fd, F_SETFD, FD_CLOEXEC);
+    if (adopt_shm_fd >= 0) (void)fcntl(adopt_shm_fd, F_SETFD, FD_CLOEXEC);
 
     SessionBroker session_broker;
     session_broker_init(&session_broker);
@@ -5321,7 +5362,9 @@ int niatemu_platform_run(int argc, char **argv)
         if (session_fd >= 0) (void)fcntl(session_fd, F_SETFD, FD_CLOEXEC);
         if (session_fd < 0) {
             fprintf(stderr, "failed to open session file '%s'; session persistence disabled\n", ui_config.session_file);
-        } else {
+        } else if (adopt_fd < 0 && adopt_state_fd < 0 && adopt_state == NULL) {
+            /* A detached tab already has live state. Replaying the previous
+               window's autosave here doubles its tabs and replaces its title. */
             size_t serialized_capacity = 65536u + WORKSPACE_MAX_TABS * WORKSPACE_SCROLLBACK_CAPACITY * 2u;
             char *serialized = malloc(serialized_capacity);
             if (serialized != NULL) {
@@ -5405,10 +5448,8 @@ int niatemu_platform_run(int argc, char **argv)
         return 1;
     }
 
-    if (ui_config.shell_integration && shell_is_bash(shell) &&
-        shell_integration_write_rc(g_integration_rc, sizeof(g_integration_rc))) {
-        (void)snprintf(g_integration_command, sizeof(g_integration_command), "exec %s --rcfile %s", shell, g_integration_rc);
-    }
+    PosixPty pty = {.master = -1, .child = -1};
+    bool initial_spawned;
 #ifdef NIATEMU_ISOLATED
     /* tabs spawn with no explicit command — the fallback must resolve
        exactly like the legacy broker path: the integration wrapper when
@@ -5416,20 +5457,25 @@ int niatemu_platform_run(int argc, char **argv)
        positional command or $SHELL). resolving to getenv("SHELL") here
        would diverge whenever the positional command differs */
     iso_shim_set_shell_command(g_integration_command[0] != '\0' ? g_integration_command : shell);
-#endif
-    PosixPty pty = {.master = -1, .child = -1};
-    bool initial_spawned;
+    /* term_new already launched or adopted the shell via the parser.
+       Never fork a second copy of the user's command in the UI. */
+    if (!iso_adopting) {
+        if (adopt_fd >= 0) close(adopt_fd);
+        if (adopt_shm_fd >= 0) close(adopt_shm_fd);
+    }
+    pty.master = iso_shim_input_fd(terminal);
+    pty.child = iso_shim_child_pid(terminal);
+    initial_spawned = pty.master >= 0 && pty.child > 0;
+    if (!initial_spawned) {
+        fprintf(stderr, "failed to spawn isolated parser process\n");
+    }
+#else
     if (adopt_fd >= 0) {
         /* adopt mode: this window hosts a tab migrated from another window;
            the PTY master fd was inherited from the spawning process and the
            shell keeps running undisturbed */
-#ifdef NIATEMU_ISOLATED
-        if (adopt_shm_fd < 0)
-#endif
-        {
-            pty.master = adopt_fd;
-            pty.child = -1;
-        }
+        pty.master = adopt_fd;
+        pty.child = -1;
         initial_spawned = true;
         if (fcntl(adopt_fd, F_GETFD) < 0) {
             fprintf(stderr, "adopt: fd %d invalid: %s\n", adopt_fd, strerror(errno));
@@ -5444,18 +5490,6 @@ int niatemu_platform_run(int argc, char **argv)
         if (!initial_spawned) {
             fprintf(stderr, "failed to spawn shell on PTY\n");
         }
-    }
-#ifdef NIATEMU_ISOLATED
-    /* parser process owns the real pty — replace the facade wholesale;
-       nothing above should have spawned a local shell in this build */
-    if (initial_spawned) {
-        posix_pty_close(&pty);
-    }
-    pty.master = iso_shim_input_fd(terminal);
-    pty.child = iso_shim_child_pid(terminal);
-    initial_spawned = pty.master >= 0 && pty.child > 0;
-    if (!initial_spawned) {
-        fprintf(stderr, "failed to spawn isolated parser process\n");
     }
 #endif
     if (!initial_spawned) {
@@ -5474,7 +5508,7 @@ int niatemu_platform_run(int argc, char **argv)
     (void)SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition,candidates");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
-        posix_pty_close(&pty);
+        session_pty_close(&pty);
         term_renderer_free(renderer);
         term_free(terminal);
         return 1;
@@ -5490,7 +5524,7 @@ int niatemu_platform_run(int argc, char **argv)
     if (window == NULL) {
         fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
-        posix_pty_close(&pty);
+        session_pty_close(&pty);
         term_renderer_free(renderer);
         term_free(terminal);
         return 1;
@@ -5548,7 +5582,7 @@ int niatemu_platform_run(int argc, char **argv)
         presenter_destroy(&presenter);
         SDL_DestroyWindow(window);
         SDL_Quit();
-        posix_pty_close(&pty);
+        session_pty_close(&pty);
         term_renderer_free(renderer);
         term_free(terminal);
         return 1;
@@ -5570,7 +5604,7 @@ int niatemu_platform_run(int argc, char **argv)
         presenter_destroy(&presenter);
         SDL_DestroyWindow(window);
         SDL_Quit();
-        posix_pty_close(&pty);
+        session_pty_close(&pty);
         term_renderer_free(renderer);
         term_free(terminal);
         return 1;
@@ -5584,7 +5618,7 @@ int niatemu_platform_run(int argc, char **argv)
         presenter_destroy(&presenter);
         SDL_DestroyWindow(window);
         SDL_Quit();
-        posix_pty_close(&pty);
+        session_pty_close(&pty);
         term_renderer_free(renderer);
         term_free(terminal);
         return 1;
@@ -5613,7 +5647,7 @@ int niatemu_platform_run(int argc, char **argv)
             presenter_destroy(&presenter);
             SDL_DestroyWindow(window);
             SDL_Quit();
-            posix_pty_close(&pty);
+            session_pty_close(&pty);
             term_renderer_free(renderer);
             term_free(terminal);
             return 1;
@@ -5652,7 +5686,7 @@ int niatemu_platform_run(int argc, char **argv)
         presenter_destroy(&presenter);
         SDL_DestroyWindow(window);
         SDL_Quit();
-        posix_pty_close(&pty);
+        session_pty_close(&pty);
         term_renderer_free(renderer);
         term_free(terminal);
         image_decoder_stop(&image_decoder);
@@ -6008,6 +6042,7 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                     if (adopt_master >= 0 && adopt_statefd >= 0) {
 #ifdef NIATEMU_ISOLATED
+                        bool valid_handoff = false;
                         if (shm_seen && adopt_shmfd >= 0) {
                             /* isolated handoff: the parser process migrates
                                wholesale — read the handoff header for pid and
@@ -6020,7 +6055,14 @@ int niatemu_platform_run(int argc, char **argv)
                                 memcmp(handoff.magic, ISO_HANDOFF_MAGIC, 8) == 0) {
                                 iso_shim_set_adopt(adopt_master, adopt_shmfd, (pid_t)handoff.child_pid,
                                                    handoff.columns, handoff.rows);
+                                valid_handoff = true;
                             }
+                        }
+                        if (!valid_handoff) {
+                            close(adopt_master);
+                            close(adopt_statefd);
+                            if (shm_seen && adopt_shmfd >= 0) close(adopt_shmfd);
+                            continue;
                         }
 #endif
                         TermConfig adopt_config = config;
@@ -6040,7 +6082,13 @@ int niatemu_platform_run(int argc, char **argv)
                         } else {
                             if (getenv("NIATEMU_DEBUG_DRAG") != NULL)
                                 fprintf(stderr, "adopt_migrated_tab FAILED\n");
+#ifdef NIATEMU_ISOLATED
+                            /* term_new consumes both descriptors. If no
+                               slot was available it was never called. */
+                            iso_shim_discard_adopt();
+#else
                             close(adopt_master);
+#endif
                         }
                         close(adopt_statefd);
                     }
@@ -6148,8 +6196,31 @@ int niatemu_platform_run(int argc, char **argv)
 #endif
         SDL_Event event;
         bool have_event;
+        Sint32 cache_wait_ms = -1;
+        if (presenter.zoom_expiry_ms != 0) {
+            uint64_t now = SDL_GetTicks();
+            if (now >= presenter.zoom_expiry_ms) {
+                term_renderer_end_zoom(&presenter.zoom_cache);
+                presenter.zoom_expiry_ms = 0;
+            } else {
+                cache_wait_ms = (Sint32)(presenter.zoom_expiry_ms - now);
+            }
+        }
+#ifdef NIATEMU_ISOLATED
+        if (view_expiry_ms != 0) {
+            uint64_t now = SDL_GetTicks();
+            if (now >= view_expiry_ms) {
+                iso_shim_drop_view();
+                view_expiry_ms = 0;
+            } else {
+                Sint32 wait_ms = (Sint32)(view_expiry_ms - now);
+                if (cache_wait_ms < 0 || wait_ms < cache_wait_ms) cache_wait_ms = wait_ms;
+            }
+        }
+#endif
         if (!dirty) {
-            have_event = SDL_WaitEvent(&event);
+            have_event = cache_wait_ms < 0 ? SDL_WaitEvent(&event)
+                                          : SDL_WaitEventTimeout(&event, cache_wait_ms);
         } else if (last_present_ns != 0) {
             /* coalesce every dirty frame — input bursts, pty output and
                animation frames alike — onto the 60 Hz deadline. events that
@@ -6798,8 +6869,8 @@ int niatemu_platform_run(int argc, char **argv)
                                 int iso_control = -1, iso_shm = -1;
                                 pid_t iso_child = -1;
                                 uint16_t iso_cols = 0, iso_rows = 0;
-                                if (iso_shim_steal(sessions[pane].terminal, &iso_control, &iso_shm,
-                                                   &iso_child, &iso_cols, &iso_rows)) {
+                                if (iso_shim_begin_handoff(sessions[pane].terminal, &iso_control, &iso_shm,
+                                                           &iso_child, &iso_cols, &iso_rows)) {
                                     size_t wrapped_length = 0;
                                     char *wrapped = iso_handoff_wrap(state_blob, state_length, iso_child,
                                                                      iso_cols, iso_rows, &wrapped_length);
@@ -6810,10 +6881,7 @@ int niatemu_platform_run(int argc, char **argv)
                                                                                      iso_control, iso_shm);
                                         free(wrapped);
                                     }
-                                    if (!spawned_detach) {
-                                        close(iso_control);
-                                        close(iso_shm);
-                                    }
+                                    iso_shim_finish_handoff(sessions[pane].terminal, spawned_detach);
                                 }
 #else
                                 spawned_detach = session_broker_available &&
@@ -8186,6 +8254,13 @@ int niatemu_platform_run(int argc, char **argv)
                     platform_handle_image_event(sessions[session_index].terminal,
                                                 term_renderer_cell_width(renderer),
                                                 term_renderer_cell_height(renderer));
+                    term_image_payload_release(sessions[session_index].terminal);
+                    term_renderer_invalidate(renderer);
+                    dirty = true;
+                }
+                /* A placement may already have disappeared while the
+                   decoder was running, even if no more frames follow. */
+                if (image_count != 0 && platform_image_prune(sessions[session_index].terminal)) {
                     term_renderer_invalidate(renderer);
                     dirty = true;
                 }
@@ -8595,6 +8670,10 @@ int niatemu_platform_run(int argc, char **argv)
     for (unsigned session_index = 0; session_index < PTY_HUB_MAX_SESSIONS; session_index++) {
         terminal_session_close(&sessions[session_index], &pty_hub);
     }
+#ifdef NIATEMU_ISOLATED
+    iso_shim_drop_view();
+    view_expiry_ms = 0;
+#endif
     g_output_hub = NULL;
     pty_hub_stop(&pty_hub);
     presenter_destroy(&presenter);

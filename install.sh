@@ -172,9 +172,10 @@ else
 fi
 # bundle the exact shared libraries the build linked against
 cp -L "$ROOT"/.deps/sdl3/lib/libSDL3.so* "$LIBDIR/" 2>/dev/null || true
-MULTIARCH=$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || gcc -print-multiarch 2>/dev/null || echo x86_64-linux-gnu)
-cp -L "$ROOT"/.deps/fcft-shaped/lib/"$MULTIARCH"/libfcft.so* "$LIBDIR/" 2>/dev/null || \
-    cp -L "$ROOT"/.deps/fcft-shaped/lib/libfcft.so* "$LIBDIR/" 2>/dev/null || true
+# Meson may use lib64, lib, or a multiarch subdirectory. The system fcft
+# lacks the grid cache and memory face loader used by the renderer.
+FCFT_LIBDIR=$(pkg-config --variable=libdir fcft)
+cp -L "$FCFT_LIBDIR"/libfcft.so* "$LIBDIR/"
 # bundle libutf8proc: its soname differs across distributions (so.2 on
 # ubuntu, so.3 on debian 13), so depending on the system package is fragile
 UTF8PROC_LIB=$(ldd "$LIBDIR/niatemu-bin" 2>/dev/null | sed -n 's/.*=> \(libutf8proc[^ ]*\).*/\1/p' | head -1)

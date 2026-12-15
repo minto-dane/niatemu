@@ -1,76 +1,103 @@
 # Performance
 
-This document describes the performance characteristics of niatemu as
-currently implemented, how each number is measured, and what the numbers
-do and do not mean. All measurements come from the development VM
-(Ubuntu 22.04, x86_64, no GPU); treat them as engineering observations,
-not latency guarantees on other hardware.
+## Comparison with v0.1.37
 
-## How measurements are made
+Measurements below are medians of three alternating old/new runs on Debian
+13, x86-64. Both builds used GCC with ASan and UBSan, the same sanitizer
+options and the corresponding vendored fcft. The isolated application used
+its own Fil-C parser and the normal sandbox in each build. These are local
+measurements, not release-package or cross-architecture guarantees.
 
-- Core throughput: `./build-release/bench-core N` writes N/20000 x 73,000
-  bytes of repeated printable terminal lines through the full parser/grid
-  path and reports CPU-time throughput and peak RSS (getrusage).
-  A `grapheme` argument switches the payload to combining-mark and ZWJ
-  emoji clusters.
-- Renderer frame cost: `./build-release/bench-render` renders a grid of
-  cells with pixman and reports per-frame time for three workloads:
-  unchanged frame (damage cache hit), one newly written cell, and forced
-  full-frame invalidation.
-- End-to-end throughput: a terminal runs
-  `sh -c 'cat /tmp/bench_data.txt; exit'` over a 9.7 MiB text file. PTY
-  backpressure means the child cannot exit until every byte is consumed,
-  so wall-clock time measures real read/parse/scroll throughput.
-- GUI memory: `/proc/<pid>/status` RSS and `/proc/<pid>/smaps_rollup`
-  PSS of the running application, plus the broker/helper processes.
+```sh
+export ASAN_OPTIONS=detect_stack_use_after_return=1:detect_invalid_pointer_pairs=2:strict_string_checks=1:check_initialization_order=true:abort_on_error=1:detect_leaks=0
+```
 
-## Current core numbers (this VM)
+Leak checking runs separately on the core and renderer tests. The confined
+GUI cannot run LeakSanitizer's end-of-process thread inspection.
 
-| metric | value | workload |
-|---|---|---|
-| printable throughput | median 55.6 MiB/s (range 53.7-56.8) | bench-core, 5 runs, CPU-pinned |
-| grapheme throughput | median ~27-45 MiB/s | combining/ZWJ payload; hash-interned grapheme pool |
-| core peak RSS | 4608-5248 KiB | same runs; scrollback included |
-| unchanged frame | ~6 us | damage cache, 80x24 |
-| one-cell update | ~210 us | includes glyph rasterization |
-| full-frame redraw | ~2780 us (80x24); 184 ms at 1920x576 | worst case, no cache hits |
+### Core and renderer
 
-The grapheme fast paths matter: the printable path preserves grapheme
-correctness but skips segmentation work for non-combining ASCII, and the
-grapheme pool uses hash/free-list interning instead of linear scans.
-Shaped text runs are cached by content hash, which is what makes large
-grids practical: a 1920x576 redraw dropped from 1.49 s to 0.18 s when
-shaping results were cached.
+Run these on the same CPU for both builds. For `varying`, compile the
+updated benchmark driver against each core: the old driver ignores
+unrecognized workload names.
 
-## Shipping configuration memory (iso + sanitizers)
+```sh
+./build-ship/bench-core 100000
+./build-ship/bench-core 100000 grapheme
+./build-ship/bench-core 100000 varying
+./build-ship/bench-render
+```
 
-The released binary trades memory for safety: the UI process carries
-ASan+UBSan instrumentation (shadow memory, redzones, allocation
-quarantine) and every tab runs its own Fil-C parser process with an
-isolated heap. Measured on this VM with the shipping build (`build-ship`,
-idle windows):
+`bench-core` calls `term_write` once per CRLF record on an 80×24 terminal
+with 1,000 history rows. The default and `varying` records are 73 bytes;
+`varying` increments a ten-digit counter on every line. `grapheme` repeats
+a 50-byte record containing a combining mark and a ZWJ emoji. The timer
+includes filling the screen and history. Peak RSS comes from `getrusage`.
+The renderer times 1,000 draws per case, including a forced redraw of
+unchanged content where cached row rasters can still be reused.
 
-| configuration | total RSS | processes |
-|---|---|---|
-| 1 idle tab (shipping deb, measured) | ~78 MiB | 5 (ui, broker, parser, shell, helper) |
-| 1 idle tab (earlier dev build) | ~98 MiB | 9 |
+| Metric (wall clock) | v0.1.37 | Optimized | Speedup |
+|---|---:|---:|---:|
+| Repeated ASCII, MiB/s | 7.0 | 1,070.5 | 153× |
+| Repeated combining/ZWJ, MiB/s | 6.5 | 1,099.3 | 169× |
+| Numbered ASCII, MiB/s | 7.3 | 131.6 | 18× |
+| Unchanged frame, µs | 29.28 | 2.66 | 11× |
+| One-cell update, µs | 133.60 | 39.06 | 3.4× |
+| Repeated full redraw, µs | 1,669.14 | 87.54 | 19× |
 
-Multi-tab scaling is favourable because all tabs share the single UI
-process and its sanitizer shadow: each additional tab costs only its own
-Fil-C parser process plus its shell. Measured on the uninstrumented
-build the per-tab delta is ~17 MiB; with instrumentation the parser's
-runtime and quarantine put the real per-tab cost in the ~20-30 MiB
-range, so a 5-tab session lands around ~180 MiB — still a fraction of
-GPU terminal emulators, which typically cost that much per window.
+Core peak RSS fell from 217,564 to 16,412 KiB on repeated ASCII and
+from 217,780 to 18,344 KiB on numbered ASCII. The 100× result applies
+to the repeated-record microbenchmarks, not arbitrary terminal output.
 
-The dominant cost is the sanitizer shadow memory and quarantine in the
-UI process — the accepted price for turning any residual memory error
-into immediate safe process death. The monolithic non-instrumented
-numbers below still describe the terminal core itself and the legacy
-build target; they show what the architecture costs without the
-runtime-checking tax.
+Only byte-identical, complete records can skip grid updates. The parser
+first measures how many physical rows a record occupies and processes
+enough copies to replace all visible and retained rows. It checks that
+scrolling can no longer affect marks, command ranges or images. Further
+copies advance events and the history epoch. Split records are processed
+immediately. A changing ASCII counter can reuse the unchanged parts of a
+row, but still scrolls and stores each distinct line.
+
+### Isolated GUI
+
+Use a private Xvfb with Openbox for X11 or a private Weston with the
+pixman renderer for Wayland. Start an idle shell, wait 250 ms and time
+the producer using external start and completion markers:
+
+```sh
+yes 'benchmark line 0123456789 abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789' | head -n 100000
+```
+
+The numbered case uses `cat` on a pre-generated file with the `varying`
+payload and LF endings. The PTY converts LF to CRLF in both cases. These
+times include producer work and PTY backpressure, not presentation of the
+last pixel. The stream case prints 400 numbered lines at 10 ms intervals.
+CPU is the difference in summed user and system times of live processes
+from `/proc` including a 500 ms settling interval. RSS sums the UI, parser,
+brokers, helper and shell at the end of that interval; it can count shared
+pages more than once. Idle CPU is sampled over 1.5 seconds.
+
+| Producer, 100,000 lines | v0.1.37, ms | Optimized, ms | Speedup | CPU, s (old → new) | Tree RSS, KiB (old → new) |
+|---|---:|---:|---:|---:|---:|
+| Wayland, repeated | 1,290.8 | 93.5 | 13.8× | 1.50 → 0.11 | 186,412 → 150,948 |
+| X11, repeated | 1,232.3 | 85.5 | 14.4× | 1.44 → 0.10 | 182,960 → 149,912 |
+| Wayland, numbered | 801.5 | 248.8 | 3.2× | 0.95 → 0.30 | 178,912 → 153,268 |
+| X11, numbered | 832.2 | 243.3 | 3.4× | 0.99 → 0.29 | 184,304 → 151,900 |
+
+For context, draining the repeated output through a PTY without a terminal
+emulator took 83.3 ms (median of five runs, 9,200,000 bytes). This is a
+separate measurement; producer, PTY and parser work overlap. The terminal
+also has to handle input split across reads and publish intermediate frames.
+
+With the paced stream, elapsed time stayed near 4.64 s. CPU time fell from
+1.13 to 0.54 s on Wayland and 1.05 to 0.46 s on X11. Idle tree RSS dropped
+from 169,376 to 141,324 KiB on Wayland and 169,480 to 141,344 KiB on X11.
+Median idle CPU was unchanged (0% on Wayland, 0.66% on X11).
 
 ## Memory scaling
+
+The older footprint examples below are from an Ubuntu 22.04 development VM
+without GPU acceleration. They describe individual implementation changes;
+the non-isolated builds are not comparable to the instrumented process tree.
 
 Grid memory grows with the actual window size instead of being pre-allocated
 at the maximum geometry:
@@ -81,8 +108,9 @@ at the maximum geometry:
 
 ## Scrollback memory
 
-Scrollback lines are variable-length allocations sized to each line's
-significant content: trailing never-written cells are not stored at all
+Scrollback lines use variable-length storage. Identical lines in a repeated
+record can share immutable cells, with independent wrap flags and logical
+references. Trailing never-written cells are not stored at all
 (they read back as blanks, matching the rewrap semantics the terminal
 already used). Widening the window no longer migrates scrollback storage,
 because line memory is independent of the grid stride. Measured at a
@@ -101,10 +129,48 @@ instance RSS drops from ~47.5 MiB to ~29.7 MiB; at the default small window
 from ~25.3 MiB to ~22.3 MiB (PSS ~11.5 MiB). The escape hatch
 `NIATEMU_TEXTURE_PRESENT=1` restores the texture path.
 
-Scrollback is bounded by configuration (default 1000 lines, ~1.6 MiB at
-80 columns). Images are bounded: at most 16 placements per terminal,
-4096x4096 pixels each, decoded pixels kept only while referenced, and
-reassembly buffers freed after each transmission.
+### Long-running sessions
+
+- Scrollback uses a fixed line count. Each slot stores only the drawn
+  prefix, reuses space across small changes in line length and releases
+  it when the line becomes empty or the allocation exceeds twice the
+  required width. Optional persistent history stops appending at 64 MiB
+  without truncating the file.
+- Decoded images belong to a session. All tabs in one UI process share
+  a limit of 16 images and 64 MiB of decoded pixels. The oldest entries
+  are evicted first. Deletion, scrollback eviction and closing a tab also
+  release images. A chunked transfer grows on demand up to 4 MiB; the
+  decoder consumes the completed payload once.
+- The UI initializes FreeType through fcft once per process and releases
+  it on exit. The renderer shares a single 2 MiB row cache across zoom levels.
+  A renderer retains at most 128 shaped runs with at most 32 KiB of
+  raster data each. Per-font glyph and grapheme limits decrease for
+  larger fonts. Up to two recent zoom levels without their framebuffers
+  and one cleared isolated view (at most 512 KiB) may be reused for
+  three seconds. Expiry also runs when the UI is otherwise idle.
+
+For a soak test, vary line lengths, colors and Unicode text so that the
+exact-repeat shortcut cannot hide allocation traffic. Separately cycle
+tabs, resizes, images and zoom, then stop input for longer than the cache
+expiry. Compare equivalent phases after warmup. Track live allocations,
+file descriptors, threads and child processes as well as RSS: ASan keeps
+freed allocations in quarantine, and summing RSS over the process tree
+counts shared pages in multiple processes.
+
+In a diagnostic ASan UI build, 150 batches of 40,000 numbered, variable-width
+lines with SGR and occasional Japanese text produced median live allocations
+of 3,452,486, 3,452,696 and 3,452,696 bytes over successive 30-second
+windows (`__sanitizer_get_current_allocated_bytes`). The UI held 27 file
+descriptors throughout. Median UI RSS was 60,600 KiB in the first 25 batches
+and 62,240 KiB in the last 25.
+
+In 231 cycles of opening a tab, displaying Unicode, PNG and SIXEL, zooming,
+resizing on alternate cycles and closing the tab, every post-close sample
+had 7 processes, 14 threads, 53 open descriptors and no zombies. Median
+live UI allocations settled at 6,055,686 bytes and fell to 4,407,385 bytes
+after five idle seconds with no images or zoom entries retained. ASan UI
+RSS still rose from 79,660 to 131,744 KiB (first and last 21-cycle medians);
+the live allocation numbers do not imply constant resident memory.
 
 ### glibc allocator behavior
 

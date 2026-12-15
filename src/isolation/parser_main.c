@@ -384,13 +384,11 @@ static void iso_write_row(uint8_t *base, IsoHeader *header, IsoCell *out,
     if (row_width < columns) memset(out + row_width, 0, (columns - row_width) * sizeof(*out));
 }
 
-/* Resolve the ring slot once. A trimmed suffix is a run of default blanks,
-   not zero-width cells. */
+/* A trimmed suffix is a run of default blanks, not zero-width cells. */
 static bool iso_write_scrollback_row(uint8_t *base, IsoHeader *header, IsoCell *out,
-                                     TermTerminal *terminal, uint16_t line, uint16_t columns)
+                                     TermTerminal *terminal, const TermCell *cells,
+                                     uint16_t width, uint16_t columns)
 {
-    uint16_t width;
-    const TermCell *cells = terminal_history_span(terminal, line, &width);
     if (width > columns) width = columns;
     bool has_strings = iso_write_span(base, header, out, terminal, cells, width);
     for (uint16_t i = width; i < columns; i++)
@@ -432,6 +430,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "niatemu-parser: mmap: %s\n", strerror(errno));
         return 2;
     }
+    close(shm_fd); /* the mapping owns the pages; no shell needs this fd */
     IsoHeader *header = (IsoHeader *)base;
     memset(base, 0, sizeof(IsoHeader));
     header->magic = ISO_MAGIC;
@@ -449,6 +448,7 @@ int main(int argc, char **argv)
     };
     pid_t child = forkpty(&master, NULL, NULL, &initial_size);
     if (child == 0) {
+        if (control_fd > STDERR_FILENO) close(control_fd);
         (void)signal(SIGCHLD, SIG_DFL); /* ignored dispositions survive exec */
         setenv("TERM", "xterm-256color", 1);
         setenv("COLORTERM", "truecolor", 1);
@@ -488,17 +488,31 @@ int main(int argc, char **argv)
     /* main loop: multiplex pty input and the control channel */
     uint32_t frame = 0;
     bool resize_seen = false;
+    bool dirty = false;
+    uint64_t next_frame = 0;
+    const uint64_t interval = 1000000000u / 60u;
     for (;;) {
         struct pollfd fds[2] = {
             {.fd = master, .events = POLLIN, .revents = 0},
             {.fd = control_fd, .events = POLLIN, .revents = 0},
         };
-        int ready = poll(fds, 2, -1);
+        /* A fast parser can catch up with a bulk producer hundreds of times
+           per frame. Keep draining the PTY, but wake at the deadline even
+           when the producer goes quiet with a partial frame outstanding. */
+        int timeout = -1;
+        if (dirty) {
+            uint64_t now = monotonic_ns();
+            timeout = next_frame <= now ? 0 : (int)((next_frame - now + 999999u) / 1000000u);
+        }
+        int ready = poll(fds, 2, timeout);
         if (ready < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        bool dirty = false;
+        size_t drained = 0;
+        bool pending = dirty;
+        bool eof = false;
+        if ((fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) break;
         if ((fds[1].revents & POLLIN) != 0) {
             /* seqpacket: each recv returns exactly one complete message —
                framing can never desync mid-packet */
@@ -546,7 +560,7 @@ int main(int argc, char **argv)
                             dirty = true;
                         }
                     }
-                             } else if (opcode == ISO_MSG_SET_SPAN) {
+                } else if (opcode == ISO_MSG_SET_SPAN) {
                     if (length == 8) {
                         uint32_t span_id;
                         uint16_t span_rows, span_cols;
@@ -569,13 +583,13 @@ int main(int argc, char **argv)
                more often so keys, resizes and shutdown can cut in. Short
                interactive writes still publish immediately on EAGAIN. */
             uint64_t start = monotonic_ns();
-            size_t drained = 0;
+            uint64_t deadline = pending ? next_frame : start + interval;
             unsigned reads = 0;
             while ((count = read(master, input, sizeof(input))) > 0) {
                 (void)term_write(terminal, input, (size_t)count);
                 dirty = true;
                 drained += (size_t)count;
-                if (monotonic_ns() - start >= 1000000000u / 60u || drained >= 1024u * 1024u) break;
+                if (monotonic_ns() >= deadline || drained >= 1024u * 1024u) break;
                 if (++reads % 8u == 0 && poll(&fds[1], 1, 0) > 0) break;
             }
             /* shell exit detection: bsd returns eof (0) on the master once
@@ -583,8 +597,8 @@ int main(int argc, char **argv)
                testing only for 0 leaves the parser running forever after
                the shell dies, which in turn keeps the ui open with a dead
                terminal. EAGAIN/EINTR are the only non-fatal errors here */
-            if (count == 0) break; /* shell exited (bsd-style eof) */
-            if (count < 0 && errno != EAGAIN && errno != EINTR && errno != EWOULDBLOCK) break; /* shell exited (linux EIO) */
+            eof = count == 0 || (count < 0 && errno != EAGAIN && errno != EINTR && errno != EWOULDBLOCK);
+            if (eof && !dirty) break;
         }
         /* terminal-generated responses (primary DA, DECRQM, color-scheme
            996/997, kitty keyboard queries, ...) must reach the shell. in
@@ -615,6 +629,13 @@ int main(int argc, char **argv)
             }
         }
         if (!dirty) continue;
+        uint64_t now = monotonic_ns();
+        const uint32_t visual = TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED |
+                                TERM_EVENT_SCROLLBACK_CHANGED;
+        if (!eof && (pending || drained >= 4096u) && now < next_frame && !resize_seen &&
+            fds[1].revents == 0 && (terminal->events & ~visual) == 0) continue;
+        next_frame = now + interval;
+        dirty = false;
 
         /* events are taken once per frame, before publishing: the bits
            describe what changed since the previous frame and drive both
@@ -777,11 +798,32 @@ int main(int argc, char **argv)
                Plain output takes the append-only path, even on a full ring. */
             uint16_t first = history_has_strings ? 0 : retained;
             history_has_strings = false;
+            /* Shared immutable rows need only one conversion per frame.
+               Never retain a borrowed pointer or string offset across frames. */
+            struct {
+                const TermCell *cells;
+                const IsoCell *wire;
+                bool strings;
+            } recent[4] = {0};
             for (uint16_t line = first; line < current_count; line++) {
                 uint32_t slot = (start + line) % ISO_SCROLLBACK_ROWS;
                 if (line < retained && !string_slots[slot]) continue;
-                string_slots[slot] = iso_write_scrollback_row(base, header,
-                    scrollback + (size_t)slot * ISO_LAYOUT_COLUMNS, terminal, line, live_columns);
+                uint16_t width;
+                const TermCell *source = terminal_history_span(terminal, line, &width);
+                IsoCell *dest = scrollback + (size_t)slot * ISO_LAYOUT_COLUMNS;
+                unsigned index = 0;
+                while (index < 4 && (recent[index].wire == NULL || recent[index].cells != source)) index++;
+                if (index < 4) {
+                    memcpy(dest, recent[index].wire, (size_t)live_columns * sizeof(*dest));
+                    string_slots[slot] = recent[index].strings;
+                } else {
+                    string_slots[slot] = iso_write_scrollback_row(base, header, dest, terminal,
+                                                                  source, width, live_columns);
+                    index = line % 4u;
+                    recent[index].cells = source;
+                    recent[index].wire = dest;
+                    recent[index].strings = string_slots[slot];
+                }
                 history_has_strings |= string_slots[slot];
             }
         }
@@ -818,19 +860,6 @@ int main(int argc, char **argv)
         __sync_synchronize();
         header->seqlock_hi++;
 
-        /* notify the ui that a fresh frame exists. the byte is a pure
-           edge-trigger hint — the ui polls readability and drains lazily,
-           so a full socket buffer must never block the parser: skipping a
-           wakeup is safe because the ui treats readability as a hint and
-           re-reads the seqlocked frame counter regardless */
-        /* framed messages: [u8 opcode][u32 len][payload]. the wakeup is a
-           zero-length frame — it stays a pure edge-trigger hint, so a full
-           socket buffer must never block the parser (MSG_DONTWAIT) */
-        uint8_t wake_frame[5] = {ISO_MSG_WAKEUP, 0, 0, 0, 0};
-        ssize_t sent = send(control_fd, wake_frame, sizeof(wake_frame), MSG_DONTWAIT | MSG_NOSIGNAL);
-        (void)sent;
-
-        /* forward transient events the ui cannot derive from frame state */
         /* payload-less state events travel as one mask — the ui latches them
            into its pending-event word so title/color/progress refreshes fire
            exactly as they would in-process */
@@ -893,7 +922,6 @@ int main(int argc, char **argv)
             const void *bulk = NULL;
             size_t bulk_len = 0;
             uint8_t *sixel_bulk = NULL;
-            char *payload_bulk = NULL;
             if (term_image_event_sixel(terminal)) {
                 int width = 0, height = 0;
                 sixel_bulk = term_sixel_take_rgba(terminal, &width, &height);
@@ -910,15 +938,11 @@ int main(int argc, char **argv)
             } else {
                 size_t payload_len = term_image_payload_length(terminal);
                 if (payload_len != 0 && payload_len <= 4u * 1024u * 1024u) {
-                    payload_bulk = malloc(payload_len + 1);
-                    if (payload_bulk != NULL) {
-                        size_t copied = term_image_copy_payload(terminal, payload_bulk, payload_len + 1);
-                        if (copied != 0) {
-                            if (term_image_event_direct(terminal)) meta.flags |= 1u;
-                            bulk = payload_bulk;
-                            bulk_len = copied;
-                        }
-                    }
+                    /* The event is owned by this single-threaded parser
+                       until the transfer completes. Copy only into memfd. */
+                    if (term_image_event_direct(terminal)) meta.flags |= 1u;
+                    bulk = terminal->image_event_buffer;
+                    bulk_len = payload_len;
                 }
             }
             if (bulk != NULL && bulk_len != 0) {
@@ -934,8 +958,14 @@ int main(int argc, char **argv)
                 if (image_fd >= 0) close(image_fd);
             }
             free(sixel_bulk);
-            free(payload_bulk);
+            term_image_payload_release(terminal);
         }
+        /* Latch all event payloads before waking the UI, even on the last
+           frame of a producer that exited without another write. */
+        uint8_t wake_frame[5] = {ISO_MSG_WAKEUP, 0, 0, 0, 0};
+        ssize_t sent = send(control_fd, wake_frame, sizeof(wake_frame), MSG_DONTWAIT | MSG_NOSIGNAL);
+        (void)sent;
+        if (eof) break;
     }
 
     /* control channel closed or pty failed: the session is over — the

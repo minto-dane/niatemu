@@ -40,7 +40,6 @@ with tempfile.TemporaryDirectory(prefix="niatemu-multiwin-") as directory:
     env["NIATEMU_CONFIG"] = str(config)
     process = subprocess.Popen([str(application), "/bin/sh"], stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, env=env)
-    extra_pids = []
     try:
         window = activate_window(process.pid)
         time.sleep(0.5)
@@ -69,6 +68,7 @@ with tempfile.TemporaryDirectory(prefix="niatemu-multiwin-") as directory:
                 time.sleep(0.4)
             if probe.exists():
                 typed = True
+                subprocess.run(["xdotool", "key", "--window", candidate, "ctrl+shift+w"], check=True)
                 break
         if not typed:
             raise AssertionError("second window shell did not accept input")
@@ -76,9 +76,6 @@ with tempfile.TemporaryDirectory(prefix="niatemu-multiwin-") as directory:
         subprocess.run(["xdotool", "keyup", "ctrl", "shift", "alt"], stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, check=False)
         process.terminate()
-        for pid in subprocess.run(["pgrep", "niatemu"], stdout=subprocess.PIPE, text=True,
-                                  check=False).stdout.split():
-            subprocess.run(["kill", pid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         try:
             process.wait(timeout=1.0)
         except subprocess.TimeoutExpired:

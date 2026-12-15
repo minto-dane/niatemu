@@ -33,10 +33,10 @@ bool iso_client_spawn(IsoClient *client, const char *parser_path,
     client->control_fd = -1;
     client->shm_fd = -1;
     client->child = -1;
-    client->shm_fd = memfd_create("niatemu-iso", 0);
+    client->shm_fd = memfd_create("niatemu-iso", MFD_CLOEXEC);
     if (client->shm_fd < 0) { fprintf(stderr, "iso: memfd_create failed: %s\n", strerror(errno)); return false; }
     int pair[2];
-    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) != 0) {
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) != 0) {
         fprintf(stderr, "iso: socketpair failed: %s\n", strerror(errno));
         close(client->shm_fd);
         client->shm_fd = -1;
@@ -273,22 +273,15 @@ void iso_client_destroy(IsoClient *client)
 {
     if (client->control_fd >= 0) close(client->control_fd);
     client->control_fd = -1;
-    /* the parser exits on control-channel eof, but do not rely on it: the
-       child is both a resource and a security boundary, so teardown is
-       explicit. sigterm first (the parser kills its shell on exit), then
-       reap when it is ours — the ui is then the parent and an unreaped
-       child is a zombie leak. for adopted parsers the broker parent
-       reaps; waiting with waitpid here would spin on ECHILD for a full
-       second per tab and then SIGKILL a possibly recycled pid, so poll
-       existence briefly instead and never escalate against a pid we do
-       not own */
+    /* EOF lets the parser run its bounded shell cleanup. An immediate
+       SIGTERM would instead interrupt it before it could reap the shell.
+       Only wait for and escalate against a child we actually own. */
     if (client->child > 0) {
         pid_t child = client->child;
-        kill(child, SIGTERM);
         int status;
         if (client->owns_child) {
             bool reaped = false;
-            for (int attempt = 0; attempt < 25 && !reaped; attempt++) {
+            for (int attempt = 0; attempt < 35 && !reaped; attempt++) {
                 pid_t result = waitpid(child, &status, WNOHANG);
                 if (result == child || (result < 0 && errno == ECHILD)) reaped = true;
                 else if (result < 0 && errno != EINTR) reaped = true;
@@ -303,12 +296,6 @@ void iso_client_destroy(IsoClient *client)
                     pid_t result = waitpid(child, &status, 0);
                     if (result == child || (result < 0 && errno != EINTR)) break;
                 }
-            }
-        } else {
-            for (int attempt = 0; attempt < 25; attempt++) {
-                if (kill(child, 0) < 0 && errno == ESRCH) break;
-                struct timespec tiny = {.tv_sec = 0, .tv_nsec = 20000000L};
-                nanosleep(&tiny, NULL);
             }
         }
         client->child = -1;

@@ -31,12 +31,23 @@ static void sixel_flush_command(SixelDecoder *decoder)
 
 static bool sixel_write_run(SixelDecoder *decoder, uint8_t mask, unsigned count)
 {
-    if (decoder->indices == NULL) {
-        decoder->indices = calloc((size_t)SIXEL_MAX_WIDTH * SIXEL_MAX_HEIGHT, sizeof(uint16_t));
-        if (decoder->indices == NULL) {
+    /* A sixel covers six rows. Keep fixed stride for overprinting, but
+       avoid allocating the full 1.5 MiB canvas for small images. */
+    unsigned needed = (unsigned)decoder->y + 6u;
+    if (needed > decoder->allocated_rows) {
+        unsigned rows = decoder->allocated_rows == 0 ? 6u : decoder->allocated_rows;
+        while (rows < needed) rows *= 2u;
+        if (rows > SIXEL_MAX_HEIGHT) rows = SIXEL_MAX_HEIGHT;
+        size_t stride = SIXEL_MAX_WIDTH * sizeof(*decoder->indices);
+        uint16_t *grown = realloc(decoder->indices, rows * stride);
+        if (grown == NULL) {
             decoder->overflow = true;
             return false;
         }
+        memset(grown + (size_t)decoder->allocated_rows * SIXEL_MAX_WIDTH, 0,
+               (rows - decoder->allocated_rows) * stride);
+        decoder->indices = grown;
+        decoder->allocated_rows = (uint16_t)rows;
     }
     if (count > SIXEL_MAX_WIDTH) count = SIXEL_MAX_WIDTH;
     for (unsigned run = 0; run < count; run++) {
@@ -98,6 +109,7 @@ void sixel_decoder_byte(SixelDecoder *decoder, uint8_t byte)
 uint8_t *sixel_decoder_finish(SixelDecoder *decoder, int *width, int *height)
 {
     if (decoder == NULL) return NULL;
+    decoder->allocated_rows = 0;
     if (width == NULL || height == NULL || decoder->overflow || decoder->indices == NULL ||
         decoder->width == 0 || decoder->height == 0) {
         free(decoder->indices);

@@ -355,6 +355,7 @@ if filcc.found()
     'third_party/utf8proc/utf8proc.c', 'third_party/utf8proc/utf8proc.h',
     'third_party/utf8proc/utf8proc_data.c',
     'src/core/core_internal.h', 'src/core/term.h', 'src/core/unicode.h', 'src/core/input.h',
+    'src/core/sixel.h',
   ]
   iso_parser = custom_target('niatemu-parser',
     output: 'niatemu-parser',
@@ -456,15 +457,13 @@ m_dep = cc.find_library('m', required: false)
     'src/render/pixman_render.c',
     dependencies: [termcore_dep, fcft, pixman, m_dep],
   )
-  test('renderer observable output', render_smoke,
-    env: {'LSAN_OPTIONS': 'suppressions=' + meson.current_source_dir() / 'tools/lsan.supp'})
+  test('renderer observable output', render_smoke)
   ligature_test = executable('ligature-test',
     'tests/ligature_test.c',
     'src/render/pixman_render.c',
     dependencies: [termcore_dep, fcft, pixman, m_dep],
   )
-  test('JetBrains Mono ligature shaping changes only ligature pixels', ligature_test,
-    env: {'LSAN_OPTIONS': 'suppressions=' + meson.current_source_dir() / 'tools/lsan.supp'})
+  test('JetBrains Mono ligature shaping changes only ligature pixels', ligature_test)
   sandbox_violation = executable('sandbox-violation',
     'tools/sandbox_violation.c',
     'src/platform/sandbox.c',

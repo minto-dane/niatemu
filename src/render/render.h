@@ -16,6 +16,7 @@ typedef struct TermRendererConfig {
     float font_scale;
     char font_family[128];
     bool ligatures;
+    bool lazy_fonts; /* font broker can supply faces after sandbox entry */
     unsigned minimum_contrast_x10;
     unsigned padding_x;
     unsigned padding_y;
@@ -27,6 +28,12 @@ typedef struct TermRendererConfig {
 TermRenderer *term_renderer_new(uint16_t columns, uint16_t rows);
 TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, const TermRendererConfig *config);
 void term_renderer_free(TermRenderer *renderer);
+/* Short-lived zoom cache. Prepare returns a renderer with valid metrics;
+   resize and bind it before drawing. Commit takes ownership of previous. */
+typedef struct TermZoomCache { TermRenderer *recent[2]; } TermZoomCache;
+TermRenderer *term_renderer_prepare_zoom(TermZoomCache *cache, const TermRendererConfig *config);
+void term_renderer_commit_zoom(TermZoomCache *cache, TermRenderer *next, TermRenderer *previous);
+void term_renderer_end_zoom(TermZoomCache *cache);
 void term_renderer_invalidate(TermRenderer *renderer);
 void term_renderer_set_blink_visible(TermRenderer *renderer, bool visible);
 /* true when the last drawn frame had blinking content (SGR 5 cells or a

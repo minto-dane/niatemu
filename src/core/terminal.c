@@ -89,12 +89,13 @@ TermTerminal *term_new(const TermConfig *config, TermError *error_out)
     terminal->screen = terminal->normal_screen;
     terminal->screen_order = terminal->normal_order;
     terminal->screen_wrapped = terminal->normal_wrapped;
-    terminal->scrollback = calloc(terminal->scrollback_limit == 0 ? 1u : terminal->scrollback_limit, sizeof(TermCell *));
+    terminal->scrollback = calloc(terminal->scrollback_limit == 0 ? 1u : terminal->scrollback_limit, sizeof(*terminal->scrollback));
     terminal->scrollback_length = calloc(terminal->scrollback_limit, sizeof(uint16_t));
     terminal->scrollback_wrapped = calloc(terminal->scrollback_limit, sizeof(uint8_t));
     if (terminal->normal_screen == NULL || terminal->normal_order == NULL || terminal->normal_wrapped == NULL ||
         terminal->alternate_order == NULL || terminal->alternate_wrapped == NULL ||
-        (terminal->scrollback_limit != 0 && (terminal->scrollback == NULL || terminal->scrollback_length == NULL || terminal->scrollback_wrapped == NULL))) {
+        (terminal->scrollback_limit != 0 && (terminal->scrollback == NULL || terminal->scrollback_length == NULL ||
+         terminal->scrollback_wrapped == NULL))) {
         term_free(terminal);
         set_error(error_out, TERM_ERROR_ALLOCATION);
         return NULL;
@@ -157,7 +158,8 @@ void term_free(TermTerminal *terminal)
            purpose: the pools die with the terminal, so per-cell unref would
            be pure cost. the memory itself must still be returned. */
         for (uint16_t slot = 0; slot < terminal->scrollback_limit; slot++) {
-            free(terminal->scrollback[slot]);
+            TermHistoryLine *line = terminal->scrollback[slot];
+            if (line != NULL && --line->owners == 0) free(line);
         }
     }
     free(terminal->scrollback);
@@ -167,12 +169,44 @@ void term_free(TermTerminal *terminal)
     free(terminal);
 }
 
-size_t term_write(TermTerminal *terminal, const uint8_t *bytes, size_t length)
+/* Learn a ground-state text suffix ending in a full-screen scroll.
+   The first occurrence may have started anywhere; only subsequent,
+   byte-identical copies starting on a fresh row count toward convergence. */
+static void remember_line(TermTerminal *t, const uint8_t *bytes, size_t length)
 {
-    if (terminal == NULL || bytes == NULL) {
-        return 0;
+    TermLineRun *run = &t->line_run;
+    if (length <= 2 || length > sizeof(run->bytes) ||
+        t->active_screen != TERM_SCREEN_NORMAL || t->cursor.column != 0 ||
+        t->cursor.row + 1 != t->rows || t->scroll_top != 0 || t->scroll_bottom + 1 != t->rows ||
+        (t->modes & (TERM_MODE_AUTOWRAP | TERM_MODE_INSERT | TERM_MODE_LEFT_RIGHT_MARGINS)) != TERM_MODE_AUTOWRAP ||
+        t->single_shift != 0 || t->gsets[t->gl_charset & 3u] == '0' || t->pen.hyperlink != 0 ||
+        t->scrollback_limit == 0 || t->grapheme_free_count < length) return;
+    memcpy(run->bytes, bytes, length);
+    run->length = (uint16_t)length;
+    run->prefix = 0;
+    run->height = 0;
+    run->filled = 0;
+    run->start_epoch = t->scrollback_epoch;
+    run->ascii_row = false;
+}
+
+/* Shell integration leaves command records in the ring even after their
+   rows have been evicted. Skip whole periods only once another eviction
+   cannot move a mark or change any of those records. */
+static bool scroll_metadata_stable(const TermTerminal *t)
+{
+    if (t->prompt_mark_count != 0 || term_image_placement_count(t) != 0) return false;
+    for (unsigned i = 0; i < t->command_record_count; i++) {
+        const TermCommandRecord *record = &t->command_records[(t->command_record_start + i) % 64u];
+        if (record->prompt_row != 0 || record->valid_mask != 0) return false;
     }
+    return true;
+}
+
+static size_t parse_bytes(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool learn)
+{
     size_t i = 0;
+    size_t start = 0;
     while (i < length) {
         if (terminal->parser.state == TERM_PARSER_GROUND &&
             terminal->parser.utf8.needed == 0 &&
@@ -185,10 +219,156 @@ size_t term_write(TermTerminal *terminal, const uint8_t *bytes, size_t length)
             i += consumed;
             continue;
         }
+        if (learn && bytes[i] == '\r' && i + 1 < length && bytes[i + 1] == '\n' &&
+            terminal->parser.state == TERM_PARSER_GROUND && terminal->parser.utf8.needed == 0) {
+            bool scrolled = terminal->cursor.row == terminal->scroll_bottom;
+            terminal_parser_byte(terminal, '\r');
+            terminal_parser_byte(terminal, '\n');
+            i += 2;
+            if (scrolled) remember_line(terminal, bytes + start, i - start);
+            if (terminal->line_run.length != 0) return i;
+            start = i;
+            continue;
+        }
+        /* Keep UTF-8 in the candidate, but never include a control,
+           escape sequence or a trailing fragment of an earlier scalar. */
+        bool text = bytes[i] >= 0x80 && terminal->parser.state == TERM_PARSER_GROUND &&
+                    (i != start || terminal->parser.utf8.needed == 0);
         terminal_parser_byte(terminal, bytes[i]);
         i++;
+        if (!text) start = i;
     }
     return length;
+}
+
+/* The preceding line was parsed at bottom-left and followed by CRLF.
+   Its successor is blank. Keep REP and grapheme state exactly as they
+   were after the previous CRLF and advance the real history ring. */
+static void copy_previous_line(TermTerminal *terminal)
+{
+    uint16_t bottom = terminal->scroll_bottom;
+    TermCell *dst = terminal->screen + terminal_index(terminal, bottom, 0);
+    const TermCell *src = terminal->screen + terminal_index(terminal, (uint16_t)(bottom - 1u), 0);
+    memcpy(dst, src, (size_t)terminal->columns * sizeof(*dst));
+    if (terminal_has_shared_cells(terminal)) {
+        for (uint16_t c = 0; c < terminal->columns; c++) terminal_cell_ref(terminal, dst[c]);
+    }
+    terminal_line_feed(terminal);
+}
+
+/* Many logs have changing counters or timestamps surrounded by the
+   same text. On a fresh row, copy a known single-width template and
+   patch only the changed span. Never speculate past a control byte. */
+static bool put_similar_line(TermTerminal *t, const uint8_t *bytes)
+{
+    TermLineRun *run = &t->line_run;
+    size_t width = run->length - 2u;
+    if (width > t->columns || bytes[width] != '\r' || bytes[width + 1u] != '\n') return false;
+    size_t left = 0, right = width;
+    if (run->ascii_row) {
+        while (right - left >= 8 && memcmp(run->bytes + left, bytes + left, 8) == 0) left += 8;
+        while (right - left >= 8 && memcmp(run->bytes + right - 8, bytes + right - 8, 8) == 0) right -= 8;
+    }
+    for (size_t i = left; i < right; i++)
+        if (bytes[i] < 0x20 || bytes[i] > 0x7e) return false;
+
+    uint16_t bottom = t->scroll_bottom;
+    TermCell *dst = t->screen + terminal_index(t, bottom, 0);
+    if (left != 0 || right != width) {
+        const TermCell *src = t->screen + terminal_index(t, (uint16_t)(bottom - 1u), 0);
+        memcpy(dst, src, width * sizeof(*dst));
+    }
+    /* CRLF scrolled a row of width-one blanks with the current pen. */
+    for (size_t i = left; i < right; i++) {
+        dst[i].scalar = bytes[i];
+        dst[i].drawn = true;
+    }
+    memcpy(run->bytes + left, bytes + left, right - left);
+    t->parser.repeat_scalars[0] = bytes[width - 1u];
+    t->parser.repeat_length = 1;
+    run->height = 1;
+    run->filled = 1;
+    run->ascii_row = t->rows > 1;
+    terminal_line_feed(t);
+    return true;
+}
+
+static size_t write_records(TermTerminal *terminal, const uint8_t *bytes, size_t length)
+{
+    TermLineRun *run = &terminal->line_run;
+    size_t i = 0;
+    while (i < length) {
+        if (run->length != 0) {
+            size_t n = (size_t)run->length - run->prefix;
+            if (n > length - i) n = length - i;
+            if (memcmp(bytes + i, run->bytes + run->prefix, n) == 0) {
+                uint32_t retained = (uint32_t)terminal->rows + terminal->scrollback_limit;
+                if (n == run->length && run->filled >= retained) {
+                    /* The complete screen and history now repeat with this
+                       period, including wrap flags, pen, REP and cursor.
+                       Their logical contents do not change on a whole
+                       period. Only the observable epoch and events do. */
+                    /* Double the verified prefix. Even a mismatch near the
+                       end of a large batch costs at most one extra pass. */
+                    size_t periods = 1;
+                    if (length - i >= 2u * n) {
+                        size_t available = (length - i) / n;
+                        while (periods < available) {
+                            size_t add = periods < available - periods ? periods : available - periods;
+                            if (memcmp(bytes + i, bytes + i + n, add * run->length) != 0) break;
+                            periods += add;
+                            n = periods * run->length;
+                        }
+                    }
+                    terminal->scrollback_epoch += (uint32_t)periods * run->height;
+                    terminal->events |= TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED |
+                                        TERM_EVENT_SCROLLBACK_CHANGED;
+                } else {
+                    if (n == run->length && run->height == 1 && terminal->rows > 1)
+                        copy_previous_line(terminal);
+                    else
+                        parse_bytes(terminal, bytes + i, n, false);
+                    run->prefix = (uint16_t)(run->prefix + n);
+                    if (run->prefix == run->length) {
+                        run->prefix = 0;
+                        if (run->filled < retained) {
+                            /* Measure actual wraps, including wide glyphs,
+                               combining marks and split UTF-8 input. */
+                            if (run->height == 0)
+                                run->height = (uint16_t)(terminal->scrollback_epoch - run->start_epoch);
+                            run->filled += run->height;
+                            if (run->filled >= retained && !scroll_metadata_stable(terminal))
+                                run->length = 0;
+                        }
+                    }
+                }
+                i += n;
+                continue;
+            }
+            if (n == run->length && put_similar_line(terminal, bytes + i)) {
+                i += n;
+                continue;
+            }
+            run->length = 0;
+        }
+        i += parse_bytes(terminal, bytes + i, length - i, true);
+    }
+    return length;
+}
+
+size_t term_write(TermTerminal *terminal, const uint8_t *bytes, size_t length)
+{
+    if (terminal == NULL || bytes == NULL) return 0;
+    const TermLineRun *run = &terminal->line_run;
+    if (length != 0 && length == run->length && run->prefix == 0 &&
+        run->filled >= (uint32_t)terminal->rows + terminal->scrollback_limit &&
+        memcmp(run->bytes, bytes, length) == 0) {
+        terminal->scrollback_epoch += run->height;
+        terminal->events |= TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED |
+                            TERM_EVENT_SCROLLBACK_CHANGED;
+        return length;
+    }
+    return write_records(terminal, bytes, length);
 }
 
 static void resize_grid_storage(TermTerminal *terminal, TermCell *buffer, uint16_t *order, uint8_t *wrapped,
@@ -213,12 +393,12 @@ static void resize_grid_storage(TermTerminal *terminal, TermCell *buffer, uint16
     for (uint16_t out_row = 0; out_row < pulled_lines && out_row < rows; out_row++) {
         uint32_t logical = (uint32_t)terminal->scrollback_count - (uint32_t)pulled_lines + (uint32_t)out_row;
         uint16_t slot = (uint16_t)((terminal->scrollback_start + logical) % terminal->scrollback_limit);
-        const TermCell *source = terminal->scrollback[slot];
+        const TermHistoryLine *line = terminal->scrollback[slot];
         uint16_t width = terminal->scrollback_length[slot];
         uint16_t copy_columns = columns < width ? columns : width;
-        if (source != NULL) {
+        if (line != NULL) {
             for (uint16_t column = 0; column < copy_columns; column++) {
-                copy[(size_t)out_row * terminal->max_columns + column] = source[column];
+                copy[(size_t)out_row * terminal->max_columns + column] = line->cells[column];
             }
         }
         copy_wrapped[out_row] = terminal->scrollback_wrapped[slot];
@@ -313,7 +493,7 @@ static TermReflowRow *reflow_snapshot_normal(TermTerminal *terminal, uint32_t *c
         const TermCell *source;
         if (row < terminal->scrollback_count) {
             uint16_t slot = (uint16_t)(((uint32_t)terminal->scrollback_start + row) % terminal->scrollback_limit);
-            source = terminal->scrollback[slot];
+            source = terminal->scrollback[slot] != NULL ? terminal->scrollback[slot]->cells : NULL;
             rows[row].wrapped = terminal->scrollback_wrapped[slot];
         } else {
             uint16_t screen_row = (uint16_t)(row - terminal->scrollback_count);
@@ -756,6 +936,7 @@ bool term_resize(TermTerminal *terminal, uint16_t columns, uint16_t rows)
     if (terminal == NULL || columns == 0 || rows == 0 || columns > terminal->cap_columns || rows > terminal->cap_rows) {
         return false;
     }
+    terminal->line_run.length = 0;
     if (!grid_grow_backing_impl(terminal, columns, rows)) {
         return false;
     }
@@ -989,7 +1170,7 @@ const TermCell *terminal_history_span(const TermTerminal *terminal, uint16_t lin
     if (terminal == NULL || line >= terminal->scrollback_count) return NULL;
     uint16_t slot = (uint16_t)((terminal->scrollback_start + line) % terminal->scrollback_limit);
     *length = terminal->scrollback_length[slot];
-    return terminal->scrollback[slot];
+    return terminal->scrollback[slot] != NULL ? terminal->scrollback[slot]->cells : NULL;
 }
 
 const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t line_index, uint16_t column)
@@ -1512,9 +1693,13 @@ bool term_validate_invariants(const TermTerminal *terminal)
         if (link != 0 && link <= TERM_HYPERLINK_POOL_SIZE) observed_links[link - 1u]++;
     }
     for (uint16_t slot = 0; slot < terminal->scrollback_limit; slot++) {
-        const TermCell *line = terminal->scrollback[slot];
-        if (line == NULL) continue;
+        const TermHistoryLine *entry = terminal->scrollback[slot];
         uint16_t width = terminal->scrollback_length[slot];
+        if ((entry == NULL) != (width == 0)) return false;
+        if (entry == NULL) continue;
+        if (entry->owners == 0 || entry->owners > terminal->scrollback_count ||
+            width > entry->capacity || entry->capacity > 2u * width) return false;
+        const TermCell *line = entry->cells;
         for (uint16_t column = 0; column < width; column++) {
             TermScalar scalar = line[column].scalar;
             if (scalar >= TERM_COMPOSED_BASE && scalar < TERM_COMPOSED_BASE + TERM_COMPOSED_POOL_SIZE) observed[scalar - TERM_COMPOSED_BASE]++;
@@ -1778,6 +1963,15 @@ void terminal_restore_cursor(TermTerminal *terminal)
     terminal->events |= TERM_EVENT_CURSOR_CHANGED | TERM_EVENT_SCREEN_CHANGED;
 }
 
+void terminal_discard_image_chunks(TermTerminal *terminal)
+{
+    free(terminal->image_chunk_buffer);
+    terminal->image_chunk_buffer = NULL;
+    terminal->image_chunk_length = 0;
+    terminal->image_chunk_capacity = 0;
+    terminal->image_chunk_id = 0;
+}
+
 void terminal_soft_reset(TermTerminal *terminal)
 {
     terminal->cursor = (TermCellPoint){0, 0};
@@ -1813,6 +2007,8 @@ void terminal_soft_reset(TermTerminal *terminal)
     terminal->osc52_length = 0;
     terminal->osc52_text[0] = '\0';
     terminal->osc52_targets = 0;
+    terminal_discard_image_chunks(terminal);
+    term_image_payload_release(terminal);
     for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
         memset(&terminal->image_placements[index], 0, sizeof(terminal->image_placements[index]));
     }
@@ -4152,7 +4348,7 @@ void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t l
         if (data_length == 0 || data_length > TERM_STRING_CAPACITY) return;
         terminal->sixel_id_counter++;
         uint32_t image_id = 0xfe000000u + (terminal->sixel_id_counter & 0x00ffffffu);
-        free(terminal->image_event_buffer);
+        term_image_payload_release(terminal);
         terminal->image_event_buffer = malloc(data_length + 1u);
         if (terminal->image_event_buffer == NULL) return;
         memcpy(terminal->image_event_buffer, data, data_length);
@@ -4318,7 +4514,11 @@ static TermImagePlacement *terminal_place_image(TermTerminal *terminal, uint32_t
 
 void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated)
 {
-    if (terminal == NULL || bytes == NULL || length < 2u || truncated || bytes[0] != (uint8_t)'G') {
+    if (terminal == NULL || bytes == NULL || length < 2u || bytes[0] != (uint8_t)'G') {
+        return;
+    }
+    if (truncated) {
+        terminal_discard_image_chunks(terminal);
         return;
     }
     size_t separator = length;
@@ -4381,6 +4581,8 @@ void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t l
     }
     if (action == 'd') {
         if (delete_target == 'a') {
+            terminal_discard_image_chunks(terminal);
+            term_image_payload_release(terminal);
             for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
                 memset(&terminal->image_placements[index], 0, sizeof(terminal->image_placements[index]));
             }
@@ -4388,6 +4590,8 @@ void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t l
             return;
         }
         if (delete_target == 'i' && image_id != 0) {
+            if (terminal->image_chunk_id == image_id) terminal_discard_image_chunks(terminal);
+            if (terminal->image_event_id == image_id) term_image_payload_release(terminal);
             for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
                 if (terminal->image_placements[index].used &&
                     terminal->image_placements[index].image_id == image_id) {
@@ -4404,80 +4608,64 @@ void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t l
     if (chunk_offset > length) chunk_offset = length;
     size_t chunk_length = length - chunk_offset;
 
-/* accumulation must accept everything the final payload validation does:
-   a smaller cap here silently discarded chunked transfers between 1MB and
-   the payload limit while the single-shot path accepted them */
-#define TERM_IMAGE_CHUNK_CAP (TERM_STRING_CAPACITY * 512u)
-    if (terminal->image_chunk_active) {
-        if (chunk_length > TERM_IMAGE_CHUNK_CAP - terminal->image_chunk_length) {
-            free(terminal->image_chunk_buffer);
-            terminal->image_chunk_buffer = NULL;
-            terminal->image_chunk_length = 0;
-            terminal->image_chunk_active = false;
-            return;
-        }
-        memcpy(terminal->image_chunk_buffer + terminal->image_chunk_length,
-               bytes + chunk_offset, chunk_length);
-        terminal->image_chunk_length += chunk_length;
-        if (more_chunks != 0) return;
-    } else {
-        if ((action != 'T' && action != 't') || (medium != 'f' && medium != 'd' && medium != 0)) {
-            return;
-        }
+    /* Grow on demand, including a byte for the final NUL. Transfer the
+       completed allocation to the event instead of duplicating up to 4 MiB. */
+    const size_t limit = TERM_STRING_CAPACITY * 512u;
+    /* Only the first command describes a chunked transfer. An explicit
+       new transmission supersedes any abandoned partial payload. */
+    if (action == 'T' || action == 't') {
+        if (terminal->image_chunk_buffer != NULL) terminal_discard_image_chunks(terminal);
+        if (medium != 'f' && medium != 'd' && medium != 0) return;
+        terminal->image_chunk_id = image_id != 0 ? image_id : 1u;
+        terminal->image_chunk_medium = medium;
+        terminal->image_chunk_rows = (uint16_t)rows_span;
+        terminal->image_chunk_cols = (uint16_t)columns_span;
+    } else if (action != 0 || terminal->image_chunk_buffer == NULL) {
+        return;
+    }
+    if (chunk_length > limit - terminal->image_chunk_length) goto drop_chunk;
+    size_t needed = terminal->image_chunk_length + chunk_length;
+    if (needed == 0 && more_chunks == 0) goto drop_chunk;
+    if (terminal->image_chunk_buffer == NULL || needed > terminal->image_chunk_capacity) {
+        size_t capacity = needed;
         if (more_chunks != 0) {
-            if (chunk_length > TERM_IMAGE_CHUNK_CAP) return;
-            free(terminal->image_chunk_buffer);
-            terminal->image_chunk_buffer = malloc(TERM_IMAGE_CHUNK_CAP);
-            if (terminal->image_chunk_buffer == NULL) return;
-            memcpy(terminal->image_chunk_buffer, bytes + chunk_offset, chunk_length);
-            terminal->image_chunk_length = chunk_length;
-            terminal->image_chunk_active = true;
-            return;
+            capacity = terminal->image_chunk_capacity == 0 ? 4096u : terminal->image_chunk_capacity;
+            while (capacity < needed) capacity *= 2u;
         }
-        if (chunk_length == 0) return;
+        uint8_t *grown = realloc(terminal->image_chunk_buffer, capacity + 1u);
+        if (grown == NULL) goto drop_chunk;
+        terminal->image_chunk_buffer = grown;
+        terminal->image_chunk_capacity = capacity;
     }
-    if (!terminal->image_chunk_active && chunk_length == 0) return;
-    if (image_id == 0) image_id = 1u;
-
-    const uint8_t *payload_bytes;
-    size_t payload_length;
-    if (terminal->image_chunk_active) {
-        payload_bytes = terminal->image_chunk_buffer;
-        payload_length = terminal->image_chunk_length;
-    } else {
-        payload_bytes = bytes + chunk_offset;
-        payload_length = chunk_length;
-    }
-    if (payload_length == 0 || payload_length > TERM_STRING_CAPACITY * 512u) {
-        free(terminal->image_chunk_buffer);
-        terminal->image_chunk_buffer = NULL;
-        terminal->image_chunk_length = 0;
-        terminal->image_chunk_active = false;
-        return;
-    }
-    free(terminal->image_event_buffer);
-    terminal->image_event_buffer = malloc(payload_length + 1u);
-    if (terminal->image_event_buffer == NULL) {
-        terminal->image_event_length = 0;
-        free(terminal->image_chunk_buffer);
-        terminal->image_chunk_buffer = NULL;
-        terminal->image_chunk_length = 0;
-        terminal->image_chunk_active = false;
-        return;
-    }
-    memcpy(terminal->image_event_buffer, payload_bytes, payload_length);
-    terminal->image_event_buffer[payload_length] = '\0';
-    terminal->image_event_length = payload_length;
-    free(terminal->image_chunk_buffer);
-    terminal->image_chunk_buffer = NULL;
-    terminal->image_chunk_length = 0;
-    terminal->image_chunk_active = false;
-    terminal->image_event_id = image_id;
-    terminal->image_event_direct = medium != 'f';
+    memcpy(terminal->image_chunk_buffer + terminal->image_chunk_length, bytes + chunk_offset, chunk_length);
+    terminal->image_chunk_length = needed;
+    if (more_chunks != 0) return;
+    term_image_payload_release(terminal);
+    terminal->image_event_buffer = terminal->image_chunk_buffer;
+    terminal->image_event_buffer[needed] = '\0';
+    terminal->image_event_length = needed;
+    terminal->image_event_id = terminal->image_chunk_id;
+    terminal->image_event_direct = terminal->image_chunk_medium != 'f';
     terminal->image_event_sixel = false;
-
-    (void)terminal_place_image(terminal, image_id, (uint16_t)rows_span, (uint16_t)columns_span);
+    (void)terminal_place_image(terminal, terminal->image_event_id, terminal->image_chunk_rows,
+                               terminal->image_chunk_cols);
+    terminal->image_chunk_buffer = NULL;
+    terminal_discard_image_chunks(terminal);
     terminal->events |= TERM_EVENT_IMAGE;
+    return;
+
+drop_chunk:
+    terminal_discard_image_chunks(terminal);
+}
+
+bool term_image_is_placed(const TermTerminal *terminal, uint32_t image_id)
+{
+    if (terminal == NULL) return false;
+    for (size_t i = 0; i < TERM_IMAGE_MAX_PLACEMENTS; i++) {
+        const TermImagePlacement *p = &terminal->image_placements[i];
+        if (p->used && p->image_id == image_id) return true;
+    }
+    return false;
 }
 
 size_t term_image_placement_count(const TermTerminal *terminal)
@@ -4563,6 +4751,16 @@ size_t term_image_payload_length(const TermTerminal *terminal)
     return terminal == NULL ? 0 : terminal->image_event_length;
 }
 
+void term_image_payload_release(TermTerminal *terminal)
+{
+    if (terminal == NULL) return;
+    free(terminal->sixel_rgba);
+    terminal->sixel_rgba = NULL;
+    free(terminal->image_event_buffer);
+    terminal->image_event_buffer = NULL;
+    terminal->image_event_length = 0;
+}
+
 void terminal_finish_sixel(TermTerminal *terminal)
 {
     if (terminal == NULL || !terminal->sixel_active) return;
@@ -4571,9 +4769,7 @@ void terminal_finish_sixel(TermTerminal *terminal)
     int height = 0;
     uint8_t *rgba = sixel_decoder_finish(&terminal->sixel_decoder, &width, &height);
     if (rgba == NULL) return;
-    free(terminal->sixel_rgba);
-    free(terminal->sixel_decoder.indices);
-    terminal->sixel_decoder.indices = NULL;
+    term_image_payload_release(terminal);
     terminal->sixel_rgba = rgba;
     terminal->sixel_width = width;
     terminal->sixel_height = height;

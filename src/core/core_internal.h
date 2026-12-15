@@ -153,6 +153,26 @@ typedef struct TermImagePlacement {
     bool span_pending;
 } TermImagePlacement;
 
+/* An exact candidate for periodic, printable CRLF output. Partial records
+   always go through the parser, even after the retained rows converge. */
+typedef struct TermLineRun {
+    uint8_t bytes[514];
+    uint16_t length;
+    uint16_t prefix;
+    uint16_t height;
+    uint32_t filled;
+    uint32_t start_epoch;
+    bool ascii_row;
+} TermLineRun;
+
+/* Equal history rows one record apart may share immutable storage. References
+   to graphemes and links are still counted once per logical row. */
+typedef struct TermHistoryLine {
+    uint16_t owners;
+    uint16_t capacity;
+    TermCell cells[];
+} TermHistoryLine;
+
 struct TermTerminal {
     uint16_t columns;
     uint16_t rows;
@@ -164,6 +184,7 @@ struct TermTerminal {
     uint16_t scrollback_count;
     uint16_t scrollback_start;
     uint32_t scrollback_epoch;
+    TermLineRun line_run;
 
     TermCell *normal_screen;
     uint16_t *normal_order;
@@ -179,13 +200,9 @@ struct TermTerminal {
     uint16_t *screen_order;
     uint8_t *screen_wrapped;
     TermCell blank_run[128];
-    /* variable-length scrollback: each line is its own allocation sized to
-       the line's significant content (trailing never-written cells are not
-       stored — they are semantically blank padding, and positions beyond a
-       line's length read as blanks). this replaces the fixed max_columns
-       stride, whose rows shared pages so that even short lines committed
-       the full width of memory once written. */
-    TermCell **scrollback;
+    /* Slots can share immutable rows. Only the significant prefix is
+       stored; trailing never-written cells read back as blank padding. */
+    TermHistoryLine **scrollback;
     uint16_t *scrollback_length;
     uint8_t *scrollback_wrapped;
 
@@ -241,7 +258,11 @@ struct TermTerminal {
     TermImagePlacement image_placements[TERM_IMAGE_MAX_PLACEMENTS];
     uint8_t *image_chunk_buffer;
     size_t image_chunk_length;
-    bool image_chunk_active;
+    size_t image_chunk_capacity;
+    uint32_t image_chunk_id;
+    uint16_t image_chunk_rows;
+    uint16_t image_chunk_cols;
+    char image_chunk_medium;
     uint8_t *image_event_buffer;
     size_t image_event_length;
     SixelDecoder sixel_decoder;
@@ -251,7 +272,6 @@ struct TermTerminal {
     int sixel_height;
     bool image_event_sixel;
     uint32_t sixel_id_counter;
-    char image_payload[TERM_STRING_CAPACITY + 1u];
     uint32_t image_event_id;
     bool image_event_direct;
     char notification_text[256];
@@ -414,20 +434,21 @@ TermCell terminal_blank_like(const TermTerminal *terminal);
    which is the documented xterm behavior for failed mode switches. */
 bool terminal_ensure_alternate_screen(TermTerminal *terminal);
 
-/* Reuse the evicted allocation for the next line of the same size. Keep
-   the trimmed-storage bound even after a large window is shrunk. */
+/* A variable-length log can reuse its widest recent line in each slot.
+   Shrink on a substantial drop, and always release empty/cleared rows. */
 static inline void scrollback_line_reset(TermTerminal *terminal, uint16_t slot, uint16_t reuse_width)
 {
-    TermCell *line = terminal->scrollback[slot];
+    TermHistoryLine *line = terminal->scrollback[slot];
     if (line != NULL) {
         uint16_t width = terminal->scrollback_length[slot];
         if (terminal_has_shared_cells(terminal)) {
             for (uint16_t column = 0; column < width; column++) {
-                terminal_cell_unref(terminal, line[column]);
+                terminal_cell_unref(terminal, line->cells[column]);
             }
         }
-        if (width != reuse_width || reuse_width == 0) {
-            free(line);
+        if (line->owners != 1 || reuse_width == 0 ||
+            reuse_width > line->capacity || line->capacity > 2u * reuse_width) {
+            if (--line->owners == 0) free(line);
             terminal->scrollback[slot] = NULL;
         }
     }
@@ -457,13 +478,36 @@ static inline uint16_t scrollback_line_store(TermTerminal *terminal, uint16_t sl
                                              uint8_t wrapped, bool transfer)
 {
     uint16_t significant = scrollback_significant_width(cells, width);
+    uint16_t period = terminal->line_run.height;
+    if (transfer && significant != 0 && terminal->line_run.length != 0 &&
+        terminal->line_run.filled >= terminal->rows && period != 0 && period < terminal->scrollback_count) {
+        uint16_t prev = (uint16_t)((slot < period ? slot + terminal->scrollback_limit : slot) - period);
+        TermHistoryLine *last = terminal->scrollback[prev];
+        if (terminal->scrollback_length[prev] == significant &&
+            last->cells[0].scalar == cells[0].scalar &&
+            memcmp(last->cells, cells, (size_t)significant * sizeof(*cells)) == 0) {
+            scrollback_line_release(terminal, slot);
+            last->owners++;
+            terminal->scrollback[slot] = last;
+            terminal->scrollback_length[slot] = significant;
+            terminal->scrollback_wrapped[slot] = wrapped;
+            return significant;
+        }
+    }
     scrollback_line_reset(terminal, slot, significant);
     if (significant != 0) {
-        TermCell *line = terminal->scrollback[slot];
-        if (line == NULL) line = malloc((size_t)significant * sizeof(TermCell));
+        TermHistoryLine *line = terminal->scrollback[slot];
+        if (line == NULL) {
+            line = malloc(sizeof(*line) + (size_t)significant * sizeof(TermCell));
+            if (line != NULL) {
+                line->owners = 1;
+                line->capacity = significant;
+            }
+        }
         if (line == NULL) {
             /* allocation failure: degrade to an empty line rather than
                corrupting the ring — scrollback is best-effort history */
+            terminal->line_run.length = 0;
             return 0;
         }
         if (!transfer) {
@@ -471,7 +515,7 @@ static inline uint16_t scrollback_line_store(TermTerminal *terminal, uint16_t sl
                 terminal_cell_ref(terminal, cells[column]);
             }
         }
-        memcpy(line, cells, (size_t)significant * sizeof(TermCell));
+        memcpy(line->cells, cells, (size_t)significant * sizeof(TermCell));
         terminal->scrollback[slot] = line;
         terminal->scrollback_length[slot] = significant;
     }
@@ -499,6 +543,7 @@ void terminal_soft_reset(TermTerminal *terminal);
 void terminal_execute_csi(TermTerminal *terminal, uint8_t final);
 void terminal_execute_osc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated);
 void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated);
+void terminal_discard_image_chunks(TermTerminal *terminal);
 void terminal_finish_sixel(TermTerminal *terminal);
 void terminal_execute_dcs(TermTerminal *terminal, const uint8_t *bytes, size_t length, bool truncated);
 void terminal_queue_output(TermTerminal *terminal, const char *bytes);

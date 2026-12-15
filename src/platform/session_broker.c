@@ -3,6 +3,7 @@
 #define _DEFAULT_SOURCE 1
 
 #include "platform/session_broker.h"
+#include "platform/broker_fds.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -396,6 +397,7 @@ static void broker_loop(int socket, const char *shell)
                 }
                 if (passed_fd >= 0) close(passed_fd);
                 if (passed_fd2 >= 0) close(passed_fd2);
+                if (left != 0 || !write_all(socket, &response, sizeof(response))) break;
                 continue;
             }
             if (!read_all(socket, blob, blob_length)) {
@@ -407,7 +409,7 @@ static void broker_loop(int socket, const char *shell)
                anonymous memfd inherited alongside the master fd */
             int state_fd = -1;
             if (blob != NULL) {
-                state_fd = memfd_create("niatemu-detach", 0);
+                state_fd = memfd_create("niatemu-detach", MFD_CLOEXEC);
                 if (state_fd >= 0) {
                     if (!write_all(state_fd, blob, blob_length)) {
                         close(state_fd);
@@ -748,7 +750,7 @@ bool session_broker_start(SessionBroker *broker, const char *shell)
     }
     if (child == 0) {
         close(pair[0]);
-        broker_loop(pair[1], shell);
+        broker_loop(broker_child_channel(pair[1]), shell);
     }
     close(pair[1]);
     broker->socket = pair[0];
@@ -884,20 +886,8 @@ bool session_broker_spawn_detached_window_iso(SessionBroker *broker, const char 
     size_t exe_length = strlen(executable_path);
     if (exe_length == 0 || exe_length >= sizeof(request.command)) return false;
     memcpy(request.command, executable_path, exe_length + 1u);
-    int dup_control = dup(control_fd);
-    int dup_shm = dup(shm_fd);
-    if (dup_control < 0 || dup_shm < 0) {
-        if (dup_control >= 0) close(dup_control);
-        if (dup_shm >= 0) close(dup_shm);
-        return false;
-    }
-    if (!send_fds2(broker->socket, dup_control, dup_shm, &request, sizeof(request))) {
-        close(dup_control);
-        close(dup_shm);
-        return false;
-    }
-    close(dup_control);
-    close(dup_shm);
+    /* SCM_RIGHTS duplicates the descriptors into the receiver. */
+    if (!send_fds2(broker->socket, control_fd, shm_fd, &request, sizeof(request))) return false;
     uint32_t blob_length = (uint32_t)state_length;
     if (!write_all(broker->socket, &blob_length, sizeof(blob_length)) ||
         !write_all(broker->socket, state_blob, state_length)) {
@@ -926,20 +916,7 @@ bool session_broker_adopt_into_window_iso(SessionBroker *broker, const char *tar
     size_t path_length = strlen(target_socket);
     if (path_length == 0 || path_length >= sizeof(request.working_directory)) return false;
     memcpy(request.working_directory, target_socket, path_length + 1u);
-    int dup_control = dup(control_fd);
-    int dup_shm = dup(shm_fd);
-    if (dup_control < 0 || dup_shm < 0) {
-        if (dup_control >= 0) close(dup_control);
-        if (dup_shm >= 0) close(dup_shm);
-        return false;
-    }
-    if (!send_fds2(broker->socket, dup_control, dup_shm, &request, sizeof(request))) {
-        close(dup_control);
-        close(dup_shm);
-        return false;
-    }
-    close(dup_control);
-    close(dup_shm);
+    if (!send_fds2(broker->socket, control_fd, shm_fd, &request, sizeof(request))) return false;
     uint32_t blob_length = (uint32_t)state_length;
     if (!write_all(broker->socket, &blob_length, sizeof(blob_length)) ||
         !write_all(broker->socket, state_blob, state_length)) {
@@ -968,13 +945,7 @@ bool session_broker_adopt_into_window(SessionBroker *broker, const char *target_
     if (path_length == 0 || path_length >= sizeof(request.working_directory)) return false;
     memcpy(request.working_directory, target_socket, path_length + 1u);
     request.command[0] = 'x';
-    int dup_fd = dup(master_fd);
-    if (dup_fd < 0) return false;
-    if (!send_fd(broker->socket, dup_fd, &request, sizeof(request))) {
-        close(dup_fd);
-        return false;
-    }
-    close(dup_fd);
+    if (!send_fd(broker->socket, master_fd, &request, sizeof(request))) return false;
     uint32_t blob_length = (uint32_t)state_length;
     if (!write_all(broker->socket, &blob_length, sizeof(blob_length)) ||
         !write_all(broker->socket, state_blob, state_length)) {
@@ -1004,13 +975,7 @@ bool session_broker_spawn_detached_window(SessionBroker *broker, const char *exe
     memcpy(request.command, executable_path, exe_length + 1u);
     /* the fd travels with the request via SCM_RIGHTS; the broker duplicates
        it into the new window process, so the master never closes in between */
-    int dup_fd = dup(master_fd);
-    if (dup_fd < 0) return false;
-    if (!send_fd(broker->socket, dup_fd, &request, sizeof(request))) {
-        close(dup_fd);
-        return false;
-    }
-    close(dup_fd);
+    if (!send_fd(broker->socket, master_fd, &request, sizeof(request))) return false;
     uint32_t blob_length = (uint32_t)state_length;
     if (!write_all(broker->socket, &blob_length, sizeof(blob_length)) ||
         !write_all(broker->socket, state_blob, state_length)) {

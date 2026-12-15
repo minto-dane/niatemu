@@ -52,6 +52,24 @@ static void test_run_boundaries(void)
         "abcde\xcc\x81\r\n", "abcde\xcc\x81\r\n", "\x1b[32mgreen\x1b[0m\r\n",
         "\x1b[?1049hfirst\r\nsecond\r\nthird\r\nfourth\r\nfifth\r\nsixth\x1b[?1049l",
         "AAA\r\nBBB\r\nCCC\r\nDDD\r\nEEE\r\nFFF\r\nGGG\r\nHHH\r\nIII\r\nJJJ\r\n",
+        "abcdefghijklmnop\r\nabcdefghijklmnop\r\nabcdefghijklmnop\r\nabcdefghijklmnop\r\n",
+        "abcdefghijklmnop\r\nabcdefghijklmnop\r\nabcdefghijklmnop\r\nabcdefghijklmnop\r\n",
+        "abcdefghijklmnop\r\nabcdefghijklmnop\r\nabc", "defghijklmnop\r", "\nabcdefghijklmnop\r\n",
+        "abcdefghijklmn", "oQ\r\n\x1b[4b", "\x1b[3Jclear\r\n",
+        "e\xcc\x81界🙂\r\ne\xcc\x81界🙂\r\ne\xcc\x81界🙂\r\ne\xcc\x81界🙂\r\ne\xcc\x81界🙂\r\n",
+        "e\xcc\x81界🙂\r\ne\xcc\x81界🙂\r\ne\xcc\x81界🙂\r\ne\xcc\x81界🙂\r\ne\xcc\x81界🙂\r\n",
+        "e\xcc\x81界🙂\r\ne\xcc\x81界🙂\r\ne\xcc\x81界🙂\r\ne\xcc", "\x81界🙂\r\n\x1b[2b",
+        "0123456789界\r\n0123456789界\r\n0123456789界\r\n0123456789界\r\n",
+        "0123456789界\r\n0123456789界\r\n0123456789界\r\n0123456789界\r\n",
+        "0123456789界\r\n0123456789界\r\n0123456789界\r\n0123456789語\r\n",
+        "00000000A\r\n00000000B\r\n00000000C\r\n10000000C\r\n10000000C\r\n\x1b[2b",
+        "111111111\r\n211111111\r\n311111111\r\n41111111\t\r\n511111111\r\n",
+        "abc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\n",
+        "abc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabd\r\n",
+        "\x1b[31mabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\n",
+        "abc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\na",
+        "bc\r\n\x1b[0m\x1b]133;A\x07\x1b]133;C\x07xyz\r\nxyz\r\n\x1b]133;D\x07",
+        "xyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\n",
     };
     for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
         write_text(bulk, inputs[i]);
@@ -63,15 +81,39 @@ static void test_run_boundaries(void)
         CHECK(term_take_events(bulk) == term_take_events(scalar));
         CHECK(term_scrollback_count(bulk) == term_scrollback_count(scalar));
         CHECK(term_scrollback_epoch(bulk) == term_scrollback_epoch(scalar));
+        CHECK(term_prompt_mark_count(bulk) == term_prompt_mark_count(scalar));
+        for (uint16_t mark = 0; mark < term_prompt_mark_count(bulk); mark++)
+            CHECK(term_prompt_mark(bulk, mark) == term_prompt_mark(scalar, mark));
+        uint32_t start_a = 0, end_a = 0, start_b = 0, end_b = 0;
+        CHECK(term_last_command_output_range(bulk, &start_a, &end_a) ==
+              term_last_command_output_range(scalar, &start_b, &end_b));
+        CHECK(start_a == start_b && end_a == end_b);
         for (uint16_t row = 0; row < term_scrollback_count(bulk) + config.rows; row++) {
             CHECK(term_logical_row_wrapped(bulk, row) == term_logical_row_wrapped(scalar, row));
+            for (uint16_t col = 0; col < config.columns; col++) {
+                uint16_t count = term_scrollback_count(bulk);
+                const TermCell *x = row < count ? term_scrollback_cell_at(bulk, row, col)
+                                               : term_cell_at(bulk, (uint16_t)(row - count), col);
+                const TermCell *y = row < count ? term_scrollback_cell_at(scalar, row, col)
+                                               : term_cell_at(scalar, (uint16_t)(row - count), col);
+                CHECK(x->attrs == y->attrs && x->foreground == y->foreground && x->background == y->background);
+                CHECK(x->width == y->width && x->continuation == y->continuation && x->drawn == y->drawn);
+            }
             uint8_t a[512], b[512];
             size_t n = term_line_copy_text(bulk, row, a, sizeof(a));
             CHECK(n <= sizeof(a) && n == term_line_copy_text(scalar, row, b, sizeof(b)));
             CHECK(memcmp(a, b, n) == 0);
         }
     }
-    CHECK(term_resize(bulk, 7, 4) && term_validate_invariants(bulk));
+    CHECK(term_resize(bulk, 7, 4) && term_resize(scalar, 7, 4));
+    write_text(bulk, "abc\r\n");
+    for (const char *p = "abc\r\n"; *p != '\0'; p++) terminal_parser_byte(scalar, (uint8_t)*p);
+    CHECK(term_validate_invariants(bulk) && term_validate_invariants(scalar));
+    CHECK(term_scrollback_epoch(bulk) == term_scrollback_epoch(scalar));
+    for (uint16_t row = 0; row < 4; row++) {
+        for (uint16_t col = 0; col < 7; col++)
+            CHECK(term_cell_at(bulk, row, col)->scalar == term_cell_at(scalar, row, col)->scalar);
+    }
     term_free(scalar);
     term_free(bulk);
 }

@@ -126,7 +126,7 @@ try:
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     subprocess.run(["xdotool", "windowactivate", "--sync", target_window], check=False)
     time.sleep(0.3)
-    type_command(target_window, "printf '\\033]0;merge-alive\\007'")
+    type_command(target_window, "kill -0 $! && printf '\\033]0;merge-alive\\007'")
     deadline = time.time() + 4.0
     actual = ""
     while time.time() < deadline:
@@ -137,15 +137,8 @@ try:
     if actual != "merge-alive":
         raise AssertionError(f"migrated shell not responsive in target window: {actual!r}")
 
-    shell_alive = subprocess.run(["pgrep", "-f", "sleep 9871"],
-                                 stdout=subprocess.DEVNULL, check=False).returncode == 0
-    if not shell_alive:
-        raise AssertionError("shell child process died during migration")
+    type_command(target_window, "kill $!; wait; exit")
 finally:
-    subprocess.run(["pkill", "-f", "sleep 9871"], check=False,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.run(["pkill", "-x", application.name], check=False,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for proc in (process, target):
         try:
             proc.terminate()

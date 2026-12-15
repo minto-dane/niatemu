@@ -74,6 +74,7 @@ typedef struct TermCell {
     uint8_t width;
     bool continuation;
     bool drawn;
+    uint8_t reserved; /* keep cell comparisons free of implicit padding */
     uint16_t attrs;
     uint16_t hyperlink;
     uint32_t foreground;
@@ -217,6 +218,7 @@ typedef struct TermImagePlacementInfo {
 } TermImagePlacementInfo;
 
 size_t term_image_placement_count(const TermTerminal *terminal);
+bool term_image_is_placed(const TermTerminal *terminal, uint32_t image_id);
 bool term_image_placement_at(const TermTerminal *terminal, size_t index, TermImagePlacementInfo *out);
 bool term_image_set_span(TermTerminal *terminal, uint32_t image_id, uint16_t rows_span, uint16_t cols_span);
 uint32_t term_image_event_id(const TermTerminal *terminal);
@@ -225,6 +227,7 @@ unsigned term_progress_value(const TermTerminal *terminal);
 bool term_image_event_direct(const TermTerminal *terminal);
 size_t term_image_copy_payload(const TermTerminal *terminal, char *destination, size_t capacity);
 size_t term_image_payload_length(const TermTerminal *terminal);
+void term_image_payload_release(TermTerminal *terminal);
 bool term_image_event_sixel(const TermTerminal *terminal);
 uint8_t *term_sixel_take_rgba(TermTerminal *terminal, int *width, int *height);
 

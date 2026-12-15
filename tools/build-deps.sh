@@ -67,6 +67,9 @@ fi
 if ! grep -q fcft_set_memory_face_loader "$SRC/fcft/fcft/fcft.h"; then
     patch -p1 -d "$SRC/fcft" < "$ROOT/patches/fcft-memory-face-loader.patch"
 fi
+if ! grep -q fcft_trim_grid_cache "$SRC/fcft/fcft/fcft.h"; then
+    patch -p1 -d "$SRC/fcft" < "$ROOT/patches/fcft-grid-cache.patch"
+fi
 # --reconfigure errors out on a build directory that does not exist yet,
 # so only pass it on rebuilds — this made fresh checkouts (ci) fail before
 # compiling a single file

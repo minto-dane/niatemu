@@ -334,6 +334,8 @@ static void parser_control(TermTerminal *terminal, uint8_t byte)
 static void parser_string_byte(TermTerminal *terminal, uint8_t byte)
 {
     if (byte == 0x18 || byte == 0x1a) {
+        if (terminal->parser.state == TERM_PARSER_STRING_APC)
+            terminal_discard_image_chunks(terminal);
         terminal_break_grapheme(terminal);
         terminal->parser.state = TERM_PARSER_GROUND;
         terminal->parser.string_length = 0;

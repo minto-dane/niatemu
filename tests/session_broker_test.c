@@ -33,10 +33,27 @@ int main(void)
     }
     SessionBroker broker;
     session_broker_init(&broker);
+#ifdef __linux__
+    /* A new broker must not keep inherited channels (e.g. the detached
+       tab's PTY) alive after the UI releases them. */
+    int inherited[2];
+    if (pipe(inherited) != 0) return 1;
+#endif
     if (!session_broker_start(&broker, "/bin/sh")) {
         fprintf(stderr, "failed to start broker\n");
         return 1;
     }
+#ifdef __linux__
+    close(inherited[1]);
+    struct pollfd probe = {.fd = inherited[0], .events = POLLIN};
+    bool released = poll(&probe, 1, 2000) == 1 && (probe.revents & POLLHUP) != 0;
+    close(inherited[0]);
+    if (!released) {
+        fprintf(stderr, "session broker retained an unrelated pipe\n");
+        session_broker_stop(&broker);
+        return 1;
+    }
+#endif
     PosixPty pty = {.master = -1, .child = -1};
     if (!session_broker_spawn(&broker, &pty, 80, 24)) {
         fprintf(stderr, "failed to spawn broker session\n");

@@ -1,0 +1,98 @@
+--- a/fcft/fcft.h
++++ b/fcft/fcft.h
+@@ -162,1 +162,9 @@
++/* For fixed-cell drawing only: verify that shaping is identical to
++ * rasterizing the individual characters at their grid positions. */
++bool fcft_simple_grid_run(struct fcft_font *font, size_t len, const uint32_t *text);
++
++/* Exclusive access only. Invalidates borrowed glyphs and graphemes;
++ * independent text runs remain valid. */
++void fcft_trim_grid_cache(struct fcft_font *font, size_t chars, size_t clusters);
++
+ bool fcft_kerning(
+--- a/fcft.c
++++ b/fcft.c
+@@ -2906,1 +2906,83 @@
++FCFT_EXPORT bool
++fcft_simple_grid_run(struct fcft_font *_font, size_t len, const uint32_t *text)
++{
++#if defined(FCFT_HAVE_HARFBUZZ) && defined(FCFT_HAVE_UTF8PROC)
++    if (len == 0 || len > 1024)
++        return false;
++    struct font_priv *font = (struct font_priv *)_font;
++    mtx_lock(&font->lock);
++    const struct fallback *primary = &tll_front(font->fallbacks);
++    const struct instance *inst = primary->font;
++    bool simple = inst != NULL && inst->hb_feats_count == 0;
++    /* Printable ASCII has two script groups in the run shaper: Latin
++     * letters and common characters. Preserve context at each split. */
++    for (size_t start = 0; simple && start < len;) {
++        size_t end = start;
++        bool latin = false;
++        for (; end < len; end++) {
++            uint32_t cp = text[end];
++            bool letter = (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z');
++            if (end != start && latin != letter)
++                break;
++            if (cp < 0x20 || cp > 0x7e || !FcCharSetHasChar(primary->charset, cp)) {
++                simple = false;
++                break;
++            }
++            latin = letter;
++        }
++        if (!simple)
++            break;
++        hb_buffer_t *buf = inst->hb_buf;
++        hb_buffer_add_utf32(buf, text, len, start, end - start);
++        hb_buffer_guess_segment_properties(buf);
++        hb_shape(inst->hb_font, buf, NULL, 0);
++        unsigned count = hb_buffer_get_length(buf);
++        const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buf, NULL);
++        const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(buf, NULL);
++        simple = hb_buffer_allocation_successful(buf) && count == end - start;
++        for (unsigned i = 0; simple && i < count; i++)
++            simple = info[i].cluster == start + i &&
++                pos[i].x_offset == 0 && pos[i].y_offset == 0 &&
++                info[i].codepoint == FT_Get_Char_Index(inst->face, text[start + i]);
++        hb_buffer_clear_contents(buf);
++        start = end;
++    }
++    mtx_unlock(&font->lock);
++    return simple;
++#else
++    return false;
++#endif
++}
++
++FCFT_EXPORT void
++fcft_trim_grid_cache(struct fcft_font *_font, size_t chars, size_t clusters)
++{
++    struct font_priv *font = (struct font_priv *)_font;
++    if (font->glyph_cache.count >= chars) {
++        for (size_t i = 0; i < font->glyph_cache.size; i++) {
++            struct glyph_priv *entry = font->glyph_cache.table[i];
++            if (entry != NULL)
++                glyph_destroy_private(entry);
++            font->glyph_cache.table[i] = NULL;
++        }
++        font->glyph_cache.count = 0;
++    }
++#if defined(FCFT_HAVE_HARFBUZZ)
++    if (font->grapheme_cache.count >= clusters) {
++        for (size_t i = 0; i < font->grapheme_cache.size; i++) {
++            struct grapheme_priv *entry = font->grapheme_cache.table[i];
++            if (entry == NULL)
++                continue;
++            for (size_t j = 0; j < entry->public.count; j++)
++                glyph_destroy(entry->public.glyphs[j]);
++            free(entry->public.glyphs);
++            free(entry->cluster);
++            free(entry);
++            font->grapheme_cache.table[i] = NULL;
++        }
++        font->grapheme_cache.count = 0;
++    }
++#endif
++}
++
+ FCFT_EXPORT void

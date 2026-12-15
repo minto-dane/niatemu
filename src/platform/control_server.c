@@ -114,19 +114,25 @@ static void *control_server_main(void *argument)
 #else
             ssize_t received = recvmsg(connection, &message, 0);
 #endif
-            if (received == 1 && first == 'A') {
-                int passed[3] = {-1, -1, -1};
-                unsigned found = 0;
+            int passed[3] = {-1, -1, -1};
+            unsigned found = 0;
+            if (received > 0) {
                 for (struct cmsghdr *header = CMSG_FIRSTHDR(&message);
-                     header != NULL && found < 3;
+                     header != NULL;
                      header = CMSG_NXTHDR(&message, header)) {
                     if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) continue;
                     unsigned count = (unsigned)((header->cmsg_len - CMSG_LEN(0)) / sizeof(int));
-                    for (unsigned i = 0; i < count && found < 3; i++) {
-                        memcpy(&passed[found], CMSG_DATA(header) + i * sizeof(int), sizeof(int));
-                        found++;
+                    for (unsigned i = 0; i < count; i++) {
+                        int fd;
+                        memcpy(&fd, CMSG_DATA(header) + i * sizeof(int), sizeof(fd));
+                        if (first == 'A' && found < 3 && (message.msg_flags & MSG_CTRUNC) == 0)
+                            passed[found++] = fd;
+                        else
+                            close(fd);
                     }
                 }
+            }
+            if (received == 1 && first == 'A') {
                 /* the master fd must actually be a terminal — adopting an
                    arbitrary fd would let a same-uid process feed controlled
                    bytes into the terminal parser through a channel that was
@@ -158,7 +164,12 @@ static void *control_server_main(void *argument)
                             found, (int)legacy_valid, (int)iso_valid, passed[0], passed[1],
                             passed[0] >= 0 ? isatty(passed[0]) : -1);
                 }
-                if (legacy_valid || iso_valid) {
+#ifdef NIATEMU_ISOLATED
+                bool compatible = iso_valid;
+#else
+                bool compatible = legacy_valid;
+#endif
+                if (compatible) {
                     char forward[96];
                     int length_out = iso_valid
                         ? snprintf(forward, sizeof(forward), "A%d:%d:%d\n", passed[0], passed[1], passed[2])
@@ -167,14 +178,13 @@ static void *control_server_main(void *argument)
                         ssize_t written = write(server->pipefd[CONTROL_PIPE_WRITE_END], forward, (size_t)length_out);
                         if (getenv("NIATEMU_DEBUG_DRAG") != NULL)
                             fprintf(stderr, "control server: forwarded len=%zd\n", written);
-                        (void)written;
-                        if (server->wake_callback != NULL) server->wake_callback(server->wake_opaque);
-                    }
-                } else {
-                    for (unsigned i = 0; i < found; i++) {
-                        if (passed[i] >= 0) close(passed[i]);
+                        if (written == length_out) {
+                            found = 0; /* ownership moved to the UI */
+                            if (server->wake_callback != NULL) server->wake_callback(server->wake_opaque);
+                        }
                     }
                 }
+                for (unsigned i = 0; i < found; i++) close(passed[i]);
                 close_connection(connection);
                 continue;
             }
@@ -313,8 +323,8 @@ bool control_server_start(ControlServer *server, const char *explicit_socket_pat
     (void)fcntl(server->pipefd[0], F_SETFD, FD_CLOEXEC);
     (void)fcntl(server->pipefd[1], F_SETFD, FD_CLOEXEC);
 #endif
-    if (!make_nonblocking(server->pipefd[0])) goto failure;
-    server->listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (!make_nonblocking(server->pipefd[0]) || !make_nonblocking(server->pipefd[1])) goto failure;
+    server->listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (server->listener < 0) goto failure;
     struct sockaddr_un address;
     memset(&address, 0, sizeof(address));

@@ -92,6 +92,10 @@ try:
     time.sleep(0.6)
     type_command(window, "printf '\\033]0;w1-middle\\007'")
     wait_title(window, "w1-middle")
+    # On Linux the procfs directory size is the fd count even when the
+    # sandbox prevents listing individual descriptors.
+    fd_dir = Path(f"/proc/{process.pid}/fd")
+    two_tab_fds = fd_dir.stat().st_size if fd_dir.exists() else 0
     key(window, "ctrl+shift+t")
     time.sleep(0.6)
     type_command(window, "printf '\\033]0;w1-last\\007'")
@@ -124,6 +128,8 @@ try:
         raise AssertionError(f"expected 2 window processes after drag-out detach, got {windows}")
     if process.poll() is not None:
         raise AssertionError("original window process died after multi-tab drag-out")
+    if two_tab_fds and fd_dir.stat().st_size > two_tab_fds:
+        raise AssertionError("source window retained descriptors after tab handoff")
 
     # the detached window grabs focus when it appears; keystrokes are only
     # processed by the focused window, so the original must be raised first

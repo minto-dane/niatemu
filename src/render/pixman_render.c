@@ -18,6 +18,10 @@ struct TermRenderer {
     struct fcft_font *font_bold;
     struct fcft_font *font_italic;
     struct fcft_font *font_bold_italic;
+    unsigned font_size;
+    float font_scale;
+    char font_family[128];
+    char font_pattern[192];
     pixman_image_t *image;
     uint32_t *pixels;
     /* when non-NULL the renderer draws directly into this externally owned
@@ -39,7 +43,8 @@ struct TermRenderer {
     uint8_t cursor_rgb[3];
     uint8_t palette[256][3];
     TermCell *cell_cache;
-    uint16_t *cursor_cache;
+    size_t cell_capacity;
+    uint16_t cursor_cache[1024];
     bool row_blink[1024];
     /* FIFO atlas of fully composited, self-contained rows. Separate from
        presentation memory, which can be reclaimed or covered by overlays. */
@@ -103,8 +108,7 @@ struct TermRenderer {
        large grid sizes, but terminal rows are highly repetitive — identical
        text shaped with the same font always yields identical glyph arrays,
        so the arrays are cached by content hash and reused across rows and
-       frames. direct-mapped eviction; glyph pointers are owned by the
-       font's internal glyph cache which outlives the renderer. */
+       frames. Each run owns its glyphs independently of the font caches. */
     struct {
         uint64_t key;
         struct fcft_text_run *run;
@@ -117,6 +121,7 @@ struct TermRenderer {
 };
 
 static void warm_font_fallback(TermRenderer *renderer);
+static struct fcft_font *font_for_attrs(TermRenderer *renderer, uint16_t attrs);
 
 static pixman_color_t rgb_color(uint8_t r, uint8_t g, uint8_t b)
 {
@@ -296,21 +301,8 @@ static void initialize_renderer_palette(TermRenderer *renderer)
     }
 }
 
-TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, const TermRendererConfig *config)
+static void configure_style(TermRenderer *renderer, const TermRendererConfig *config)
 {
-    if (columns == 0 || rows == 0) {
-        return NULL;
-    }
-    if (!fcft_init(FCFT_LOG_COLORIZE_NEVER, false, FCFT_LOG_CLASS_ERROR)) {
-        return NULL;
-    }
-
-    TermRenderer *renderer = calloc(1, sizeof(*renderer));
-    if (renderer == NULL) {
-        return NULL;
-    }
-    unsigned font_size = config != NULL ? config->font_size : 12u;
-    if (font_size < 6u || font_size > 48u) font_size = 12u;
     initialize_renderer_palette(renderer);
     if (config != NULL) {
         memcpy(renderer->default_foreground_rgb, config->foreground, sizeof(renderer->default_foreground_rgb));
@@ -325,29 +317,56 @@ TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, cons
     renderer->minimum_contrast_x10 = config != NULL ? config->minimum_contrast_x10 : 10u;
     renderer->pad_x = config != NULL ? config->padding_x : 0u;
     renderer->pad_y = config != NULL ? config->padding_y : 0u;
+}
+
+TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, const TermRendererConfig *config)
+{
+    if (columns == 0 || rows == 0) {
+        return NULL;
+    }
+    /* All renderers live on the UI thread. fcft owns process-wide locks
+       and one FreeType library; reinitializing it for each zoom loses the
+       previous library and resets locks used by still-live fonts. */
+    static bool fonts_initialized;
+    if (!fonts_initialized) {
+        if (!fcft_init(FCFT_LOG_COLORIZE_NEVER, false, FCFT_LOG_CLASS_ERROR)) return NULL;
+        if (atexit(fcft_fini) != 0) {
+            fcft_fini();
+            return NULL;
+        }
+        fonts_initialized = true;
+    }
+
+    TermRenderer *renderer = calloc(1, sizeof(*renderer));
+    if (renderer == NULL) {
+        return NULL;
+    }
+    configure_style(renderer, config);
+    unsigned font_size = config != NULL ? config->font_size : 12u;
+    if (font_size < 6u || font_size > 48u) font_size = 12u;
+    renderer->font_size = font_size;
+    if (config != NULL) {
+        renderer->font_scale = config->font_scale;
+        memcpy(renderer->font_family, config->font_family, sizeof(renderer->font_family));
+    }
     const char *family = config != NULL && config->font_family[0] != '\0' ? config->font_family : "monospace";
     float scale = config != NULL ? config->font_scale : 0.0f;
     if (scale < 0.5f || scale > 4.0f) scale = 1.0f;
     unsigned raster_size = (unsigned)((float)font_size * scale + 0.5f);
     if (raster_size < 6u) raster_size = 6u;
     if (raster_size > 192u) raster_size = 192u;
-    char font_pattern[192];
-    (void)snprintf(font_pattern, sizeof(font_pattern), "%s:size=%u", family, raster_size);
-    const char *names[] = {font_pattern};
+    (void)snprintf(renderer->font_pattern, sizeof(renderer->font_pattern), "%s:size=%u", family, raster_size);
+    const char *names[] = {renderer->font_pattern};
     renderer->font = fcft_from_name(1, names, NULL);
     if (renderer->font == NULL) {
         free(renderer);
         return NULL;
     }
-    renderer->font_bold = fcft_from_name(1, names, "weight=bold");
-    renderer->font_italic = fcft_from_name(1, names, "slant=italic");
-    renderer->font_bold_italic = fcft_from_name(1, names, "weight=bold:slant=italic");
-    if (renderer->font_bold == NULL) renderer->font_bold = fcft_clone(renderer->font);
-    if (renderer->font_italic == NULL) renderer->font_italic = fcft_clone(renderer->font);
-    if (renderer->font_bold_italic == NULL) renderer->font_bold_italic = fcft_clone(renderer->font_bold);
-    if (renderer->font_bold == NULL || renderer->font_italic == NULL || renderer->font_bold_italic == NULL) {
-        term_renderer_free(renderer);
-        return NULL;
+    if (config == NULL || !config->lazy_fonts) {
+        (void)font_for_attrs(renderer, TERM_ATTR_BOLD);
+        (void)font_for_attrs(renderer, TERM_ATTR_ITALIC);
+        (void)font_for_attrs(renderer, TERM_ATTR_BOLD | TERM_ATTR_ITALIC);
+        warm_font_fallback(renderer);
     }
 
     /* Cell width must come from a half-width ASCII advance, not max_advance:
@@ -364,14 +383,13 @@ TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, cons
     }
     renderer->cell_height = renderer->font->height > 0 ? renderer->font->height : 16;
     renderer->baseline = renderer->font->ascent;
-    warm_font_fallback(renderer);
     renderer->blink_visible = true;
     renderer->columns = columns;
     renderer->rows = rows;
-    renderer->cell_cache = calloc((size_t)columns * rows, sizeof(TermCell));
-    renderer->cursor_cache = calloc(rows, sizeof(uint16_t));
+    renderer->cell_capacity = (size_t)columns * rows;
+    renderer->cell_cache = calloc(renderer->cell_capacity, sizeof(TermCell));
     pixman_region32_init(&renderer->damage);
-    if (renderer->cell_cache == NULL || renderer->cursor_cache == NULL || !allocate_image(renderer)) {
+    if (renderer->cell_cache == NULL || !allocate_image(renderer)) {
         term_renderer_free(renderer);
         return NULL;
     }
@@ -409,6 +427,53 @@ void term_renderer_damage_clear(TermRenderer *renderer)
     pixman_region32_clear(&renderer->damage);
 }
 
+void term_renderer_end_zoom(TermZoomCache *cache)
+{
+    for (unsigned i = 0; i < 2; i++) {
+        term_renderer_free(cache->recent[i]);
+        cache->recent[i] = NULL;
+    }
+}
+
+TermRenderer *term_renderer_prepare_zoom(TermZoomCache *cache, const TermRendererConfig *config)
+{
+    for (unsigned i = 0; i < 2; i++) {
+        TermRenderer *r = cache->recent[i];
+        if (r == NULL || r->font_size != config->font_size ||
+            memcmp(&r->font_scale, &config->font_scale, sizeof(r->font_scale)) != 0 ||
+            strcmp(r->font_family, config->font_family) != 0) continue;
+        cache->recent[i] = cache->recent[1];
+        cache->recent[1] = NULL;
+        configure_style(r, config);
+        return r;
+    }
+    return term_renderer_new_configured(1, 1, config);
+}
+
+void term_renderer_commit_zoom(TermZoomCache *cache, TermRenderer *next, TermRenderer *previous)
+{
+    /* Share one allocation across all sizes, never the old raster keys. */
+    next->tiles = previous->tiles;
+    previous->tiles = NULL;
+    previous->tile_count = previous->tile_next = previous->tile_hint = 0;
+    previous->cache_valid = false;
+    previous->cache_terminal = NULL;
+    if (previous->image != NULL) pixman_image_unref(previous->image);
+    previous->image = NULL;
+    previous->external_pixels = NULL;
+    previous->external_stride = 0;
+    free(previous->pixels);
+    previous->pixels = NULL;
+    /* Don't keep large grids or high-DPI glyph sets around for reversals. */
+    if (previous->cell_capacity > 16384 || previous->cell_height > 64) {
+        term_renderer_free(previous);
+        return;
+    }
+    term_renderer_free(cache->recent[1]);
+    cache->recent[1] = cache->recent[0];
+    cache->recent[0] = previous;
+}
+
 void term_renderer_free(TermRenderer *renderer)
 {
     if (renderer == NULL) {
@@ -428,7 +493,6 @@ void term_renderer_free(TermRenderer *renderer)
     pixman_region32_fini(&renderer->damage);
     free(renderer->pixels);
     free(renderer->cell_cache);
-    free(renderer->cursor_cache);
     free(renderer->tiles);
     free(renderer);
 }
@@ -476,17 +540,24 @@ bool term_renderer_resize(TermRenderer *renderer, uint16_t columns, uint16_t row
     if (renderer == NULL || columns == 0 || rows == 0) {
         return false;
     }
-    TermCell *cells = calloc((size_t)columns * rows, sizeof(TermCell));
-    uint16_t *cursors = calloc(rows, sizeof(uint16_t));
-    if (cells == NULL || cursors == NULL) {
-        free(cells);
-        free(cursors);
-        return false;
+    if (renderer->columns == columns && renderer->rows == rows) {
+        renderer->cache_valid = false;
+        if (renderer->image != NULL &&
+            renderer->width == (int)columns * renderer->cell_width + (int)(2u * renderer->pad_x) &&
+            renderer->height == (int)rows * renderer->cell_height + (int)(2u * renderer->pad_y)) return true;
+        return allocate_image(renderer);
     }
-    free(renderer->cell_cache);
-    free(renderer->cursor_cache);
-    renderer->cell_cache = cells;
-    renderer->cursor_cache = cursors;
+    /* Invalidating forces a complete redraw, so a nearby resize can
+       repack the live grid into the same buffer without copying rows. */
+    size_t count = (size_t)columns * rows;
+    if (count > renderer->cell_capacity || renderer->cell_capacity > count * 2u) {
+        size_t capacity = count + count / 4u;
+        TermCell *cells = calloc(capacity, sizeof(*cells));
+        if (cells == NULL) return false;
+        free(renderer->cell_cache);
+        renderer->cell_cache = cells;
+        renderer->cell_capacity = capacity;
+    }
     renderer->columns = columns;
     renderer->rows = rows;
     renderer->cache_valid = false;
@@ -518,6 +589,12 @@ static void ink_track(TermRenderer *renderer, int surface_y, int height)
 static void damage_add(TermRenderer *renderer, int x, int y, int width, int height)
 {
     if (width <= 0 || height <= 0 || renderer->defer_cell_damage) return;
+    /* The strip and padding were already marked before drawing their
+       buttons and text. Unioning every stroke can allocate a temporary
+       region even when it contributes no pixels. */
+    if (x > INT32_MAX - width || y > INT32_MAX - height) return;
+    pixman_box32_t box = {x, y, x + width, y + height};
+    if (pixman_region32_contains_rectangle(&renderer->damage, &box) == PIXMAN_REGION_IN) return;
     pixman_region32_union_rect(&renderer->damage, &renderer->damage, x, y,
                                (unsigned)width, (unsigned)height);
 }
@@ -565,10 +642,20 @@ static struct fcft_font *font_for_attrs(TermRenderer *renderer, uint16_t attrs)
 {
     bool bold = (attrs & TERM_ATTR_BOLD) != 0;
     bool italic = (attrs & TERM_ATTR_ITALIC) != 0;
-    if (bold && italic) return renderer->font_bold_italic;
-    if (bold) return renderer->font_bold;
-    if (italic) return renderer->font_italic;
-    return renderer->font;
+    if (!bold && !italic) return renderer->font;
+    struct fcft_font **slot = bold && italic ? &renderer->font_bold_italic :
+                              bold ? &renderer->font_bold : &renderer->font_italic;
+    if (*slot == NULL) {
+        const char *names[] = {renderer->font_pattern};
+        const char *style = bold && italic ? "weight=bold:slant=italic" :
+                            bold ? "weight=bold" : "slant=italic";
+        *slot = fcft_from_name(1, names, style);
+        if (*slot == NULL) {
+            struct fcft_font *fallback = bold && italic ? font_for_attrs(renderer, TERM_ATTR_BOLD) : renderer->font;
+            *slot = fcft_clone(fallback);
+        }
+    }
+    return *slot;
 }
 
 static void fill_pattern_line(TermRenderer *renderer, int x, int y, int width, int thickness,
@@ -815,6 +902,17 @@ static void composite_glyph(TermRenderer *renderer, pixman_color_t foreground,
     pixman_image_unref(fg);
 }
 
+/* Only the UI thread accesses these fonts. Borrowed glyphs never survive
+   a cell draw. Reduce entry limits for large HiDPI rasters. */
+static void trim_glyphs(struct fcft_font *font)
+{
+    size_t height = font->height > 0 ? (size_t)font->height : 1u;
+    size_t limit = 4u * 1024u * 1024u / height / height;
+    if (limit > 4096u) limit = 4096u;
+    if (limit < 128u) limit = 128u;
+    fcft_trim_grid_cache(font, limit, limit / 4u);
+}
+
 static void draw_cell_text(TermRenderer *renderer, const TermCellView *view,
                            const TermCell *cell, int x, int y, int cell_pixel_width,
                            pixman_color_t foreground)
@@ -825,6 +923,7 @@ static void draw_cell_text(TermRenderer *renderer, const TermCellView *view,
         return;
     }
     struct fcft_font *font = font_for_attrs(renderer, cell->attrs);
+    if (scalar_count > 1 || scalars[0] >= 128u) trim_glyphs(font);
     if (scalar_count == 1) {
         composite_glyph(renderer, foreground,
                         fcft_rasterize_char_utf32(font, scalars[0], FCFT_SUBPIXEL_DEFAULT), x, y);
@@ -904,7 +1003,14 @@ static struct fcft_text_run *acquire_text_run(TermRenderer *renderer, struct fcf
        labels, chrome, repeated terminal rows) was a recurring allocation and
        HarfBuzz shaping pass. cap run size so a few very long rows cannot
        exhaust memory through the cache. */
-    if (count <= 512u) {
+    size_t pixel_bytes = 0;
+    const size_t slot_budget = 32u * 1024u;
+    for (size_t i = 0; i < run->count && pixel_bytes <= slot_budget; i++) {
+        pixman_image_t *pix = run->glyphs[i]->pix;
+        if (pix != NULL)
+            pixel_bytes += (size_t)pixman_image_get_stride(pix) * (size_t)pixman_image_get_height(pix);
+    }
+    if (count <= 512u && pixel_bytes <= slot_budget) {
         uint32_t *scalars_copy = malloc(count * sizeof(uint32_t));
         if (scalars_copy != NULL) {
             memcpy(scalars_copy, scalars, count * sizeof(uint32_t));
@@ -936,6 +1042,17 @@ static void draw_ascii_text_run(TermRenderer *renderer, const TermCellView *view
     }
     if (count == 0) return;
     struct fcft_font *font = font_for_attrs(renderer, attrs);
+
+    /* Varying log fields rarely repeat. Keep shaping, but reuse individual
+       rasters if HarfBuzz confirmed the same glyphs at the same cells. */
+    if (fcft_simple_grid_run(font, count, scalars)) {
+        for (size_t i = 0; i < count; i++) {
+            int x = (int)(first_column + i) * renderer->cell_width;
+            composite_glyph(renderer, foreground,
+                            fcft_rasterize_char_utf32(font, scalars[i], FCFT_SUBPIXEL_DEFAULT), x, y);
+        }
+        return;
+    }
 
     bool owned = false;
     struct fcft_text_run *run = acquire_text_run(renderer, font, scalars, count, &owned);
@@ -1204,6 +1321,7 @@ void term_renderer_draw_text(TermRenderer *renderer, int x, int y, const char *t
         }
         if (owned) fcft_text_run_destroy(run);
     } else {
+        trim_glyphs(renderer->font);
         for (size_t i = 0; i < count; i++) {
             const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(renderer->font, scalars[i], FCFT_SUBPIXEL_DEFAULT);
             composite_glyph(renderer, foreground, glyph, pen_x, y);
@@ -1253,6 +1371,7 @@ void term_renderer_draw_preedit(TermRenderer *renderer, int x, int y, const char
         }
         fcft_text_run_destroy(run);
     } else {
+        trim_glyphs(renderer->font);
         for (size_t i = 0; i < count; i++) {
             const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(renderer->font, scalars[i], FCFT_SUBPIXEL_DEFAULT);
             composite_glyph(renderer, foreground, glyph, pen_x, y);
@@ -1814,5 +1933,7 @@ void term_renderer_draw_image(TermRenderer *renderer, const uint8_t *rgba, int w
         (uint16_t)dest_width,
         (uint16_t)dest_height);
     damage_add(renderer, dest_x + renderer->origin_x, dest_y + renderer->origin_y, dest_width, dest_height);
+    /* The row cache describes the underlying text, not these pixels. */
+    renderer->overlay_dirty = true;
     pixman_image_unref(source);
 }

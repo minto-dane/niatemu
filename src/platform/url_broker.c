@@ -3,6 +3,7 @@
 
 #include <fcntl.h>
 #include "platform/url_broker.h"
+#include "platform/broker_fds.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -131,7 +132,7 @@ bool url_broker_start(UrlBroker *broker)
     }
     if (child == 0) {
         (void)close(fds[1]);
-        broker_loop(fds[0]);
+        broker_loop(broker_child_channel(fds[0]));
         _exit(0);
     }
     (void)close(fds[0]);

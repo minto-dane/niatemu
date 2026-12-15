@@ -131,6 +131,15 @@ static void *pty_hub_main(void *argument)
     return NULL;
 }
 
+static void close_hub_pipes(PtyHub *hub)
+{
+    for (unsigned i = 0; i < 2; i++) {
+        if (hub->wake_pipe[i] >= 0) close(hub->wake_pipe[i]);
+        if (hub->ack_pipe[i] >= 0) close(hub->ack_pipe[i]);
+        hub->wake_pipe[i] = hub->ack_pipe[i] = -1;
+    }
+}
+
 bool pty_hub_start(PtyHub *hub, PtyHubWake wake, void *wake_userdata)
 {
     for (unsigned index = 0; index < PTY_HUB_MAX_SESSIONS; index++) {
@@ -149,29 +158,21 @@ bool pty_hub_start(PtyHub *hub, PtyHubWake wake, void *wake_userdata)
     hub->wake_userdata = wake_userdata;
     atomic_init(&hub->running, true);
     atomic_init(&hub->deactivate_epoch, 0);
-    #ifdef __linux__
-    if (pipe2(hub->wake_pipe, O_CLOEXEC) != 0 || pipe2(hub->ack_pipe, O_CLOEXEC) != 0) {
+#ifdef __linux__
+    if (pipe2(hub->wake_pipe, O_CLOEXEC) != 0 || pipe2(hub->ack_pipe, O_CLOEXEC) != 0) goto fail;
 #else
-    if (pipe(hub->wake_pipe) != 0 || pipe(hub->ack_pipe) != 0) {
-#endif
+    if (pipe(hub->wake_pipe) != 0 || pipe(hub->ack_pipe) != 0) goto fail;
     (void)fcntl(hub->wake_pipe[0], F_SETFD, FD_CLOEXEC);
     (void)fcntl(hub->wake_pipe[1], F_SETFD, FD_CLOEXEC);
     (void)fcntl(hub->ack_pipe[0], F_SETFD, FD_CLOEXEC);
     (void)fcntl(hub->ack_pipe[1], F_SETFD, FD_CLOEXEC);
-        atomic_store(&hub->running, false);
-        if (hub->wake_pipe[0] >= 0) close(hub->wake_pipe[0]);
-        if (hub->wake_pipe[1] >= 0) close(hub->wake_pipe[1]);
-        return false;
-    }
-    if (pthread_create(&hub->thread, NULL, pty_hub_main, hub) != 0) {
-        atomic_store(&hub->running, false);
-        close(hub->wake_pipe[0]);
-        close(hub->wake_pipe[1]);
-        hub->wake_pipe[0] = -1;
-        hub->wake_pipe[1] = -1;
-        return false;
-    }
+#endif
+    if (pthread_create(&hub->thread, NULL, pty_hub_main, hub) != 0) goto fail;
     return true;
+fail:
+    atomic_store(&hub->running, false);
+    close_hub_pipes(hub);
+    return false;
 }
 
 int pty_hub_attach(PtyHub *hub, int fd)
@@ -260,14 +261,7 @@ void pty_hub_stop(PtyHub *hub)
     atomic_store_explicit(&hub->running, false, memory_order_release);
     wake_hub_thread(hub);
     (void)pthread_join(hub->thread, NULL);
-    if (hub->wake_pipe[0] >= 0) close(hub->wake_pipe[0]);
-    if (hub->wake_pipe[1] >= 0) close(hub->wake_pipe[1]);
-    if (hub->ack_pipe[0] >= 0) close(hub->ack_pipe[0]);
-    if (hub->ack_pipe[1] >= 0) close(hub->ack_pipe[1]);
-    hub->wake_pipe[0] = -1;
-    hub->wake_pipe[1] = -1;
-    hub->ack_pipe[0] = -1;
-    hub->ack_pipe[1] = -1;
+    close_hub_pipes(hub);
 }
 
 size_t pty_hub_write_fd(PtyHub *hub, int fd, const uint8_t *bytes, size_t length)

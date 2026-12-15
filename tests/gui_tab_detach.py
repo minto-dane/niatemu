@@ -123,18 +123,10 @@ try:
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     subprocess.run(["xdotool", "windowactivate", "--sync", new_window], check=False)
     time.sleep(0.3)
-    type_command(new_window, "printf '\\033]0;detach-alive\\007'")
+    type_command(new_window, "kill -0 $! && printf '\\033]0;detach-alive\\007'")
     wait_title(new_window, "detach-alive")
-
-    shell_alive = subprocess.run(["pgrep", "-f", "sleep 9871"],
-                                 stdout=subprocess.DEVNULL, check=False).returncode == 0
-    if not shell_alive:
-        raise AssertionError("shell child process died during migration")
+    type_command(new_window, "kill $!; wait; exit")
 finally:
-    subprocess.run(["pkill", "-f", "sleep 9871"], check=False,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.run(["pkill", "-x", application.name], check=False,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         process.terminate()
         process.wait(timeout=2)

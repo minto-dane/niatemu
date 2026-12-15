@@ -55,7 +55,7 @@ the application icon and desktop entry — no root required. Set
 
 ```sh
 tools/build-deps.sh
-export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig:$PKG_CONFIG_PATH"
+# Use the PKG_CONFIG_PATH and LD_LIBRARY_PATH exports printed by build-deps.sh.
 meson setup build
 meson compile -C build
 meson test -C build --print-errorlogs
@@ -69,7 +69,9 @@ libegl1-mesa-dev libibus-1.0-dev libdbus-1-dev`.
 
 Linux builds enable a seccomp sandbox before untrusted terminal input is accepted. For low-level debugging only, `NIATEMU_DISABLE_SANDBOX=1` disables that protection. See `docs/security.md` for scope and limits.
 
-The GUI requires SDL3, fcft 3.1 or newer, pixman, FreeType, fontconfig, HarfBuzz, utf8proc, and their development headers. `tools/build-deps.sh` builds SDL3 and fcft with grapheme/text-run shaping enabled. It applies the local `patches/fcft-memory-face-loader.patch` so sandboxed runtime font zoom can instantiate fonts through memory-mapped descriptors supplied by the font broker; the patch is local packaging infrastructure, not an upstream contribution. Presentation prefers SDL's software renderer everywhere — XShm on X11 and, on Wayland, the wl_shm window framebuffer supplied by the local `patches/sdl-wayland-shm-framebuffer.patch` (SDL3 upstream only supports EGL presentation there, which would drag in the whole GL stack — llvmpipe cost ~38MB private memory on GPU-less systems). The software path presents at identical memory cost on X11 and Wayland (~22MB total RSS, ~10MB private dirty), falling back to GL only when the shm path is unavailable. For running the locally built GUI, include `.deps/fcft-shaped/lib/x86_64-linux-gnu` and `.deps/sdl3/lib` in `LD_LIBRARY_PATH`.
+The GUI requires SDL3, the patched fcft built by `tools/build-deps.sh`, pixman, FreeType, fontconfig, HarfBuzz, utf8proc, and their development headers. Re-run `tools/build-deps.sh` when upgrading from v0.1.37. `patches/fcft-memory-face-loader.patch` lets sandboxed font zoom load fonts from descriptors supplied by the font broker. `patches/fcft-grid-cache.patch` bounds the font caches and checks shaping before reusing individual glyphs.
+
+Presentation prefers SDL's software renderer — XShm on X11 and, on Wayland, the wl_shm window framebuffer supplied by `patches/sdl-wayland-shm-framebuffer.patch`. This avoids loading a GL stack on GPU-less systems. See [performance measurements](docs/performance.md) for timings and memory usage.
 
 ## Configuration
 

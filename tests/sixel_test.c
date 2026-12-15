@@ -46,7 +46,18 @@ int main(void)
     /* row 7 (index 6) first pixel written after newline */
     size_t last = (size_t)6u * (size_t)width;
     CHECK(rgba[last * 4u + 3u] == 255u);
-    /* transparent hole: row 6 (first newline row start - 1?) rows 1..5 unset at x=1?? actually check a never-written pixel */
+    CHECK(rgba[(last + 1u) * 4u + 3u] == 0);
+    free(rgba);
+
+    /* Jump to the last band without touching any intervening rows. */
+    sixel_decoder_init(&decoder);
+    feed(&decoder, "~");
+    for (unsigned band = 1; band < SIXEL_MAX_HEIGHT / 6u; band++) feed(&decoder, "-");
+    feed(&decoder, "!2~");
+    rgba = sixel_decoder_finish(&decoder, &width, &height);
+    CHECK(rgba != NULL && width == 2 && height == SIXEL_MAX_HEIGHT);
+    CHECK(rgba[3] == 255u && rgba[4 * 20 + 3] == 0);
+    CHECK(rgba[SIXEL_MAX_HEIGHT * 8u - 1u] == 255u);
     free(rgba);
 
     /* repeat counts and carriage return */

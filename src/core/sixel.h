@@ -11,6 +11,7 @@
 
 typedef struct SixelDecoder {
     uint16_t *indices;
+    uint16_t allocated_rows;
     uint8_t palette[SIXEL_MAX_COLORS][3];
     uint16_t width;
     uint16_t height;
