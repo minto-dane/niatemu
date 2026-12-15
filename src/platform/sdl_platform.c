@@ -4042,6 +4042,29 @@ static bool present_frame(Presenter *presenter, TermRenderer *renderer)
     return SDL_RenderPresent(presenter->renderer);
 }
 
+/* bind the renderer's target straight into the SDL window surface memory
+   when the format and geometry allow it (zero-copy direct presentation).
+   returns true when the renderer now owns the direct binding */
+static bool presenter_bind_window_surface(SDL_Window *window, Presenter *presenter, TermRenderer *renderer)
+{
+    SDL_Surface *bind_surface = window != NULL ? SDL_GetWindowSurface(window) : NULL;
+    bool direct = false;
+    if (bind_surface != NULL &&
+        (bind_surface->format == SDL_PIXELFORMAT_ARGB8888 ||
+         bind_surface->format == SDL_PIXELFORMAT_XRGB8888) &&
+        bind_surface->w >= term_renderer_pixel_width(renderer) &&
+        bind_surface->h >= term_renderer_pixel_height(renderer) &&
+        bind_surface->pitch >= term_renderer_pixel_width(renderer) * 4) {
+        direct = term_renderer_set_external_pixels(renderer, bind_surface->pixels,
+                                                   (size_t)bind_surface->pitch);
+    }
+    if (!direct) {
+        (void)term_renderer_set_external_pixels(renderer, NULL, 0);
+    }
+    presenter->direct_surface = direct;
+    return direct;
+}
+
 static bool present(Presenter *presenter, TermRenderer *renderer,
                     TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
                     TerminalTab tabs[PTY_HUB_MAX_SESSIONS], unsigned active_index,
@@ -4059,21 +4082,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
            window surface memory. validated every frame because window resizes
            recreate the surface; a format or size mismatch falls back to the
            private framebuffer plus blit path in present_frame */
-        SDL_Surface *bind_surface = SDL_GetWindowSurface(presenter->window);
-        bool direct = false;
-        if (bind_surface != NULL &&
-            (bind_surface->format == SDL_PIXELFORMAT_ARGB8888 ||
-             bind_surface->format == SDL_PIXELFORMAT_XRGB8888) &&
-            bind_surface->w >= term_renderer_pixel_width(renderer) &&
-            bind_surface->h >= term_renderer_pixel_height(renderer) &&
-            bind_surface->pitch >= term_renderer_pixel_width(renderer) * 4) {
-            direct = term_renderer_set_external_pixels(renderer, bind_surface->pixels,
-                                                       (size_t)bind_surface->pitch);
-        }
-        if (!direct) {
-            (void)term_renderer_set_external_pixels(renderer, NULL, 0);
-        }
-        presenter->direct_surface = direct;
+        (void)presenter_bind_window_surface(presenter->window, presenter, renderer);
     }
     if (ui_config != NULL) ui_chrome_update(ui_config);
     unsigned tab_index = active_tab_index(sessions, active_index);
@@ -4396,7 +4405,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         g_tab_title_cap = compute_tab_title_cap(tabs, avail_cells);
         g_tab_avail_cells = avail_cells;
         unsigned active_tab = active_tab_index(sessions, active_index);
-        g_tab_anim_clock_ms = SDL_GetTicks();
+        uint64_t anim_now = SDL_GetTicks();
         g_tab_anim_in_progress = false;
         unsigned cell_x = 0;
         unsigned ordinal = 0;
@@ -4437,7 +4446,6 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                the hci guidance used for the settings panel) measured
                against the monotonic frame clock */
             float vis_x;
-            uint64_t anim_now = SDL_GetTicks();
             if (!g_tab_anim_valid[index]) {
                 vis_x = (float)target_px;
                 g_tab_anim_valid[index] = true;
@@ -4446,9 +4454,17 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                 if (delta < 0.5f && delta > -0.5f) {
                     vis_x = (float)target_px;
                 } else {
+                    /* dt is measured against the PREVIOUS frame's clock
+                       (g_tab_anim_clock_ms is updated once per present at
+                       the end of the strip pass). it used to be reset to
+                       "now" right before this loop, so dt was always ~1ms
+                       and the exponential approach advanced ~2% per frame:
+                       a reorder kept redrawing for hundreds of frames
+                       instead of settling in ~150ms. clamp to one 60hz
+                       frame's worth so an idle gap cannot teleport the pill */
                     float dt = (float)(anim_now - g_tab_anim_clock_ms);
                     if (dt < 1.0f) dt = 1.0f;
-                    if (dt > 100.0f) dt = 100.0f;
+                    if (dt > 34.0f) dt = 34.0f;
                     /* exponential approach: fraction covered this frame is
                        1 - exp(-dt/tau) with tau ~ 45ms — settles in ~150ms
                        regardless of the frame rate */
@@ -4531,6 +4547,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             term_renderer_draw_text(renderer, fx + cell_width, strip_y + 2, pill_label, CHROME_TAB_TEXT_ACTIVE);
         }
         g_plus_button_cell = cell_x;
+        g_tab_anim_clock_ms = anim_now;
     }
     /* New-tab '+' button immediately after the last tab — the chrome/firefox
        placement users expect — instead of pinned at the far right end. the
@@ -4972,10 +4989,22 @@ static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRender
         ui_config->font_size = old_size;
         return false;
     }
+    /* bind the window surface pixels BEFORE the resize below: without this
+       the fresh renderer allocates a private full-window framebuffer and
+       then the resize allocates another (freeing the first), only for the
+       next present to bind the external pixels and discard the second.
+       repeated zoom cycles churned ~2MiB of full-surface buffers per step
+       through the ASan quarantine. the resize's allocate_image keeps the
+       external binding and only rebuilds the pixman image wrapper */
+    bool previous_direct = presenter->direct_surface;
+    if (presenter->use_window_surface) {
+        (void)presenter_bind_window_surface(window, presenter, replacement);
+    }
     int pixel_width = 0;
     int pixel_height = 0;
     if (!SDL_GetWindowSizeInPixels(window, &pixel_width, &pixel_height) || pixel_width <= 0 || pixel_height <= 0) {
         term_renderer_free(replacement);
+        presenter->direct_surface = previous_direct;
         ui_config->font_size = old_size;
         return false;
     }
@@ -4992,15 +5021,21 @@ static bool apply_font_size(SDL_Window *window, Presenter *presenter, TermRender
     rows = clamp_rows_to_window(rows, cell_h_px, pixel_height);
     if (columns < 4) columns = 4;
     if (columns > MAX_COLUMNS) columns = MAX_COLUMNS;
-    if (rows >= MAX_ROWS) rows = (uint16_t)(MAX_ROWS - 1u);
+    /* the renderer surface reserves two extra rows (tab strip + slack) and
+       its per-frame row arrays are MAX_ROWS entries: never exceed
+       MAX_ROWS - 2 content rows or draw_view rejects the frame as too tall */
+    if (rows > MAX_ROWS - 2u) rows = (uint16_t)(MAX_ROWS - 2u);
     if (!term_renderer_resize(replacement, columns, (uint16_t)(rows + 2u))) {
         term_renderer_free(replacement);
+        presenter->direct_surface = previous_direct;
         ui_config->font_size = old_size;
         return false;
     }
     term_renderer_free(*renderer_slot);
     *renderer_slot = replacement;
-    if (!presenter->use_window_surface) {
+    if (presenter->use_window_surface) {
+        (void)presenter_bind_window_surface(window, presenter, replacement);
+    } else {
         SDL_DestroyTexture(presenter->texture);
         presenter->texture = presenter_create_texture(presenter, replacement);
     }
@@ -5830,6 +5865,8 @@ int niatemu_platform_run(int argc, char **argv)
     if (g_initial_font_size == 0) g_initial_font_size = ui_config.font_size;
     bool running = true;
     uint64_t last_heap_trim_ms = SDL_GetTicks();
+    uint64_t last_present_ms = 0;
+    bool animation_frame_pending = false;
     bool dirty = true;
     uint32_t mouse_buttons = 0;
     bool blink_visible = true;
@@ -6063,7 +6100,27 @@ int niatemu_platform_run(int argc, char **argv)
         }
 #endif
         SDL_Event event;
-        bool have_event = dirty ? SDL_PollEvent(&event) : SDL_WaitEvent(&event);
+        bool have_event;
+        if (!dirty) {
+            have_event = SDL_WaitEvent(&event);
+        } else {
+            have_event = SDL_PollEvent(&event);
+            /* animation frames (settings open/close easing, tab slide,
+               bell flash, notification toast) are generated without any
+               input event. polling immediately and re-rendering spun the
+               main loop at hundreds of frames per second — burning a full
+               core and flooding the compositor during every animation.
+               when the next frame is animation-only, wait for its ~60hz
+               deadline; any real event (input, pty wakeup) still returns
+               from the wait immediately and is handled first. */
+            if (!have_event && animation_frame_pending) {
+                uint64_t now_ms = SDL_GetTicks();
+                uint64_t frame_due_ms = last_present_ms + 16u;
+                if (frame_due_ms > now_ms) {
+                    have_event = SDL_WaitEventTimeout(&event, (int)(frame_due_ms - now_ms));
+                }
+            }
+        }
         do {
             if (!have_event) {
                 break;
@@ -6091,15 +6148,24 @@ int niatemu_platform_run(int argc, char **argv)
                  * visible while the user is typing — blinking must not hide
                  * the position the user is actively editing. resume blink
                  * only after a pause. */
+                bool blink_changed = false;
                 if (SDL_GetTicks() - last_text_input_ms > 700u) {
                     blink_visible = !blink_visible;
+                    blink_changed = true;
                 } else if (!blink_visible) {
                     blink_visible = true;
-                } else {
-                    dirty = false;
+                    blink_changed = true;
                 }
-                term_renderer_set_blink_visible(renderer, blink_visible);
-                dirty = true;
+                if (blink_changed) {
+                    term_renderer_set_blink_visible(renderer, blink_visible);
+                    /* only ask for a frame when the phase flip actually
+                       affects pixels: a steady cursor with no SGR-5 cells
+                       used to wake the compositor and repaint chrome twice
+                       a second forever, even on an idle window */
+                    if (term_renderer_blink_active(renderer)) {
+                        dirty = true;
+                    }
+                }
             } else if (event.type == SDL_EVENT_QUIT) {
                 running = false;
             } else if (event.type == SDL_EVENT_TEXT_INPUT) {
@@ -7657,12 +7723,18 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                 }
                 if (hamburger_menu.active) {
-                    hamburger_menu.hover = hamburger_hit(&hamburger_menu, term_renderer_cell_width(renderer),
-                                                         term_renderer_cell_height(renderer),
-                                                         term_renderer_pixel_width(renderer), content_rows,
-                                                         event.motion.x, event.motion.y,
-                                                         term_renderer_pixel_height(renderer), &ui_config);
-                    dirty = true;
+                    int new_menu_hover = hamburger_hit(&hamburger_menu, term_renderer_cell_width(renderer),
+                                                       term_renderer_cell_height(renderer),
+                                                       term_renderer_pixel_width(renderer), content_rows,
+                                                       event.motion.x, event.motion.y,
+                                                       term_renderer_pixel_height(renderer), &ui_config);
+                    /* overlay frames invalidate the whole grid: only ask
+                       for one when the hit actually changed, not on every
+                       pointer motion event across an open menu */
+                    if (new_menu_hover != hamburger_menu.hover) {
+                        hamburger_menu.hover = new_menu_hover;
+                        dirty = true;
+                    }
                 }
                 if (settings_overlay.active) {
                     /* hover feedback: the row under the cursor is selected
@@ -7710,11 +7782,14 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                 }
                 if (context_menu.active) {
-                    context_menu.hover = context_menu_hit(&context_menu, term_renderer_cell_width(renderer),
-                                                          term_renderer_cell_height(renderer),
-                                                          term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
-                                                          event.motion.x, event.motion.y);
-                    dirty = true;
+                    int new_context_hover = context_menu_hit(&context_menu, term_renderer_cell_width(renderer),
+                                                             term_renderer_cell_height(renderer),
+                                                             term_renderer_pixel_width(renderer), term_renderer_pixel_height(renderer),
+                                                             event.motion.x, event.motion.y);
+                    if (new_context_hover != context_menu.hover) {
+                        context_menu.hover = new_context_hover;
+                        dirty = true;
+                    }
                 }
                 if (scrollbar_dragging) {
                     SplitLayoutRect active_rect = {0};
@@ -8008,7 +8083,7 @@ int niatemu_platform_run(int argc, char **argv)
                     if (columns < 4) columns = 4;
                     if (rows < 1) rows = 1;
                     if (columns > MAX_COLUMNS) columns = MAX_COLUMNS;
-                    if (rows >= MAX_ROWS) rows = (uint16_t)(MAX_ROWS - 1u);
+                    if (rows > MAX_ROWS - 2u) rows = (uint16_t)(MAX_ROWS - 2u);
                     content_columns = columns;
                     content_rows = rows;
                     sync_all_tab_layouts(tabs, sessions, columns, rows);
@@ -8273,9 +8348,11 @@ int niatemu_platform_run(int argc, char **argv)
                 running = false;
             }
             dirty = false;
-            if (settings_overlay.active &&
+            last_present_ms = SDL_GetTicks();
+            bool settings_animating = settings_overlay.active &&
                 (anim_ease_out(g_settings_opened_ms, UI_ANIM_PANEL_MS) < 1.0f ||
-                 (settings_overlay.expanded >= 0 && anim_ease_out(g_popup_opened_ms, UI_ANIM_POPUP_MS) < 1.0f))) {
+                 (settings_overlay.expanded >= 0 && anim_ease_out(g_popup_opened_ms, UI_ANIM_POPUP_MS) < 1.0f));
+            if (settings_animating) {
                 dirty = true;
             }
             if (g_tab_anim_in_progress) {
@@ -8289,6 +8366,11 @@ int niatemu_platform_run(int argc, char **argv)
                 notification_frames--;
                 dirty = true;
             }
+            /* true only when the next dirty frame exists purely because an
+               animation still has frames to produce — lets the loop pace
+               those to display cadence instead of spinning */
+            animation_frame_pending = settings_animating || g_tab_anim_in_progress ||
+                                      bell_flash_frames != 0 || notification_frames != 0;
         }
 
         sessions[active_index].ui = ui;

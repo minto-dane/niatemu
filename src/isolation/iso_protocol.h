@@ -65,6 +65,7 @@ typedef struct IsoHeader {
     uint8_t screen_is_alternate;
     uint32_t scrollback_count;
     uint32_t scrollback_epoch;   /* monotonic push counter — drives history export and eviction tracking in the ui */
+    uint32_t scrollback_start;   /* physical ring slot (mod ISO_SCROLLBACK_ROWS) holding logical line 0 (oldest). the parser appends new lines into the ring instead of shifting the whole region every frame; consumers map logical index i to slot (scrollback_start + i) % ISO_SCROLLBACK_ROWS */
     uint32_t frame_counter;    /* increments once per published frame */
     uint32_t cell_region_off;
     uint32_t string_region_off;
@@ -120,10 +121,10 @@ typedef struct IsoHeader {
     uint8_t _progress_pad[6];
     uint8_t visible_wrapped[32];
     uint8_t scrollback_wrapped[128];
-    uint8_t _reserved[29];
+    uint8_t _reserved[25];
 } IsoHeader;
 
-#define ISO_VERSION 1u
+#define ISO_VERSION 2u /* v2: scrollback region is a ring addressed by header->scrollback_start */
 
 /* control channel opcodes on the socketpair: small fixed-size frames */
 #define ISO_MSG_INPUT 1u    /* ui -> parser: bytes for the pty */

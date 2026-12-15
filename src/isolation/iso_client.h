@@ -103,5 +103,11 @@ size_t iso_view_grapheme(const void *opaque, const TermCell *cell, uint32_t *sca
 /* copy the newest consistent frame into the shadow. returns false when no
    consistent frame was available — keep showing the previous one */
 bool iso_view_refresh(IsoViewState *state);
+/* cell-access refresh: converts fresh frames only while the shadow geometry
+   is unchanged. a geometry-changing frame requires reallocating the shadow
+   family, which would invalidate pointers the renderer is still holding
+   (it keeps cell_at results across further cell_at calls) — so the resize
+   is deferred to the next full refresh at a safe frame boundary */
+bool iso_view_refresh_cell(IsoViewState *state);
 TermCellView iso_view_frame(IsoViewState *state);
 void iso_view_destroy(IsoViewState *state);

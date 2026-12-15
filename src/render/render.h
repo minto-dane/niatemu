@@ -29,6 +29,10 @@ TermRenderer *term_renderer_new_configured(uint16_t columns, uint16_t rows, cons
 void term_renderer_free(TermRenderer *renderer);
 void term_renderer_invalidate(TermRenderer *renderer);
 void term_renderer_set_blink_visible(TermRenderer *renderer, bool visible);
+/* true when the last drawn frame had blinking content (SGR 5 cells or a
+   blinking visible cursor) — callers can skip scheduling a redraw when a
+   blink phase flip would not change any pixel */
+bool term_renderer_blink_active(const TermRenderer *renderer);
 void term_renderer_set_color_state(TermRenderer *renderer, const uint8_t foreground[3],
                                    const uint8_t background[3], const uint8_t cursor[3],
                                    const uint8_t (*palette)[3]);

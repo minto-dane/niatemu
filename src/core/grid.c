@@ -8,6 +8,17 @@ size_t terminal_index(const TermTerminal *terminal, uint16_t row, uint16_t colum
     return (size_t)terminal->screen_order[row] * terminal->max_columns + column;
 }
 
+const TermCell *term_row_cells(const TermTerminal *terminal, uint16_t row, uint16_t *columns_out)
+{
+    if (terminal == NULL || row >= terminal->rows || terminal->screen == NULL) {
+        return NULL;
+    }
+    if (columns_out != NULL) {
+        *columns_out = terminal->columns;
+    }
+    return &terminal->screen[terminal_index(terminal, row, 0)];
+}
+
 TermCell terminal_blank_like(const TermTerminal *terminal)
 {
     TermCell cell = terminal->pen;

@@ -55,6 +55,10 @@ struct TermRenderer {
     bool reverse_video;
     bool blink_visible;
     bool cache_blink_visible;
+    /* whether the last drawn frame contained any blinking cell or a
+       blinking visible cursor — lets the blink timer skip scheduling a
+       frame (and compositor commit) when the phase flip changes nothing */
+    bool blink_cells_present;
     bool overlay_dirty;
     /* damage region in surface pixel coordinates, accumulated by every
        write operation below. the presenter pushes exactly these rects to
@@ -437,6 +441,13 @@ void term_renderer_set_blink_visible(TermRenderer *renderer, bool visible)
     renderer->blink_visible = visible;
 }
 
+bool term_renderer_blink_active(const TermRenderer *renderer)
+{
+    if (renderer == NULL) return false;
+    return renderer->blink_cells_present ||
+           (renderer->cache_valid && renderer->cache_cursor_visible && renderer->cache_cursor_blink);
+}
+
 bool term_renderer_resize(TermRenderer *renderer, uint16_t columns, uint16_t rows)
 {
     if (renderer == NULL || columns == 0 || rows == 0) {
@@ -810,6 +821,7 @@ static void draw_ascii_text_run(TermRenderer *renderer, const TermCellView *view
     size_t count = 0;
     for (uint16_t column = first_column; column < end_column && count < 1024; column++) {
         const TermCell *cell = view->cell_at(view->opaque, row, column, scroll_offset);
+        if (cell == NULL) break;
         cells[count] = cell;
         scalars[count++] = cell->scalar;
     }
@@ -1099,7 +1111,8 @@ static bool same_cell(const TermCell *left, const TermCell *right)
 }
 
 static bool row_is_unchanged(TermRenderer *renderer, const TermCellView *view,
-                             uint16_t row, uint16_t scroll_offset, uint16_t cursor_state, uint16_t columns)
+                             uint16_t row, uint16_t scroll_offset, uint16_t cursor_state, uint16_t columns,
+                             bool *blink_seen)
 {
     if (!renderer->cache_valid) {
         return false;
@@ -1114,6 +1127,7 @@ static bool row_is_unchanged(TermRenderer *renderer, const TermCellView *view,
         if (cell == NULL || !same_cell(cell, &cached[column])) {
             return false;
         }
+        if ((cell->attrs & TERM_ATTR_BLINK) != 0) *blink_seen = true;
     }
     return true;
 }
@@ -1141,6 +1155,7 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
 {
     if (renderer == NULL || view == NULL ||
         view->columns > renderer->columns || view->rows > renderer->rows ||
+        renderer->rows > 1024 ||
         origin_x < 0 || origin_y < 0 ||
         origin_x + (int)view->columns * renderer->cell_width > renderer->width ||
         origin_y + (int)view->rows * renderer->cell_height > renderer->height) {
@@ -1184,13 +1199,12 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
     }
 
     bool changed_rows[1024] = {false};
-    if (renderer->rows > 1024) {
-        return false;
-    }
     uint16_t cursor_states[1024];
+    bool blink_seen = false;
     for (uint16_t row = 0; row < terminal_rows; row++) {
         cursor_states[row] = cursor_visible && cursor.row == row ? (uint16_t)(cursor.column + 1u) : 0u;
-        changed_rows[row] = !row_is_unchanged(renderer, view, row, scroll_offset, cursor_states[row], terminal_columns);
+        changed_rows[row] = !row_is_unchanged(renderer, view, row, scroll_offset, cursor_states[row], terminal_columns,
+                                               &blink_seen);
     }
 
     /* blink-toggle precision: a row's rendered output depends on the blink
@@ -1258,6 +1272,7 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
                  * here would overwrite the right half of the wide glyph */
                 continue;
             }
+            if ((cell->attrs & TERM_ATTR_BLINK) != 0) blink_seen = true;
             int cell_pixel_width = renderer->cell_width * (cell->width == 2 ? 2 : 1);
 
             if (renderer->ligatures && shaped_run_candidate(view, cell) &&
@@ -1273,6 +1288,10 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
                     for (uint16_t part = column; part < end_column; part++) {
                         const TermCell *part_cell = view->cell_at(view->opaque, row, part, scroll_offset);
                         int part_x = (int)part * renderer->cell_width;
+                        if (part_cell == NULL) {
+                            fill_cell(renderer, part_x, y, renderer->cell_width, renderer->cell_height, default_background);
+                            continue;
+                        }
                         pixman_color_t part_foreground = resolve_color(renderer, term_color_unpack(part_cell->foreground), true);
                         pixman_color_t part_background = resolve_color(renderer, term_color_unpack(part_cell->background), false);
                         if ((part_cell->attrs & TERM_ATTR_INVERSE) != 0) {
@@ -1291,6 +1310,7 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
                     draw_ascii_text_run(renderer, view, row, column, end_column, scroll_offset, y, run_foreground);
                     for (uint16_t part = column; part < end_column; part++) {
                         const TermCell *part_cell = view->cell_at(view->opaque, row, part, scroll_offset);
+                        if (part_cell == NULL) continue; /* background already filled above */
                         int part_x = (int)part * renderer->cell_width;
                         pixman_color_t part_foreground = resolve_color(renderer, term_color_unpack(part_cell->foreground), true);
                         if ((part_cell->attrs & TERM_ATTR_INVERSE) != 0) {
@@ -1378,6 +1398,7 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
     renderer->cache_origin_x = origin_x;
     renderer->cache_origin_y = origin_y;
     renderer->cache_blink_visible = renderer->blink_visible;
+    renderer->blink_cells_present = blink_seen;
 
     int cursor_x = (int)cursor.column * renderer->cell_width;
     int cursor_y = (int)cursor.row * renderer->cell_height;

@@ -456,16 +456,23 @@ static bool iso_frame_snapshot(const IsoHeader *header, IsoFrameSnapshot *out)
     return false;
 }
 
-bool iso_view_refresh(IsoViewState *state)
+static bool iso_view_refresh_impl(IsoViewState *state, bool allow_resize)
 {
     const IsoHeader *header = iso_client_header(state->client);
     if (header == NULL || header->magic != ISO_MAGIC) return false;
     /* counter gate: frame conversion is the dominant cost of any render
        pass and callers arrive once per cell — skip unless the parser
        published. a torn read of the counter is benign: a spurious refresh
-       costs one frame copy, a missed one is corrected by the next call */
+       costs one frame copy, a missed one is corrected by the next call.
+       the fast path (nothing published) reads only the counter and the
+       cached shadow: no fence is needed because no frame data is read.
+       the fence belongs on the slow path, before trusting the snapshot —
+       callers arrive once per cell, so an unconditional barrier here cost
+       tens of thousands of mfences per rendered frame */
     uint32_t published = header->frame_counter;
+    if (state->refreshed_frame == published && state->shadow != NULL) return true;
     __sync_synchronize();
+    published = header->frame_counter;
     if (state->refreshed_frame == published && state->shadow != NULL) return true;
 
     /* one consistent generation for geometry + damage + counter */
@@ -477,6 +484,15 @@ bool iso_view_refresh(IsoViewState *state)
     size_t have = (size_t)state->columns * state->rows;
     bool geometry_changed = needed != have || state->shadow == NULL ||
                             state->raw == NULL || state->scratch == NULL;
+    if (geometry_changed && !allow_resize) {
+        /* called from a per-cell accessor while the renderer holds cell
+           pointers into the current shadow: reallocating here frees memory
+           the renderer still reads (the font-zoom use-after-free ASan
+           caught). keep showing the previous frame; the next full refresh
+           (term_columns/rows/cursor at the start of the following draw)
+           applies the resize between frames */
+        return false;
+    }
     if (geometry_changed) {
         /* resize the shadow family to match the parser's geometry —
            resize protocol is capped by the fixed segment size, so this
@@ -577,6 +593,16 @@ bool iso_view_refresh(IsoViewState *state)
     state->has_frame = true;
     state->force_full = false;
     return true;
+}
+
+bool iso_view_refresh(IsoViewState *state)
+{
+    return iso_view_refresh_impl(state, true);
+}
+
+bool iso_view_refresh_cell(IsoViewState *state)
+{
+    return iso_view_refresh_impl(state, false);
 }
 
 TermCellView iso_view_frame(IsoViewState *state)

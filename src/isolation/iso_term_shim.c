@@ -44,6 +44,13 @@ typedef struct IsoInputBridge {
     IsoClient *client;
     void *shim;       /* IsoShimTerminal — demux casts it back */
     bool registered;  /* live in the global multiplexer set */
+    /* mux-thread references: the multiplexer snapshots bridges under
+       g_mux_lock and keeps using them (and their fds) across poll and
+       event processing. unregister waits for refs to drop before the
+       owner closes the fds and frees the bridge — without this, closing
+       a tab/pane while the mux was polling that bridge freed the struct
+       under the mux thread (ASan use-after-free in iso_mux_main). */
+    int refs;
 } IsoInputBridge;
 static bool iso_input_bridge_start(IsoInputBridge *bridge, IsoClient *client, void *shim);
 static void iso_mux_unregister(IsoInputBridge *bridge);
@@ -86,6 +93,13 @@ typedef struct IsoShimTerminal {
        constraint, not a coincidence */
     TermCell scrollback_line[ISO_LAYOUT_COLUMNS];
     int scrollback_line_index;
+    /* cache validation metadata: the logical index alone is not enough —
+       the wire ring may overwrite the same logical row after new output
+       (epoch changes) or the conversion width may change on resize */
+    uint32_t scrollback_line_epoch;
+    uint32_t scrollback_line_slot;
+    uint32_t scrollback_line_frame;
+    uint16_t scrollback_line_columns;
 } IsoShimTerminal;
 
 static IsoShimTerminal *iso_shim(TermTerminal *terminal)
@@ -369,7 +383,12 @@ const TermCell *term_view_cell_at(const TermTerminal *terminal, uint16_t row, ui
 {
     if (terminal == NULL) return NULL;
     IsoShimTerminal *shim = ISO_CACHE(terminal);
-    iso_refresh_if_needed(shim);
+    /* per-cell path: must never reallocate the shadow family under the
+       caller — renderers hold earlier cell_at pointers while issuing more
+       cell_at calls. geometry changes are applied by the full refresh in
+       the top-level accessors (term_columns/rows/cursor/...) before the
+       next draw pass starts */
+    (void)iso_view_refresh_cell(&shim->view);
     if (scroll_offset != 0) {
         /* mirror termcore semantics exactly: the view window slides up
            into the scrollback ring by scroll_offset lines */
@@ -391,6 +410,16 @@ const TermCell *term_cell_at(const TermTerminal *terminal, uint16_t row, uint16_
     return term_view_cell_at(terminal, row, column, 0);
 }
 
+const TermCell *term_row_cells(const TermTerminal *terminal, uint16_t row, uint16_t *columns_out)
+{
+    if (terminal == NULL) return NULL;
+    IsoShimTerminal *shim = ISO_CACHE(terminal);
+    (void)iso_refresh_if_needed(shim);
+    if (row >= shim->view.rows || shim->view.shadow == NULL || shim->view.columns == 0) return NULL;
+    if (columns_out != NULL) *columns_out = shim->view.columns;
+    return &shim->view.shadow[(size_t)row * shim->view.columns];
+}
+
 /* resolve one scrollback cell's iso record: the line cache is contiguous
    with the ring row it was converted from */
 static const IsoCell *iso_shim_scrollback_iso(IsoShimTerminal *shim, const TermCell *cell)
@@ -400,7 +429,7 @@ static const IsoCell *iso_shim_scrollback_iso(IsoShimTerminal *shim, const TermC
     if (shim->client.base == NULL || shim->client.base == MAP_FAILED) return NULL;
     size_t column = (size_t)(cell - shim->scrollback_line);
     const IsoCell *row = (const IsoCell *)(shim->client.base + ISO_SCROLLBACK_OFF)
-        + (size_t)shim->scrollback_line_index * ISO_LAYOUT_COLUMNS;
+        + (size_t)shim->scrollback_line_slot * ISO_LAYOUT_COLUMNS;
     return &row[column];
 }
 
@@ -604,27 +633,51 @@ const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t l
     const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)&shim->client);
     if (header == NULL || header->magic != ISO_MAGIC) return NULL;
     if (line_index >= header->scrollback_count || line_index >= ISO_SCROLLBACK_ROWS) return NULL;
-    if ((int)line_index != shim->scrollback_line_index) {
+    /* the wire scrollback region is a ring: logical index 0 (oldest) sits
+       at header->scrollback_start, incrementing modulo the ring capacity */
+    uint32_t ring_start = header->scrollback_start % ISO_SCROLLBACK_ROWS;
+    uint32_t slot = (ring_start + line_index) % ISO_SCROLLBACK_ROWS;
+    /* convert only the live terminal width: the wire stride is the fixed
+       layout cap (512), but an 80-column session reads the first 80 cells —
+       converting all 512 per scrollback line made search, selection copy
+       and scrollback paging ~6x more expensive under ASan than needed. the
+       tail is cleared so stale cells from a previously cached wider line
+       can never leak through. */
+    uint16_t live_columns = header->columns < ISO_LAYOUT_COLUMNS
+        ? header->columns : (uint16_t)ISO_LAYOUT_COLUMNS;
+    if ((int)line_index != shim->scrollback_line_index ||
+        shim->scrollback_line_epoch != header->scrollback_epoch ||
+        shim->scrollback_line_frame != header->frame_counter ||
+        shim->scrollback_line_slot != slot ||
+        shim->scrollback_line_columns != live_columns) {
         /* convert the whole line in one pass — reads are direct from the
            shared segment. tearing can produce transient wrong glyphs but
            never memory-unsafe access: bounds are layout constants */
         IsoClient *client = (IsoClient *)(void *)(uintptr_t)(const void *)&shim->client;
         if (client->base == NULL || client->base == MAP_FAILED) return NULL;
         const IsoCell *source = (const IsoCell *)(void *)(uintptr_t)(const void *)(client->base + ISO_SCROLLBACK_OFF)
-            + (size_t)line_index * ISO_LAYOUT_COLUMNS;
-        for (uint16_t index = 0; index < ISO_LAYOUT_COLUMNS; index++) {
+            + (size_t)slot * ISO_LAYOUT_COLUMNS;
+        for (uint16_t index = 0; index < live_columns; index++) {
             TermCell *out = &shim->scrollback_line[index];
             const IsoCell *in = &source[index];
             out->scalar = in->scalar;
             out->width = in->width;
             out->continuation = in->continuation != 0;
-            out->drawn = in->scalar != 0;
+            out->drawn = in->scalar != 0 || in->grapheme_off != 0u;
             out->attrs = in->attrs;
             out->hyperlink = 0;
             out->foreground = in->foreground;
             out->background = in->background;
         }
+        if (live_columns < ISO_LAYOUT_COLUMNS) {
+            memset(&shim->scrollback_line[live_columns], 0,
+                   (size_t)(ISO_LAYOUT_COLUMNS - live_columns) * sizeof(TermCell));
+        }
         shim->scrollback_line_index = (int)line_index;
+        shim->scrollback_line_epoch = header->scrollback_epoch;
+        shim->scrollback_line_frame = header->frame_counter;
+        shim->scrollback_line_slot = slot;
+        shim->scrollback_line_columns = live_columns;
     }
     return &shim->scrollback_line[column];
 }
@@ -932,7 +985,17 @@ void term_set_color_scheme_dark(TermTerminal *terminal, bool dark)
     (void)terminal; (void)dark;
 }
 
-bool term_synchronized_output(const TermTerminal *terminal) { (void)terminal; return false; }
+bool term_synchronized_output(const TermTerminal *terminal)
+{
+    /* DEC private mode 2026 is published in the header modes replica; the
+       UI suppresses present() while it is set so an application's update
+       transaction lands atomically instead of flashing intermediate frames.
+       this used to be stubbed to false — iso builds tore/ flickered under
+       every neovim/vim/tmux style synchronized repaint */
+    if (terminal == NULL) return false;
+    const IsoHeader *header = iso_client_header((IsoClient *)(void *)(uintptr_t)(const void *)(&((const IsoShimTerminal *)terminal)->client));
+    return header != NULL && (((TermMode)header->modes) & TERM_MODE_SYNCHRONIZED_OUTPUT) != 0;
+}
 
 static uint8_t iso_key_field(const TermTerminal *terminal, unsigned category, int which)
 {
@@ -1108,6 +1171,7 @@ bool term_validate_invariants(const TermTerminal *terminal)
 
 #define ISO_MUX_MAX 64
 static pthread_mutex_t g_mux_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_mux_released = PTHREAD_COND_INITIALIZER;
 static IsoInputBridge *g_mux_bridges[ISO_MUX_MAX];
 static int g_mux_count = 0;
 static int g_mux_pipe[2] = {-1, -1};
@@ -1194,16 +1258,31 @@ static void iso_mux_control_message(IsoInputBridge *bridge, const uint8_t *packe
     if (attached_fd >= 0) close(attached_fd);
 }
 
+static void iso_mux_release_snapshot(IsoInputBridge **snapshot, int count)
+{
+    pthread_mutex_lock(&g_mux_lock);
+    for (int i = 0; i < count; i++) {
+        if (snapshot[i]->refs > 0) snapshot[i]->refs--;
+    }
+    pthread_cond_broadcast(&g_mux_released);
+    pthread_mutex_unlock(&g_mux_lock);
+}
+
 static void *iso_mux_main(void *opaque)
 {
     (void)opaque;
     uint8_t buffer[1024];
     for (;;) {
-        /* snapshot the bridge set */
+        /* snapshot the bridge set and pin every bridge with a reference:
+           owners may unregister concurrently and wait for refs to drain
+           before closing fds and freeing the struct */
         pthread_mutex_lock(&g_mux_lock);
         int count = g_mux_count;
         IsoInputBridge *snapshot[ISO_MUX_MAX];
-        for (int i = 0; i < count; i++) snapshot[i] = g_mux_bridges[i];
+        for (int i = 0; i < count; i++) {
+            snapshot[i] = g_mux_bridges[i];
+            snapshot[i]->refs++;
+        }
         pthread_mutex_unlock(&g_mux_lock);
 
         struct pollfd fds[1 + ISO_MUX_MAX * 2];
@@ -1223,13 +1302,21 @@ static void *iso_mux_main(void *opaque)
         }
         int ready = poll(fds, (nfds_t)n, -1);
         if (ready < 0) {
-            if (errno == EINTR) continue;
+            int saved_errno = errno;
+            iso_mux_release_snapshot(snapshot, count);
+            if (saved_errno != EINTR) {
+                /* transient poll failure (e.g. fd exhausted): back off
+                   briefly rather than spinning at 100% cpu */
+                struct timespec delay = {.tv_sec = 0, .tv_nsec = 10000000L};
+                nanosleep(&delay, NULL);
+            }
             continue;
         }
         if ((fds[0].revents & POLLIN) != 0) {
             uint8_t drain[64];
             ssize_t drained = read(g_mux_pipe[0], drain, sizeof(drain));
             (void)drained;
+            iso_mux_release_snapshot(snapshot, count);
             continue; /* rebuild the set */
         }
         int index = 1;
@@ -1268,6 +1355,7 @@ static void *iso_mux_main(void *opaque)
                 }
             }
         }
+        iso_mux_release_snapshot(snapshot, count);
     }
     return NULL;
 }
@@ -1311,7 +1399,14 @@ static void iso_mux_unregister(IsoInputBridge *bridge)
         }
     }
     pthread_mutex_unlock(&g_mux_lock);
+    /* wake the mux out of poll so it drops its snapshot references, then
+       wait until it is no longer touching this bridge or its fds */
     iso_mux_signal();
+    pthread_mutex_lock(&g_mux_lock);
+    while (bridge->refs > 0) {
+        pthread_cond_wait(&g_mux_released, &g_mux_lock);
+    }
+    pthread_mutex_unlock(&g_mux_lock);
 }
 
 static bool iso_input_bridge_start(IsoInputBridge *bridge, IsoClient *client, void *shim)
@@ -1323,6 +1418,7 @@ static bool iso_input_bridge_start(IsoInputBridge *bridge, IsoClient *client, vo
     bridge->client = client;
     bridge->shim = shim;
     bridge->registered = false;
+    bridge->refs = 0;
     if (!iso_mux_register(bridge)) {
         close(pair[0]);
         close(pair[1]);

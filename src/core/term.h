@@ -184,6 +184,12 @@ uint16_t term_rows(const TermTerminal *terminal);
 TermCellPoint term_cursor(const TermTerminal *terminal);
 bool term_wrap_pending(const TermTerminal *terminal);
 const TermCell *term_cell_at(const TermTerminal *terminal, uint16_t row, uint16_t column);
+/* contiguous visible row cells: returns a pointer to column 0 of the row and
+   its width through columns_out (NULL when row is out of range). lets bulk
+   consumers (the isolation parser's frame publisher) iterate a row without a
+   per-cell API call and index computation — a large win when the core is
+   compiled with Fil-C instrumentation */
+const TermCell *term_row_cells(const TermTerminal *terminal, uint16_t row, uint16_t *columns_out);
 const char *term_cell_hyperlink(const TermTerminal *terminal, const TermCell *cell);
 size_t term_cell_grapheme(const TermTerminal *terminal, const TermCell *cell, uint32_t *scalars_out, size_t capacity);
 uint32_t term_take_events(TermTerminal *terminal);

@@ -1,0 +1,26 @@
+diff -ruN a/src/video/x11/SDL_x11xinput2.c b/src/video/x11/SDL_x11xinput2.c
+--- a/src/video/x11/SDL_x11xinput2.c	2026-12-15 00:38:03.466435790 -0500
++++ b/src/video/x11/SDL_x11xinput2.c	2026-12-15 00:38:03.470435763 -0500
+@@ -679,6 +679,22 @@
+             // Otherwise assume a regular mouse
+             SDL_WindowData *windowdata = X11_FindWindow(videodata, xev->event);
+             int x_ticks = 0, y_ticks = 0;
++            bool is_wheel = X11_IsWheelEvent(button, &x_ticks, &y_ticks);
++
++            /* XInput2 selected on XIAllDevices delivers both a slave and a
++             * master event for the same physical input. regular buttons keep
++             * only the master copy: forwarding both doubled every click into
++             * two SDL_EVENT_MOUSE_BUTTON_DOWN/UP pairs (a single click on a
++             * "+ new tab" button created two tabs). wheel events keep the
++             * slave copy; the master wheel copy is dropped below since coarse
++             * wheel events are stateless and cannot be deduplicated. */
++            if (is_wheel) {
++                if (xev->deviceid != xev->sourceid) {
++                    break;
++                }
++            } else if (xev->deviceid != videodata->xinput_master_pointer_device) {
++                break;
++            }
+ 
+             if (xev->deviceid != videodata->xinput_master_pointer_device) {
+                 /* Ignore slave button events on non-focused windows, as they can arrive before FocusIn events,

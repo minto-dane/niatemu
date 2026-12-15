@@ -255,7 +255,14 @@ int main(void)
     CHECK(shadow_at(&view, 1, 0)->scalar == 'Z');
 
     /* frame 9: geometry change (4x3 -> 3x2) reallocates the shadow
-       family and reconverts fully under the new shape */
+       family and reconverts fully under the new shape. the per-cell
+       refresh path must refuse the resize: renderers hold cell pointers
+       into the current shadow across cell_at calls, and reallocating under
+       them is the use-after-free ASan caught during font zoom. the shadow
+       pointer, geometry and contents stay intact until a full refresh runs
+       at the next frame boundary */
+    const TermCell *cell_before = shadow_at(&view, 0, 0);
+    CHECK(cell_before != NULL && cell_before->scalar == 'S');
     publish_begin(&seg, 9, 0, 2);
     grapheme_off = seg_intern(&seg, "e\xcc\x81", 3);
     seg.header->columns = 3;
@@ -266,6 +273,10 @@ int main(void)
     seg_zero_cell(&seg, 1, 1);
     seg_zero_cell(&seg, 1, 2);
     publish_end(&seg);
+    CHECK(!iso_view_refresh_cell(&view));
+    CHECK(shadow_at(&view, 0, 0) == cell_before);
+    CHECK(cell_before->scalar == 'S');
+    CHECK(view.columns == 4 && view.rows == 3);
     CHECK(iso_view_refresh(&view));
     CHECK(view.columns == 3 && view.rows == 2);
     CHECK(shadow_at(&view, 0, 0)->scalar == 'N');

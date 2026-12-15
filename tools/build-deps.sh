@@ -34,6 +34,11 @@ if ! grep -q Wayland_CreateWindowFramebuffer "$SRC/SDL3-3.4.22/src/video/wayland
     # megabytes and performs runtime file IO that crashes under seccomp
     patch -p1 -d "$SRC/SDL3-3.4.22" < "$ROOT/patches/sdl-libdecor-no-gtk.patch"
 fi
+if ! grep -q "regular buttons keep" "$SRC/SDL3-3.4.22/src/video/x11/SDL_x11xinput2.c" 2>/dev/null; then
+    # XInput2 on XIAllDevices delivers slave+master copies of one click;
+    # SDL 3.4.22 forwards both, doubling every mouse button event on X11
+    patch -p1 -d "$SRC/SDL3-3.4.22" < "$ROOT/patches/sdl-x11-xinput2-button-dedup.patch"
+fi
 # a build dir configured against a different source tree (e.g. moved
 # checkouts) poisons cmake permanently; drop it so re-runs are idempotent
 if [ -f "$DEPS/sdl3-build/CMakeCache.txt" ] && \
