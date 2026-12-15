@@ -1,6 +1,54 @@
 # Performance
 
-## Comparison with v0.1.37
+## v0.1.38: multilingual logs, interaction and resize
+
+The following incremental comparisons use `fe63a4c` as the baseline.
+That commit already includes the earlier gains over v0.1.37 documented
+below. Results are local x86-64 GCC ASan+UBSan medians, three runs per
+build in alternating order. They are not end-to-end speedup guarantees.
+
+Compile the same `tools/bench_core.c` with `gcc -O3 -fsanitize=address,undefined`
+against each core, using the options below with `detect_leaks=1`. Run
+`bench-core N MODE` with one million rows for the two ASCII modes and
+100,000 for the others. Wall throughput in MiB/s:
+
+| Mode | fe63a4c | v0.1.38 |
+|---|---:|---:|
+| ascii (repeated) | 1862.4 | 1912.9 |
+| varying (numbered ASCII) | 154.7 | 161.5 |
+| japanese | 12.7 | 200.2 |
+| korean | 12.7 | 157.6 |
+| arabic | 10.5 | 175.8 |
+| hindi | 11.8 | 159.2 |
+| colored | 11.7 | 35.1 |
+
+Small ASCII differences are within run-to-run variability. The four
+numbered language samples vary a counter before a fixed UTF-8 suffix;
+the colored case also varies a full-width digit after SGR sequences.
+The core checks actual wrapping before copying a template. It batches
+complete scalars by width and grapheme boundaries, without language
+selection. Split UTF-8, combining sequences and writes over wide pairs
+can fall back to the scalar parser.
+
+On private Xvfb with Openbox, XTest sent the next key as soon as the
+previous response was visible. A raw PTY reader changed a colored strip
+for each key. From key injection to the matching pixels in XGetImage,
+the median of three 30-key run medians fell from **16.85 to 8.36 ms**
+(first key excluded). This measures sustained input, not a physical
+display or an isolated first keystroke. Local edits, IME updates and
+wheel input can advance one presentation to an 8.33 ms deadline. Bulk
+output keeps its 16.67 ms budget. Preedit uses the bounded shaped-run
+cache and candidate buffers truncate at UTF-8 boundaries.
+
+With both screens allocated, 10,000 identical multilingual lines and
+1,024 history slots, 50 cycles of 80×24 → 512×256 → 80×24 took
+**1.673 → 0.434 CPU seconds**. ASan live allocations after the last
+shrink were **6,541,300 → 911,884 bytes** in the core probe, not GUI
+RSS. Reflow borrows source rows, transfers unchanged history storage
+and builds both grids at the requested size instead of retaining peak
+dimensions.
+
+## Earlier comparison: v0.1.37 to fe63a4c
 
 Measurements below are medians of three alternating old/new runs on Debian
 13, x86-64. Both builds used GCC with ASan and UBSan, the same sanitizer

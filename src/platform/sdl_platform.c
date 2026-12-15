@@ -67,11 +67,10 @@ static uint16_t cfg_initial_rows = 24u;
 #endif
 
 #define MAX_SELECTION_COPY_BYTES (1024u * 1024u)
-/* display cadence for coalesced rendering: every dirty frame (input, pty
-   output, drag motion, animation) shares one 60 Hz deadline driven by the
-   nanosecond monotonic clock, so bursts of mouse/scroll events are merged
-   into evenly spaced frames instead of rendering once per event */
+/* Bulk output and animation coalesce at 60 Hz. A local edit or wheel
+   event may bring the next frame forward, without a periodic idle timer. */
 #define FRAME_INTERVAL_NS 16666667ull
+#define INPUT_INTERVAL_NS 8333334ull
 
 #define IME_MAX_CANDIDATES 12u
 #define IME_CANDIDATE_CAPACITY 128u
@@ -5948,6 +5947,9 @@ int niatemu_platform_run(int argc, char **argv)
     bool running = true;
     uint64_t last_heap_trim_ms = SDL_GetTicks();
     uint64_t last_present_ns = 0;
+    uint64_t frame_interval_ns = FRAME_INTERVAL_NS;
+    SDL_Rect last_input_area = {0};
+    int last_input_x = -1;
     bool dirty = true;
     uint32_t mouse_buttons = 0;
     bool blink_visible = true;
@@ -6222,15 +6224,9 @@ int niatemu_platform_run(int argc, char **argv)
             have_event = cache_wait_ms < 0 ? SDL_WaitEvent(&event)
                                           : SDL_WaitEventTimeout(&event, cache_wait_ms);
         } else if (last_present_ns != 0) {
-            /* coalesce every dirty frame — input bursts, pty output and
-               animation frames alike — onto the 60 Hz deadline. events that
-               wake the wait early are still processed immediately; only the
-               present is deferred, which keeps input latency low while
-               preventing >60 Hz redraw/copy storms (the old code only paced
-               animation-only frames, so continuous output or fast mouse
-               motion rendered once per event and pegged a core) */
+            /* Handle incoming events immediately; coalesce presentation. */
             uint64_t now_ns = SDL_GetTicksNS();
-            uint64_t due_ns = last_present_ns + FRAME_INTERVAL_NS;
+            uint64_t due_ns = last_present_ns + frame_interval_ns;
             if (now_ns < due_ns) {
                 uint64_t remaining_ns = due_ns - now_ns;
                 Sint32 wait_ms = (Sint32)(remaining_ns / 1000000ull);
@@ -6272,6 +6268,18 @@ int niatemu_platform_run(int argc, char **argv)
                     event.wheel.mouse_y *= g_font_scale;
                 }
             }
+            if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_TEXT_INPUT ||
+                event.type == SDL_EVENT_TEXT_EDITING || event.type == SDL_EVENT_TEXT_EDITING_CANDIDATES) {
+                frame_interval_ns = INPUT_INTERVAL_NS;
+                last_text_input_ms = SDL_GetTicks();
+                if (!blink_visible) {
+                    blink_visible = true;
+                    term_renderer_set_blink_visible(renderer, true);
+                    dirty = true;
+                }
+            } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                frame_interval_ns = INPUT_INTERVAL_NS;
+            }
             if (event.type == blink_event_type && blink_event_type != 0) {
                 /* standard terminal behavior: the cursor stays solidly
                  * visible while the user is typing — blinking must not hide
@@ -6298,7 +6306,6 @@ int niatemu_platform_run(int argc, char **argv)
             } else if (event.type == SDL_EVENT_QUIT) {
                 running = false;
             } else if (event.type == SDL_EVENT_TEXT_INPUT) {
-                last_text_input_ms = SDL_GetTicks();
                 if (tab_rename.active) {
                     size_t input_length = strlen(event.text.text);
                     if (tab_rename.length + input_length < sizeof(tab_rename.buffer) - 1u) {
@@ -6308,6 +6315,7 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                     dirty = true;
                 } else if (search.active) {
+                    dirty = true;
                     size_t input_length = strlen(event.text.text);
                     if (search.query_length + input_length < sizeof(search.query)) {
                         memcpy(search.query + search.query_length, event.text.text, input_length);
@@ -6316,6 +6324,9 @@ int niatemu_platform_run(int argc, char **argv)
                         update_search(terminal, &search, &scroll_offset);
                     }
                 } else {
+                    /* Ordinary text is echoed by the PTY. Presenting the
+                       unchanged grid now would delay that echo a frame. */
+                    if (ime.active || ime.candidate_count != 0) dirty = true;
                     ime.active = false;
                     ime.text[0] = '\0';
                     ime.candidate_count = 0;
@@ -6324,13 +6335,9 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                     ime_key_suppresses_text = false;
                 }
-                dirty = true;
             } else if (event.type == SDL_EVENT_TEXT_EDITING) {
                 const char *editing = event.edit.text != NULL ? event.edit.text : "";
-                size_t length = strlen(editing);
-                if (length >= sizeof(ime.text)) length = sizeof(ime.text) - 1u;
-                memcpy(ime.text, editing, length);
-                ime.text[length] = '\0';
+                size_t length = SDL_utf8strlcpy(ime.text, editing, sizeof(ime.text));
                 ime.start = event.edit.start;
                 ime.length = event.edit.length;
                 ime.active = length != 0;
@@ -6347,10 +6354,7 @@ int niatemu_platform_run(int argc, char **argv)
                 for (int i = 0; i < count; i++) {
                     const char *candidate = event.edit_candidates.candidates != NULL ? event.edit_candidates.candidates[i] : NULL;
                     if (candidate == NULL) candidate = "";
-                    size_t candidate_length = strlen(candidate);
-                    if (candidate_length >= IME_CANDIDATE_CAPACITY) candidate_length = IME_CANDIDATE_CAPACITY - 1u;
-                    memcpy(ime.candidates[i], candidate, candidate_length);
-                    ime.candidates[i][candidate_length] = '\0';
+                    (void)SDL_utf8strlcpy(ime.candidates[i], candidate, IME_CANDIDATE_CAPACITY);
                 }
                 ime.candidate_count = (size_t)count;
                 ime.selected_candidate = event.edit_candidates.selected_candidate;
@@ -6367,7 +6371,6 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                 }
             } else if (event.type == SDL_EVENT_KEY_DOWN) {
-                last_text_input_ms = SDL_GetTicks();
                 ime_key_suppresses_text = false;
                 if (hamburger_menu.active && event.key.key == SDLK_ESCAPE) {
                     hamburger_menu.active = false;
@@ -8188,12 +8191,14 @@ int niatemu_platform_run(int argc, char **argv)
                 term_renderer_invalidate(renderer);
                 dirty = true;
             } else if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+                last_input_x = -1;
                 window_focused = true;
                 if ((term_modes(terminal) & TERM_MODE_FOCUS_EVENTS) != 0) write_bytes(&pty, "\x1b[I", 3);
             } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
                 window_focused = false;
                 if ((term_modes(terminal) & TERM_MODE_FOCUS_EVENTS) != 0) write_bytes(&pty, "\x1b[O", 3);
             } else if (event.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED) {
+                last_input_x = -1;
                 float new_scale = measure_window_scale(window);
                 /* scales are quantized to small rational steps by the
                    compositor — an epsilon comparison is the correct
@@ -8477,7 +8482,7 @@ int niatemu_platform_run(int argc, char **argv)
         }
         bool frame_due = true;
         if (dirty && last_present_ns != 0) {
-            uint64_t due_ns = last_present_ns + FRAME_INTERVAL_NS;
+            uint64_t due_ns = last_present_ns + frame_interval_ns;
             if (SDL_GetTicksNS() < due_ns) frame_due = false;
         }
         if (dirty && frame_due) {
@@ -8491,7 +8496,11 @@ int niatemu_platform_run(int argc, char **argv)
                 .w = term_renderer_pixel_width(renderer),
                 .h = term_renderer_cell_height(renderer),
             };
-            (void)SDL_SetTextInputArea(window, &input_area, cursor_x);
+            if ((cursor_x != last_input_x || !SDL_RectsEqual(&last_input_area, &input_area)) &&
+                SDL_SetTextInputArea(window, &input_area, cursor_x)) {
+                last_input_area = input_area;
+                last_input_x = cursor_x;
+            }
             if (!present(&presenter, renderer, sessions, tabs, active_index, content_columns, content_rows,
                          scroll_offset, &selection, &ime, &search, &hyperlink_prompt, &paste_prompt, &osc52_prompt, &url_hints, &vi,
                          notification_frames != 0 ? notification : NULL, bell_flash_frames != 0,
@@ -8500,10 +8509,10 @@ int niatemu_platform_run(int argc, char **argv)
                 running = false;
             }
             dirty = false;
-            /* schedule the next frame 60 Hz after this one STARTED, so the
-               render/present cost is part of the frame budget rather than
-               added on top of every interval */
+            /* Charge rendering against the budget. Input priority lasts
+               just one presentation, not the rest of a PTY burst. */
             last_present_ns = frame_started_ns;
+            frame_interval_ns = FRAME_INTERVAL_NS;
             bool settings_animating = settings_overlay.active &&
                 (anim_ease_out(g_settings_opened_ms, UI_ANIM_PANEL_MS) < 1.0f ||
                  (settings_overlay.expanded >= 0 && anim_ease_out(g_popup_opened_ms, UI_ANIM_POPUP_MS) < 1.0f));

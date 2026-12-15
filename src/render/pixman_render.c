@@ -111,6 +111,7 @@ struct TermRenderer {
        frames. Each run owns its glyphs independently of the font caches. */
     struct {
         uint64_t key;
+        const struct fcft_font *font;
         struct fcft_text_run *run;
         size_t source_length;
         /* the hash is only a hint: a 64-bit fnv collision between two
@@ -991,6 +992,7 @@ static struct fcft_text_run *acquire_text_run(TermRenderer *renderer, struct fcf
     key = (key ^ count) * 1099511628211ull;
     unsigned slot = (unsigned)(key % 128u);
     if (renderer->run_cache[slot].key == key &&
+        renderer->run_cache[slot].font == font &&
         renderer->run_cache[slot].source_length == count &&
         renderer->run_cache[slot].run != NULL &&
         renderer->run_cache[slot].scalars != NULL &&
@@ -1017,6 +1019,7 @@ static struct fcft_text_run *acquire_text_run(TermRenderer *renderer, struct fcf
             fcft_text_run_destroy(renderer->run_cache[slot].run);
             free(renderer->run_cache[slot].scalars);
             renderer->run_cache[slot].key = key;
+            renderer->run_cache[slot].font = font;
             renderer->run_cache[slot].run = run;
             renderer->run_cache[slot].source_length = count;
             renderer->run_cache[slot].scalars = scalars_copy;
@@ -1350,7 +1353,8 @@ void term_renderer_draw_preedit(TermRenderer *renderer, int x, int y, const char
         return;
     }
 
-    struct fcft_text_run *run = fcft_rasterize_text_run_utf32(renderer->font, count, scalars, FCFT_SUBPIXEL_DEFAULT);
+    bool owned = false;
+    struct fcft_text_run *run = acquire_text_run(renderer, renderer->font, scalars, count, &owned);
     pixman_color_t foreground = rgb_color(0xff, 0xff, 0xff);
     pixman_color_t background = rgb_color(0x30, 0x40, 0x68);
     int advance_total = 0;
@@ -1369,7 +1373,7 @@ void term_renderer_draw_preedit(TermRenderer *renderer, int x, int y, const char
             composite_glyph(renderer, foreground, glyph, pen_x, y);
             if (glyph != NULL) pen_x += glyph->advance.x > 0 ? glyph->advance.x : renderer->cell_width;
         }
-        fcft_text_run_destroy(run);
+        if (owned) fcft_text_run_destroy(run);
     } else {
         trim_glyphs(renderer->font);
         for (size_t i = 0; i < count; i++) {

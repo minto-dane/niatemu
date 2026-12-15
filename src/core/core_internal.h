@@ -162,7 +162,7 @@ typedef struct TermLineRun {
     uint16_t height;
     uint32_t filled;
     uint32_t start_epoch;
-    bool ascii_row;
+    uint16_t ascii_prefix;
 } TermLineRun;
 
 /* Equal history rows one record apart may share immutable storage. References
@@ -183,16 +183,14 @@ struct TermTerminal {
     uint16_t scrollback_limit;
     uint16_t scrollback_count;
     uint16_t scrollback_start;
+    bool scroll_metadata_pending;
     uint32_t scrollback_epoch;
     TermLineRun line_run;
 
     TermCell *normal_screen;
     uint16_t *normal_order;
     uint8_t *normal_wrapped;
-    /* the alternate screen is allocated lazily on first use: most sessions
-       never run a fullscreen program, and the backing store grows with the
-       largest window ever shown, so an unused alternate screen is pure
-       waste. NULL means "never used"; content is fresh blank either way. */
+    /* Allocate alternate cells lazily, then resize both grids together. */
     TermCell *alternate_screen;
     uint16_t *alternate_order;
     uint8_t *alternate_wrapped;
@@ -529,6 +527,7 @@ void terminal_clear_row(TermTerminal *terminal, uint16_t row);
 void terminal_reset_row_lengths(TermTerminal *terminal);
 void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar);
 size_t terminal_put_ascii(TermTerminal *terminal, const uint8_t *bytes, size_t length);
+size_t terminal_put_utf8(TermTerminal *terminal, const uint8_t *bytes, size_t length);
 void terminal_line_feed(TermTerminal *terminal);
 void terminal_reverse_index(TermTerminal *terminal);
 void terminal_carriage_return(TermTerminal *terminal);

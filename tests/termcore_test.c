@@ -70,6 +70,16 @@ static void test_run_boundaries(void)
         "abc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\nabc\r\na",
         "bc\r\n\x1b[0m\x1b]133;A\x07\x1b]133;C\x07xyz\r\nxyz\r\n\x1b]133;D\x07",
         "xyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\nxyz\r\n",
+        "00 café\r\n01 café\r\n02 café\r\n03 café\r\n04 café\r\n",
+        "00 かな語\r\n01 かな語\r\n02 かな語\r\n03 かな語\r\n\x1b[2b",
+        "10 é👩‍💻\r\n11 é👩‍💻\r\n12 é👩‍💻\r\n13 é👩‍💻\r\n\x1b[2b",
+        "00 हिन्दी\r\n01 हिन्दी\r\n02 हिन्दी\r\n03 हिन्दी\r\n",
+        "한국어中文🙂\r\nПривет κόσμε\r\nالعربية عَرَبِيّ\r\n",
+        "カタカナ", "\xe3\x82", "\x99", "가각", "\x1b[3b",
+        "\xd8\x80漢字\xef\xb8\x8f🇫🇷🇺🇦\r\n\x1b[?7l漢字漢字漢字\x1b[?7h",
+        "abc\xed\xa0\x80\xef\xbf\xbf\xf0\x80\x80\x80\xff\xf4\x90\x80\x80",
+        "\x1b[4h汉字テスト\x1b[4l\x1b]8;;https://example.org\x1b\\다국어\x1b]8;;\x1b\\",
+        "\x1b[31mÉté 東京 서울\x1b[0m\r\n",
     };
     for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
         write_text(bulk, inputs[i]);
@@ -851,6 +861,28 @@ static void test_resize_growth_before_first_alternate_screen_entry(void)
     CHECK(strstr(text, "second-entry") != NULL);
     write_text(terminal, "\x1b[?1049l");
     term_free(terminal);
+}
+
+static void test_resize_shared_unicode_history(void)
+{
+    TermTerminal *t = make_terminal(24, 5);
+    for (unsigned i = 0; i < 140; i++) write_text(t, "a\xcc\x81東京한글\r\n");
+    CHECK(term_scrollback_count(t) == 100);
+    write_text(t, "\x1b[?1049h\x1b]8;;https://example.org\x1b\\🙂e\xcc\x81\x1b]8;;\x1b\\");
+    for (unsigned i = 0; i < 6; i++) {
+        (void)term_take_events(t);
+        CHECK(term_resize(t, 150, 64) && term_validate_invariants(t));
+        CHECK((term_take_events(t) & TERM_EVENT_SCROLLBACK_CHANGED) != 0);
+        CHECK(term_resize(t, 16, 5) && term_validate_invariants(t));
+        CHECK(t->max_columns == 16 && t->max_rows == 5);
+        uint8_t text[64];
+        const char *expected = "a\xcc\x81東京한글";
+        size_t n = term_line_copy_text(t, 0, text, sizeof(text));
+        CHECK(n == strlen(expected) && memcmp(text, expected, n) == 0);
+    }
+    write_text(t, "\x1b[?1049l\x1b[3J\x1b[2J");
+    CHECK(term_validate_invariants(t));
+    term_free(t);
 }
 
 static void test_repeated_horizontal_reflow_preserves_text_order(void)
@@ -2234,6 +2266,7 @@ int main(void)
     test_mode1046_gates_alternate_screen_switching();
     test_synchronized_output_mode_state_and_completion_event();
     test_resize_growth_before_first_alternate_screen_entry();
+    test_resize_shared_unicode_history();
     test_repeated_horizontal_reflow_preserves_text_order();
     test_deccolm_requires_permission_and_reports_size_change();
     test_deccolm_no_clear_mode_preserves_content();

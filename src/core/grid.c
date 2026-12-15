@@ -197,6 +197,7 @@ static bool adjust_logical_row(uint32_t *row)
 
 static void grid_adjust_marks_for_eviction(TermTerminal *terminal)
 {
+    if (!terminal->scroll_metadata_pending) return;
     while (terminal->prompt_mark_count != 0 && terminal->prompt_marks[0] == 0) {
         memmove(terminal->prompt_marks, terminal->prompt_marks + 1,
                 (size_t)(terminal->prompt_mark_count - 1u) * sizeof(terminal->prompt_marks[0]));
@@ -211,11 +212,13 @@ static void grid_adjust_marks_for_eviction(TermTerminal *terminal)
             index--;
         }
     }
+    bool pending = terminal->prompt_mark_count != 0;
     for (size_t index = 0; index < TERM_IMAGE_MAX_PLACEMENTS; index++) {
         TermImagePlacement *placement = &terminal->image_placements[index];
         if (placement->used && !adjust_logical_row(&placement->logical_row)) {
             memset(placement, 0, sizeof(*placement));
         }
+        if (placement->used) pending = true;
     }
     for (uint8_t index = 0; index < terminal->command_record_count; index++) {
         unsigned position = (unsigned)((terminal->command_record_start + index) % 64u);
@@ -227,7 +230,9 @@ static void grid_adjust_marks_for_eviction(TermTerminal *terminal)
             !adjust_logical_row(&record->output_row)) record->valid_mask &= (uint8_t)~TERM_COMMAND_OUTPUT_VALID;
         if ((record->valid_mask & TERM_COMMAND_FINISH_VALID) != 0 &&
             !adjust_logical_row(&record->finish_row)) record->valid_mask &= (uint8_t)~TERM_COMMAND_FINISH_VALID;
+        if (record->prompt_row != 0 || record->valid_mask != 0) pending = true;
     }
+    terminal->scroll_metadata_pending = pending;
 }
 
 static void move_row_to_scrollback(TermTerminal *terminal, uint16_t row)
@@ -766,6 +771,63 @@ size_t terminal_put_ascii(TermTerminal *terminal, const uint8_t *bytes, size_t l
     terminal->wrap_pending = last == edge;
     terminal->cursor.column = last == edge ? edge : (uint16_t)(last + 1u);
     terminal->events |= TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED;
+    return n;
+}
+
+/* Batch whole UTF-8 scalars within one row. Speculatively advance the
+   segmentation state only for a committed glyph. Non-breaks, partial or
+   malformed input and intersecting wide pairs go to the byte dispatcher. */
+size_t terminal_put_utf8(TermTerminal *t, const uint8_t *bytes, size_t length)
+{
+    if (t->single_shift != 0 || t->gsets[t->gl_charset & 3u] == '0' ||
+        (t->modes & TERM_MODE_INSERT) != 0 || t->pen.hyperlink != 0 || t->wrap_pending) return 0;
+    uint16_t edge = terminal_right_edge(t);
+    uint16_t col = t->cursor.column;
+    if (t->cursor.row >= t->rows || col > edge || edge >= t->columns) return 0;
+    TermCell *row = &t->screen[terminal_index(t, t->cursor.row, 0)];
+    TermCell head = t->pen, tail = terminal_blank_like(t);
+    head.continuation = false;
+    tail.width = 0;
+    tail.continuation = true;
+    head.drawn = tail.drawn = true;
+    utf8proc_int32_t previous = (utf8proc_int32_t)t->parser.grapheme_last;
+    utf8proc_int32_t state = t->parser.grapheme_state;
+    size_t n = 0;
+    while (col <= edge && n < length && bytes[n] >= 0xc2u) {
+        utf8proc_int32_t scalar;
+        utf8proc_ssize_t used = utf8proc_iterate(bytes + n, (utf8proc_ssize_t)(length - n > 4 ? 4 : length - n), &scalar);
+        if (used <= 0) break;
+        int width = terminal_scalar_width(t, (uint32_t)scalar);
+        if (width != 1 && (width != 2 || col == edge)) break;
+        TermCell *dst = row + col;
+        if (dst[0].continuation || dst[0].width != 1 || dst[0].hyperlink != 0 ||
+            terminal_composed_scalar(dst[0].scalar)) break;
+        if (width == 2 && (dst[1].width != 1 || dst[1].continuation ||
+                           dst[1].hyperlink != 0 || terminal_composed_scalar(dst[1].scalar))) break;
+        utf8proc_int32_t next = state;
+        if ((n != 0 || t->parser.grapheme_have_last) &&
+            !utf8proc_grapheme_break_stateful(previous, scalar, &next)) break;
+        previous = scalar;
+        state = next;
+        head.scalar = (uint32_t)scalar;
+        head.width = (uint8_t)width;
+        dst[0] = head;
+        if (width == 2) dst[1] = tail;
+        col = (uint16_t)(col + width);
+        n += (size_t)used;
+    }
+    if (n == 0) return 0;
+    t->parser.grapheme_state = state;
+    t->parser.grapheme_last = head.scalar;
+    t->parser.grapheme_have_last = true;
+    t->parser.repeat_scalars[0] = head.scalar;
+    t->parser.repeat_length = 1;
+    t->parser.last_glyph_row = t->cursor.row;
+    t->parser.last_glyph_column = (uint16_t)(col - head.width);
+    t->parser.last_glyph_valid = true;
+    t->wrap_pending = col > edge;
+    t->cursor.column = col > edge ? edge : col;
+    t->events |= TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED;
     return n;
 }
 
