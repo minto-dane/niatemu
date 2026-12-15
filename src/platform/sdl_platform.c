@@ -60,6 +60,11 @@ static uint16_t cfg_initial_rows = 24u;
 #define MAX_ROWS 1024u
 
 #define MAX_SELECTION_COPY_BYTES (1024u * 1024u)
+/* display cadence for coalesced rendering: every dirty frame (input, pty
+   output, drag motion, animation) shares one 60 Hz deadline driven by the
+   nanosecond monotonic clock, so bursts of mouse/scroll events are merged
+   into evenly spaced frames instead of rendering once per event */
+#define FRAME_INTERVAL_NS 16666667ull
 
 #define IME_MAX_CANDIDATES 12u
 #define IME_CANDIDATE_CAPACITY 128u
@@ -1711,9 +1716,25 @@ static uint64_t g_tab_anim_clock_ms = 0;
 static bool g_tab_anim_in_progress = false;
 /* live pointer position while a tab drag is in progress; the floating drag
    pill follows this rather than the slot position */
-static float g_tab_drag_mouse_x = 0.0f;
 static float g_tab_drag_mouse_y = 0.0f;
+/* left edge of the floating drag pill in strip pixels — preserves the grab
+   offset inside the tab so the pill starts exactly where the tab was instead
+   of jumping to be centered under the pointer */
+static float g_tab_drag_pill_x = 0.0f;
 static int g_tab_drag_active_pane = -1;
+/* tab order swaps carry the visual slide state with the logical tab identity
+   (slot index): without this, two swapping tabs inherit each other's
+   animation position and visibly teleport/overlap-jump mid-drag */
+static void tab_anim_swap(unsigned a, unsigned b)
+{
+    if (a == b || a >= PTY_HUB_MAX_SESSIONS || b >= PTY_HUB_MAX_SESSIONS) return;
+    float x = g_tab_anim_x[a];
+    g_tab_anim_x[a] = g_tab_anim_x[b];
+    g_tab_anim_x[b] = x;
+    bool valid = g_tab_anim_valid[a];
+    g_tab_anim_valid[a] = g_tab_anim_valid[b];
+    g_tab_anim_valid[b] = valid;
+}
 /* logical (post-animation) strip layout per tab slot index, refreshed every
    frame the strip renders: the drag-reorder hit-testing needs the true
    variable-width positions, and recomputing them in the event loop would
@@ -2220,6 +2241,9 @@ static bool create_new_tab_session(TerminalSession sessions[PTY_HUB_MAX_SESSIONS
     tabs[tab_slot].active = true;
     tabs[tab_slot].custom_title[0] = '\0';
     split_layout_init(&tabs[tab_slot].layout, (int)slot);
+    /* a recycled slot holds a brand-new tab: snap it to its logical
+       position instead of sliding in from the previous tab's old x */
+    if (tab_slot < PTY_HUB_MAX_SESSIONS) g_tab_anim_valid[tab_slot] = false;
     sessions[slot].tab_index = (int)tab_slot;
     if (directory != NULL) {
         snprintf(sessions[slot].fallback_working_directory,
@@ -3079,6 +3103,7 @@ static bool migrate_tab_into_socket(TerminalSession sessions[PTY_HUB_MAX_SESSION
     terminal_session_release_ownership(&sessions[pane], hub);
     tabs[tab_index].active = false;
     tabs[tab_index].layout.pane_count = 0;
+    if (tab_index >= 0 && (unsigned)tab_index < PTY_HUB_MAX_SESSIONS) g_tab_anim_valid[tab_index] = false;
     return true;
 }
 
@@ -3192,6 +3217,7 @@ static bool adopt_migrated_tab(TerminalSession sessions[PTY_HUB_MAX_SESSIONS],
     session->ui.previous_scrollback_epoch = 0;
     tabs[tab_slot].active = true;
     split_layout_init(&tabs[tab_slot].layout, (int)slot);
+    if (tab_slot < PTY_HUB_MAX_SESSIONS) g_tab_anim_valid[tab_slot] = false;
     if (title[0] != '\0') {
         session_restore_title(session, title);
     }
@@ -3451,6 +3477,11 @@ static void move_tab_steps(TerminalTab tabs[PTY_HUB_MAX_SESSIONS], TerminalSessi
                 TerminalTab temporary = tabs[current_tab];
                 tabs[current_tab] = tabs[candidate];
                 tabs[candidate] = temporary;
+                tab_anim_swap(current_tab, candidate);
+                /* slot-indexed logical layout is now stale until the next
+                   strip render; skip further drag reorder math in the same
+                   frame instead of comparing against pre-swap positions */
+                g_tab_logical_valid = false;
                 reindex_tab_sessions(tabs, sessions);
                 moved = true;
                 break;
@@ -4478,6 +4509,12 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
             bool dragged = pane == g_tab_drag_active_pane;
             bool is_active = index == active_tab;
             if (!dragged) {
+            /* opaque tab-coloured backing: while tabs slide past each other
+               their texts would otherwise overprint into an unreadable mess.
+               the backing is the strip colour so static tabs look unchanged,
+               but an overlapping neighbour cleanly occludes what is beneath */
+            term_renderer_fill_rounded_rect(renderer, px + 1, strip_y + 1, pw - 2, strip_h - 2, 5,
+                                            CHROME_STRIP_BG, 255);
             if (is_active) {
                 term_renderer_fill_rounded_rect(renderer, px + 1, strip_y + 2, pw - 2, strip_h - 1, 5,
                                                 CHROME_TAB_ACTIVE_BG, 255);
@@ -4515,7 +4552,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                    later in index order paint over the pill, which clipped
                    the label mid-drag */
                 pill_valid = true;
-                pill_x = (int)g_tab_drag_mouse_x - pw / 2;
+                pill_x = (int)g_tab_drag_pill_x;
                 pill_w = pw;
                 (void)snprintf(pill_label, sizeof(pill_label), "%s", tab_label);
             }
@@ -5865,8 +5902,7 @@ int niatemu_platform_run(int argc, char **argv)
     if (g_initial_font_size == 0) g_initial_font_size = ui_config.font_size;
     bool running = true;
     uint64_t last_heap_trim_ms = SDL_GetTicks();
-    uint64_t last_present_ms = 0;
-    bool animation_frame_pending = false;
+    uint64_t last_present_ns = 0;
     bool dirty = true;
     uint32_t mouse_buttons = 0;
     bool blink_visible = true;
@@ -6103,23 +6139,34 @@ int niatemu_platform_run(int argc, char **argv)
         bool have_event;
         if (!dirty) {
             have_event = SDL_WaitEvent(&event);
+        } else if (last_present_ns != 0) {
+            /* coalesce every dirty frame — input bursts, pty output and
+               animation frames alike — onto the 60 Hz deadline. events that
+               wake the wait early are still processed immediately; only the
+               present is deferred, which keeps input latency low while
+               preventing >60 Hz redraw/copy storms (the old code only paced
+               animation-only frames, so continuous output or fast mouse
+               motion rendered once per event and pegged a core) */
+            uint64_t now_ns = SDL_GetTicksNS();
+            uint64_t due_ns = last_present_ns + FRAME_INTERVAL_NS;
+            if (now_ns < due_ns) {
+                uint64_t remaining_ns = due_ns - now_ns;
+                Sint32 wait_ms = (Sint32)(remaining_ns / 1000000ull);
+                have_event = wait_ms > 0 ? SDL_WaitEventTimeout(&event, wait_ms)
+                                         : SDL_PollEvent(&event);
+                if (!have_event) {
+                    /* SDL_WaitEventTimeout is millisecond-granular: sleep the
+                       sub-millisecond remainder so frames land on the true
+                       60 Hz grid instead of drifting 1-2 ms per frame */
+                    uint64_t after_ns = SDL_GetTicksNS();
+                    if (after_ns < due_ns) SDL_DelayNS(due_ns - after_ns);
+                    have_event = SDL_PollEvent(&event);
+                }
+            } else {
+                have_event = SDL_PollEvent(&event);
+            }
         } else {
             have_event = SDL_PollEvent(&event);
-            /* animation frames (settings open/close easing, tab slide,
-               bell flash, notification toast) are generated without any
-               input event. polling immediately and re-rendering spun the
-               main loop at hundreds of frames per second — burning a full
-               core and flooding the compositor during every animation.
-               when the next frame is animation-only, wait for its ~60hz
-               deadline; any real event (input, pty wakeup) still returns
-               from the wait immediately and is handled first. */
-            if (!have_event && animation_frame_pending) {
-                uint64_t now_ms = SDL_GetTicks();
-                uint64_t frame_due_ms = last_present_ms + 16u;
-                if (frame_due_ms > now_ms) {
-                    have_event = SDL_WaitEventTimeout(&event, (int)(frame_due_ms - now_ms));
-                }
-            }
         }
         do {
             if (!have_event) {
@@ -7013,6 +7060,7 @@ int niatemu_platform_run(int argc, char **argv)
                             TerminalTab temporary = tabs[current_tab];
                             tabs[current_tab] = tabs[candidate];
                             tabs[candidate] = temporary;
+                            tab_anim_swap(current_tab, candidate);
                             reindex_tab_sessions(tabs, sessions);
                             pending_switch = (int)active_index;
                             dirty = true;
@@ -7484,7 +7532,10 @@ int niatemu_platform_run(int argc, char **argv)
                         tab_drag_start_cell = (int)(mouse_x / (float)mouse_cell_w);
                         unsigned grab_tab = active_tab_index(sessions, (unsigned)hit_pane);
                         if (g_tab_logical_valid && grab_tab < PTY_HUB_MAX_SESSIONS) {
-                            tab_drag_grab_dx = mouse_x - (float)g_tab_logical_x[grab_tab];
+                            float tab_left = g_tab_anim_valid[grab_tab]
+                                ? g_tab_anim_x[grab_tab]
+                                : (float)g_tab_logical_x[grab_tab];
+                            tab_drag_grab_dx = mouse_x - tab_left;
                         } else {
                             tab_drag_grab_dx = 0.0f;
                         }
@@ -7658,6 +7709,15 @@ int niatemu_platform_run(int argc, char **argv)
                     x11_dock_mark_target(x11_dock, dock_marked_xid, false);
                     dock_marked_xid = 0;
                 }
+                if (g_tab_drag_active_pane >= 0) {
+                    /* let the dropped tab glide from the pill's release point
+                       into its logical slot instead of teleporting */
+                    unsigned dropped_tab = active_tab_index(sessions, (unsigned)g_tab_drag_active_pane);
+                    if (dropped_tab < PTY_HUB_MAX_SESSIONS) {
+                        g_tab_anim_x[dropped_tab] = g_tab_drag_pill_x;
+                        g_tab_anim_valid[dropped_tab] = true;
+                    }
+                }
                 g_tab_drag_active_pane = -1;
                 (void)SDL_CaptureMouse(false);
                 if (divider_drag_node >= 0) {
@@ -7811,8 +7871,8 @@ int niatemu_platform_run(int argc, char **argv)
                     }
                 }
                 if (tab_drag_pane >= 0 && tab_drag_start_cell >= 0) {
-                    g_tab_drag_mouse_x = event.motion.x;
                     g_tab_drag_mouse_y = event.motion.y;
+                    g_tab_drag_pill_x = event.motion.x - tab_drag_grab_dx;
                     g_tab_drag_active_pane = tab_drag_pane;
                     /* the drop target is resolved at button release, not mid-drag:
                        dragging back into the strip cancels a tear-off exactly like
@@ -8329,7 +8389,13 @@ int niatemu_platform_run(int argc, char **argv)
         if (dirty && term_synchronized_output(terminal)) {
             dirty = false;
         }
-        if (dirty) {
+        bool frame_due = true;
+        if (dirty && last_present_ns != 0) {
+            uint64_t due_ns = last_present_ns + FRAME_INTERVAL_NS;
+            if (SDL_GetTicksNS() < due_ns) frame_due = false;
+        }
+        if (dirty && frame_due) {
+            uint64_t frame_started_ns = SDL_GetTicksNS();
             TermCellPoint cursor = term_cursor(terminal);
             int cursor_x = (int)cursor.column * term_renderer_cell_width(renderer);
             int cursor_y = ((int)cursor.row + 1) * term_renderer_cell_height(renderer);
@@ -8348,7 +8414,10 @@ int niatemu_platform_run(int argc, char **argv)
                 running = false;
             }
             dirty = false;
-            last_present_ms = SDL_GetTicks();
+            /* schedule the next frame 60 Hz after this one STARTED, so the
+               render/present cost is part of the frame budget rather than
+               added on top of every interval */
+            last_present_ns = frame_started_ns;
             bool settings_animating = settings_overlay.active &&
                 (anim_ease_out(g_settings_opened_ms, UI_ANIM_PANEL_MS) < 1.0f ||
                  (settings_overlay.expanded >= 0 && anim_ease_out(g_popup_opened_ms, UI_ANIM_POPUP_MS) < 1.0f));
@@ -8366,11 +8435,6 @@ int niatemu_platform_run(int argc, char **argv)
                 notification_frames--;
                 dirty = true;
             }
-            /* true only when the next dirty frame exists purely because an
-               animation still has frames to produce — lets the loop pace
-               those to display cadence instead of spinning */
-            animation_frame_pending = settings_animating || g_tab_anim_in_progress ||
-                                      bell_flash_frames != 0 || notification_frames != 0;
         }
 
         sessions[active_index].ui = ui;
@@ -8456,6 +8520,7 @@ int niatemu_platform_run(int argc, char **argv)
                 tabs[closing_tab].layout.root = -1;
                 tabs[closing_tab].layout.active_node = -1;
                 tabs[closing_tab].layout.pane_count = 0;
+                if (closing_tab < PTY_HUB_MAX_SESSIONS) g_tab_anim_valid[closing_tab] = false;
                 for (unsigned tab_index = 0; tab_index < PTY_HUB_MAX_SESSIONS; tab_index++) {
                     if (tabs[tab_index].active) {
                         replacement = tab_active_pane(tabs, sessions, tab_index);

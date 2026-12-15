@@ -44,6 +44,10 @@ typedef struct IsoInputBridge {
     IsoClient *client;
     void *shim;       /* IsoShimTerminal — demux casts it back */
     bool registered;  /* live in the global multiplexer set */
+    /* parser control channel reached EOF (or the ui input side closed):
+       suppress its fds from future polls. leaving a HUP fd in poll makes
+       the multiplexer return instantly forever and spin a full core */
+    bool peer_closed;
     /* mux-thread references: the multiplexer snapshots bridges under
        g_mux_lock and keeps using them (and their fds) across poll and
        event processing. unregister waits for refs to drop before the
@@ -1277,11 +1281,13 @@ static void *iso_mux_main(void *opaque)
            owners may unregister concurrently and wait for refs to drain
            before closing fds and freeing the struct */
         pthread_mutex_lock(&g_mux_lock);
-        int count = g_mux_count;
+        int count = 0;
         IsoInputBridge *snapshot[ISO_MUX_MAX];
-        for (int i = 0; i < count; i++) {
-            snapshot[i] = g_mux_bridges[i];
-            snapshot[i]->refs++;
+        for (int i = 0; i < g_mux_count; i++) {
+            IsoInputBridge *candidate = g_mux_bridges[i];
+            if (!candidate->registered || candidate->peer_closed) continue;
+            snapshot[count++] = candidate;
+            candidate->refs++;
         }
         pthread_mutex_unlock(&g_mux_lock);
 
@@ -1327,7 +1333,7 @@ static void *iso_mux_main(void *opaque)
             index += 2;
             /* skip bridges unregistered since the snapshot */
             pthread_mutex_lock(&g_mux_lock);
-            bool live = bridge->registered;
+            bool live = bridge->registered && !bridge->peer_closed;
             pthread_mutex_unlock(&g_mux_lock);
             if (!live) continue;
 
@@ -1338,7 +1344,14 @@ static void *iso_mux_main(void *opaque)
                 struct msghdr message = {.msg_iov = &iov, .msg_iovlen = 1,
                                          .msg_control = ancillary, .msg_controllen = sizeof(ancillary)};
                 ssize_t got = recvmsg(iso_client_poll_fd(bridge->client), &message, MSG_DONTWAIT);
-                if (got == 0) continue; /* parser gone — teardown handles removal */
+                if (got == 0) {
+                    /* parser gone — teardown unregisters the bridge; mark
+                       dead now so poll stops waking on the HUP fd */
+                    pthread_mutex_lock(&g_mux_lock);
+                    bridge->peer_closed = true;
+                    pthread_mutex_unlock(&g_mux_lock);
+                    continue;
+                }
                 int attached_fd = -1;
                 if (got > 0) {
                     struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
@@ -1352,6 +1365,10 @@ static void *iso_mux_main(void *opaque)
                 ssize_t got = read(bridge->pair_fd, buffer, sizeof(buffer));
                 if (got > 0) {
                     (void)iso_client_input(bridge->client, buffer, (size_t)got);
+                } else if (got == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                    pthread_mutex_lock(&g_mux_lock);
+                    bridge->peer_closed = true;
+                    pthread_mutex_unlock(&g_mux_lock);
                 }
             }
         }
@@ -1418,6 +1435,7 @@ static bool iso_input_bridge_start(IsoInputBridge *bridge, IsoClient *client, vo
     bridge->client = client;
     bridge->shim = shim;
     bridge->registered = false;
+    bridge->peer_closed = false;
     bridge->refs = 0;
     if (!iso_mux_register(bridge)) {
         close(pair[0]);

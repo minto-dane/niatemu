@@ -78,6 +78,14 @@ struct TermRenderer {
        erase before blending. */
     int ink_row_min;
     int ink_row_max;
+    /* while a terminal draw pass runs, per-cell and per-glyph damage is
+       suppressed and one rectangle per redrawn text row is recorded at the
+       end instead. the previous per-cell unions produced thousands of
+       region operations (and heap churn inside pixman) per frame; the row
+       granularity keeps the damage region tiny while still covering every
+       pixel the pass can touch (the redraw set already includes neighboring
+       rows for vertical glyph ink). */
+    bool defer_cell_damage;
     /* shaped-run cache: shaping (HarfBuzz) dominates full-screen redraws at
        large grid sizes, but terminal rows are highly repetitive — identical
        text shaped with the same font always yields identical glyph arrays,
@@ -488,7 +496,7 @@ static void ink_track(TermRenderer *renderer, int surface_y, int height)
 
 static void damage_add(TermRenderer *renderer, int x, int y, int width, int height)
 {
-    if (width <= 0 || height <= 0) return;
+    if (width <= 0 || height <= 0 || renderer->defer_cell_damage) return;
     pixman_region32_union_rect(&renderer->damage, &renderer->damage, x, y,
                                (unsigned)width, (unsigned)height);
 }
@@ -812,6 +820,45 @@ static bool same_shape_style(const TermCell *left, const TermCell *right)
            left->width == right->width;
 }
 
+static struct fcft_text_run *acquire_text_run(TermRenderer *renderer, struct fcft_font *font,
+                                              const uint32_t *scalars, size_t count, bool *owned)
+{
+    *owned = false;
+    uint64_t key = 1469598103934665603ull;
+    for (size_t i = 0; i < count; i++) key = (key ^ scalars[i]) * 1099511628211ull;
+    key = (key ^ (uintptr_t)font) * 1099511628211ull;
+    key = (key ^ count) * 1099511628211ull;
+    unsigned slot = (unsigned)(key % 128u);
+    if (renderer->run_cache[slot].key == key &&
+        renderer->run_cache[slot].source_length == count &&
+        renderer->run_cache[slot].run != NULL &&
+        renderer->run_cache[slot].scalars != NULL &&
+        memcmp(renderer->run_cache[slot].scalars, scalars, count * sizeof(uint32_t)) == 0) {
+        return renderer->run_cache[slot].run;
+    }
+    struct fcft_text_run *run = fcft_rasterize_text_run_utf32(font, count, scalars, FCFT_SUBPIXEL_DEFAULT);
+    if (run == NULL) return NULL;
+    /* cache the run for reuse: identical text shaped every frame (tab
+       labels, chrome, repeated terminal rows) was a recurring allocation and
+       HarfBuzz shaping pass. cap run size so a few very long rows cannot
+       exhaust memory through the cache. */
+    if (count <= 512u) {
+        uint32_t *scalars_copy = malloc(count * sizeof(uint32_t));
+        if (scalars_copy != NULL) {
+            memcpy(scalars_copy, scalars, count * sizeof(uint32_t));
+            fcft_text_run_destroy(renderer->run_cache[slot].run);
+            free(renderer->run_cache[slot].scalars);
+            renderer->run_cache[slot].key = key;
+            renderer->run_cache[slot].run = run;
+            renderer->run_cache[slot].source_length = count;
+            renderer->run_cache[slot].scalars = scalars_copy;
+            return run;
+        }
+    }
+    *owned = true;
+    return run;
+}
+
 static void draw_ascii_text_run(TermRenderer *renderer, const TermCellView *view,
                                 uint16_t row, uint16_t first_column, uint16_t end_column,
                                 uint16_t scroll_offset, int y, pixman_color_t foreground)
@@ -828,45 +875,14 @@ static void draw_ascii_text_run(TermRenderer *renderer, const TermCellView *view
     if (count == 0) return;
     struct fcft_font *font = font_for_attrs(renderer, cells[0]->attrs);
 
-    uint64_t key = 1469598103934665603ull;
-    for (size_t i = 0; i < count; i++) key = (key ^ scalars[i]) * 1099511628211ull;
-    key = (key ^ (uintptr_t)font) * 1099511628211ull;
-    key = (key ^ count) * 1099511628211ull;
-    unsigned slot = (unsigned)(key % 128u);
-    struct fcft_text_run *run = NULL;
-    bool cached = false;
-    if (renderer->run_cache[slot].key == key &&
-        renderer->run_cache[slot].source_length == count &&
-        renderer->run_cache[slot].run != NULL &&
-        renderer->run_cache[slot].scalars != NULL &&
-        memcmp(renderer->run_cache[slot].scalars, scalars, count * sizeof(uint32_t)) == 0) {
-        run = renderer->run_cache[slot].run;
-        cached = true;
-    } else {
-        run = fcft_rasterize_text_run_utf32(font, count, scalars, FCFT_SUBPIXEL_DEFAULT);
-        if (run == NULL) {
-            for (size_t index = 0; index < count; index++) {
-                int x = (int)(first_column + (uint16_t)index) * renderer->cell_width;
-                draw_cell_text(renderer, view, cells[index], x, y, renderer->cell_width, foreground);
-            }
-            return;
+    bool owned = false;
+    struct fcft_text_run *run = acquire_text_run(renderer, font, scalars, count, &owned);
+    if (run == NULL) {
+        for (size_t index = 0; index < count; index++) {
+            int x = (int)(first_column + (uint16_t)index) * renderer->cell_width;
+            draw_cell_text(renderer, view, cells[index], x, y, renderer->cell_width, foreground);
         }
-        /* cache the run for reuse: identical text re-shaped every frame was
-           the dominant cost of full-screen redraws. cap run size so a few
-           very long rows cannot exhaust memory through the cache. */
-        if (count <= 512u) {
-            uint32_t *scalars_copy = malloc(count * sizeof(uint32_t));
-            if (scalars_copy != NULL) {
-                memcpy(scalars_copy, scalars, count * sizeof(uint32_t));
-                fcft_text_run_destroy(renderer->run_cache[slot].run);
-                free(renderer->run_cache[slot].scalars);
-                renderer->run_cache[slot].key = key;
-                renderer->run_cache[slot].run = run;
-                renderer->run_cache[slot].source_length = count;
-                renderer->run_cache[slot].scalars = scalars_copy;
-                cached = true;
-            }
-        }
+        return;
     }
     for (size_t index = 0; index < run->count; index++) {
         int cluster = run->cluster[index];
@@ -874,7 +890,7 @@ static void draw_ascii_text_run(TermRenderer *renderer, const TermCellView *view
         int x = (int)(first_column + (uint16_t)cluster) * renderer->cell_width;
         composite_glyph(renderer, foreground, run->glyphs[index], x, y);
     }
-    if (!cached) {
+    if (owned) {
         fcft_text_run_destroy(run);
     }
 }
@@ -934,22 +950,65 @@ void term_renderer_blend_chrome(TermRenderer *renderer, int x, int y, int width,
     blend_rect_impl(renderer, x, y, width, height, red, green, blue, 255u - alpha);
 }
 
+/* exact floor(value / 255) for value <= 255 * 255; compiler turns the
+   division-free form into shifts instead of a hardware divide per channel */
+static inline unsigned div255(unsigned value)
+{
+    return (value + 1u + (value >> 8u)) >> 8u;
+}
+
+/* opaque solid fill through pixman: bulk chrome bands are written by
+   libpixman's optimized fill loop instead of per-pixel instrumented C */
+static void fill_opaque_rect(TermRenderer *renderer, int x, int y, int width, int height,
+                             uint8_t red, uint8_t green, uint8_t blue)
+{
+    if (x >= INT16_MIN && x <= INT16_MAX && y >= INT16_MIN && y <= INT16_MAX &&
+        width <= UINT16_MAX && height <= UINT16_MAX) {
+        pixman_color_t color = rgb_color(red, green, blue);
+        pixman_rectangle16_t rect = {
+            .x = (int16_t)x,
+            .y = (int16_t)y,
+            .width = (uint16_t)width,
+            .height = (uint16_t)height,
+        };
+        pixman_image_fill_rectangles(PIXMAN_OP_SRC, renderer->image, &color, 1, &rect);
+        return;
+    }
+    uint32_t packed = 0xff000000u | ((uint32_t)red << 16) | ((uint32_t)green << 8) | (uint32_t)blue;
+    for (int row = y; row < y + height; row++) {
+        uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)row * renderer_target_stride(renderer) + x;
+        for (int column = 0; column < width; column++) pixel[column] = packed;
+    }
+}
+
+static void blend_span_pixels(TermRenderer *renderer, int x, int y, int width,
+                              uint8_t red, uint8_t green, uint8_t blue, unsigned alpha)
+{
+    if (width <= 0) return;
+    unsigned inverse = 255u - alpha;
+    uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)y * renderer_target_stride(renderer) + (size_t)x;
+    for (int column = 0; column < width; column++, pixel++) {
+        uint32_t old = *pixel;
+        unsigned old_r = (old >> 16) & 0xffu;
+        unsigned old_g = (old >> 8) & 0xffu;
+        unsigned old_b = old & 0xffu;
+        unsigned out_r = div255((unsigned)red * alpha + old_r * inverse);
+        unsigned out_g = div255((unsigned)green * alpha + old_g * inverse);
+        unsigned out_b = div255((unsigned)blue * alpha + old_b * inverse);
+        *pixel = 0xff000000u | ((uint32_t)out_r << 16) | ((uint32_t)out_g << 8) | (uint32_t)out_b;
+    }
+}
+
 static void blend_rect_impl(TermRenderer *renderer, int x, int y, int width, int height,
                             uint8_t red, uint8_t green, uint8_t blue, unsigned inverse)
 {
+    if (inverse == 0) {
+        fill_opaque_rect(renderer, x, y, width, height, red, green, blue);
+        return;
+    }
     unsigned alpha = 255u - inverse;
     for (int row = y; row < y + height; row++) {
-        uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)row * renderer_target_stride(renderer) + x;
-        for (int column = 0; column < width; column++, pixel++) {
-            uint32_t old = *pixel;
-            unsigned old_r = (old >> 16) & 0xffu;
-            unsigned old_g = (old >> 8) & 0xffu;
-            unsigned old_b = old & 0xffu;
-            unsigned out_r = ((unsigned)red * alpha + old_r * inverse) / 255u;
-            unsigned out_g = ((unsigned)green * alpha + old_g * inverse) / 255u;
-            unsigned out_b = ((unsigned)blue * alpha + old_b * inverse) / 255u;
-            *pixel = 0xff000000u | ((uint32_t)out_r << 16) | ((uint32_t)out_g << 8) | (uint32_t)out_b;
-        }
+        blend_span_pixels(renderer, x, row, width, red, green, blue, alpha);
     }
 }
 
@@ -960,42 +1019,82 @@ void term_renderer_fill_rounded_rect(TermRenderer *renderer, int x, int y, int w
     if (radius < 0) radius = 0;
     if (radius * 2 > width) radius = width / 2;
     if (radius * 2 > height) radius = height / 2;
+    int x0 = x > 0 ? x : 0;
+    int y0 = y > 0 ? y : 0;
+    int x1 = x + width < renderer->width ? x + width : renderer->width;
+    int y1 = y + height < renderer->height ? y + height : renderer->height;
+    if (x0 >= x1 || y0 >= y1) return;
+    damage_add(renderer, x0, y0, x1 - x0, y1 - y0);
+    bool opaque = alpha == 255;
+    uint32_t packed = 0xff000000u | ((uint32_t)red << 16) | ((uint32_t)green << 8) | (uint32_t)blue;
     /* Antialiased corners: pixels near the arc boundary are blended by their
      * coverage, approximated from the signed distance between the pixel
-     * center and the ideal circle edge (half-pixel linear ramp). Without
-     * this the rounded corners showed a hard staircase. */
-    for (int row = 0; row < height; row++) {
-        int py = y + row;
-        if (py < 0 || py >= renderer->height) continue;
-        int x0 = x > 0 ? x : 0;
-        int x1 = x + width < renderer->width ? x + width : renderer->width;
-        for (int column = x0; column < x1; column++) {
-            double coverage = 1.0;
-            /* corner test: nearest corner center coordinates */
-            int cxr = column - x;      /* position within rect, x */
-            int cyr = row;             /* position within rect, y */
-            int corner_x = cxr < radius ? radius : (cxr >= width - radius ? width - radius : -1);
-            int corner_y = cyr < radius ? radius : (cyr >= height - radius ? height - radius : -1);
-            if (corner_x >= 0 && corner_y >= 0) {
-                double dx = (double)corner_x - ((double)cxr + 0.5);
-                double dy = (double)corner_y - ((double)cyr + 0.5);
-                double dist = sqrt(dx * dx + dy * dy);
-                double edge = (double)radius + 0.5 - dist;
-                if (edge <= 0.0) continue;
-                coverage = edge >= 1.0 ? 1.0 : edge;
+     * center and the ideal circle edge (half-pixel linear ramp). The flat
+     * interior and the middle span of corner rows take fast opaque/blend-span
+     * paths instead of evaluating sqrt and blending every pixel. */
+    int flat_top = y + radius > y0 ? y + radius : y0;
+    int flat_bottom = y + height - radius < y1 ? y + height - radius : y1;
+    if (flat_top < flat_bottom) {
+        if (opaque) {
+            fill_opaque_rect(renderer, x0, flat_top, x1 - x0, flat_bottom - flat_top, red, green, blue);
+        } else {
+            for (int py = flat_top; py < flat_bottom; py++) {
+                blend_span_pixels(renderer, x0, py, x1 - x0, red, green, blue, alpha);
             }
-            uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)py * renderer_target_stride(renderer) + (size_t)column;
-            unsigned eff_alpha = (unsigned)((double)alpha * coverage + 0.5);
-            if (eff_alpha == 0) continue;
-            unsigned inverse = 255u - eff_alpha;
-            uint32_t old = *pixel;
-            unsigned old_r = (old >> 16) & 0xffu;
-            unsigned old_g = (old >> 8) & 0xffu;
-            unsigned old_b = old & 0xffu;
-            unsigned out_r = ((unsigned)red * eff_alpha + old_r * inverse) / 255u;
-            unsigned out_g = ((unsigned)green * eff_alpha + old_g * inverse) / 255u;
-            unsigned out_b = ((unsigned)blue * eff_alpha + old_b * inverse) / 255u;
-            *pixel = 0xff000000u | ((uint32_t)out_r << 16) | ((uint32_t)out_g << 8) | (uint32_t)out_b;
+        }
+    }
+    /* two corner bands: top [0, radius) and bottom [height-radius, height) */
+    for (int band = 0; band < 2; band++) {
+        int row_start = band == 0 ? 0 : height - radius;
+        int row_end = band == 0 ? radius : height;
+        if (row_start < 0) row_start = 0;
+        if (row_end > height) row_end = height;
+        for (int row = row_start; row < row_end; row++) {
+            int py = y + row;
+            if (py < y0 || py >= y1) continue;
+            int mid_start = x + radius;
+            int mid_end = x + width - radius;
+            int span_start = mid_start > x0 ? mid_start : x0;
+            int span_end = mid_end < x1 ? mid_end : x1;
+            if (span_start < span_end) {
+                if (opaque) fill_opaque_rect(renderer, span_start, py, span_end - span_start, 1, red, green, blue);
+                else blend_span_pixels(renderer, span_start, py, span_end - span_start, red, green, blue, alpha);
+            }
+            int corner_y = row < radius ? radius : height - radius;
+            int left_start = x0;
+            int left_end = x + radius < x1 ? x + radius : x1;
+            int right_start = x + width - radius > x0 ? x + width - radius : x0;
+            int right_end = x1;
+            for (int side = 0; side < 2; side++) {
+                int start = side == 0 ? left_start : right_start;
+                int end = side == 0 ? left_end : right_end;
+                if (start >= end) continue;
+                int corner_x = side == 0 ? x + radius : x + width - radius;
+                for (int column = start; column < end; column++) {
+                    double dx = (double)corner_x - ((double)column + 0.5);
+                    double dy = (double)corner_y - ((double)py + 0.5);
+                    double dist = sqrt(dx * dx + dy * dy);
+                    double edge = (double)radius + 0.5 - dist;
+                    if (edge <= 0.0) continue;
+                    double coverage = edge >= 1.0 ? 1.0 : edge;
+                    unsigned eff_alpha = (unsigned)((double)alpha * coverage + 0.5);
+                    if (eff_alpha == 0) continue;
+                    uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)py * renderer_target_stride(renderer) + (size_t)column;
+                    if (opaque && eff_alpha >= 255u) {
+                        *pixel = packed;
+                    } else {
+                        unsigned inverse = 255u - eff_alpha;
+                        uint32_t old = *pixel;
+                        unsigned old_r = (old >> 16) & 0xffu;
+                        unsigned old_g = (old >> 8) & 0xffu;
+                        unsigned old_b = old & 0xffu;
+                        unsigned out_r = div255((unsigned)red * eff_alpha + old_r * inverse);
+                        unsigned out_g = div255((unsigned)green * eff_alpha + old_g * inverse);
+                        unsigned out_b = div255((unsigned)blue * eff_alpha + old_b * inverse);
+                        *pixel = 0xff000000u | ((uint32_t)out_r << 16) | ((uint32_t)out_g << 8) | (uint32_t)out_b;
+                    }
+                }
+            }
         }
     }
 }
@@ -1031,14 +1130,15 @@ void term_renderer_draw_text(TermRenderer *renderer, int x, int y, const char *t
     if (count == 0) return;
     pixman_color_t foreground = rgb_color(red, green, blue);
     int pen_x = x;
-    struct fcft_text_run *run = fcft_rasterize_text_run_utf32(renderer->font, count, scalars, FCFT_SUBPIXEL_DEFAULT);
+    bool owned = false;
+    struct fcft_text_run *run = acquire_text_run(renderer, renderer->font, scalars, count, &owned);
     if (run != NULL) {
         for (size_t i = 0; i < run->count; i++) {
             const struct fcft_glyph *glyph = run->glyphs[i];
             composite_glyph(renderer, foreground, glyph, pen_x, y);
             if (glyph != NULL) pen_x += glyph->advance.x > 0 ? glyph->advance.x : renderer->cell_width;
         }
-        fcft_text_run_destroy(run);
+        if (owned) fcft_text_run_destroy(run);
     } else {
         for (size_t i = 0; i < count; i++) {
             const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(renderer->font, scalars[i], FCFT_SUBPIXEL_DEFAULT);
@@ -1241,6 +1341,7 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
        fonts whose ink stays within line height — one pass suffices. */
     bool redraw_rows[1024] = {false};
     bool expansion_needed;
+    renderer->defer_cell_damage = true;
     do {
         renderer->ink_row_min = 0x7fffffff;
         renderer->ink_row_max = -1;
@@ -1386,6 +1487,26 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
             }
         }
     } while (expansion_needed);
+    renderer->defer_cell_damage = false;
+    /* one damage rectangle per redrawn text row: the grid redraw pass is
+       contiguous horizontal bands, so this collapses thousands of per-cell
+       and per-glyph unions into a handful of rectangles and lets the damage
+       region stay small enough for exact-rect presentation */
+    unsigned row_pixels = (unsigned)terminal_columns * (unsigned)renderer->cell_width;
+    uint16_t run_start = 0;
+    bool in_run = false;
+    for (uint16_t row = 0; row <= terminal_rows; row++) {
+        bool redraw = row < terminal_rows && redraw_rows[row];
+        if (redraw && !in_run) {
+            run_start = row;
+            in_run = true;
+        } else if (!redraw && in_run) {
+            damage_add(renderer, origin_x,
+                       origin_y + (int)run_start * renderer->cell_height,
+                       (int)row_pixels, (int)(row - run_start) * renderer->cell_height);
+            in_run = false;
+        }
+    }
     renderer->cache_valid = true;
     renderer->cache_scroll_offset = scroll_offset;
     renderer->cache_cursor_style = (uint8_t)cursor_style;

@@ -1,7 +1,7 @@
 diff -ruN a/src/video/wayland/SDL_waylandframebuffer.c b/src/video/wayland/SDL_waylandframebuffer.c
 --- a/src/video/wayland/SDL_waylandframebuffer.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/video/wayland/SDL_waylandframebuffer.c	2026-12-15 00:51:45.847392174 -0500
-@@ -0,0 +1,354 @@
++++ b/src/video/wayland/SDL_waylandframebuffer.c	2026-12-15 02:44:17.413647405 -0500
+@@ -0,0 +1,413 @@
 +/*
 +  Simple DirectMedia Layer
 +  Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
@@ -45,13 +45,16 @@ diff -ruN a/src/video/wayland/SDL_waylandframebuffer.c b/src/video/wayland/SDL_w
 + * client memory directly. This implements the window framebuffer interface
 + * used by the SDL software renderer and SDL_GetWindowSurface().
 + *
-+ * Design: SDL renders into a persistent front buffer it owns. On update, the
-+ * complete front buffer is copied into a free wl_buffer slot and committed
-+ * with the exact damage rectangles as wl_surface damage. The full copy is
-+ * important: the surface alternates between slots, and a slot whose memory
-+ * was only partially refreshed would show stale pixels everywhere outside
-+ * the damage rectangles of this particular frame (ghosting / flicker).
-+ * The damage rectangles still travel verbatim to the compositor, so its
++ * Design: SDL renders into a persistent front buffer it owns. The surface
++ * alternates between two wl_buffer slots. Each slot remembers which regions
++ * of the front buffer changed since that slot was last synchronized; a
++ * commit copies only those dirty rectangles from front into the slot (a
++ * full copy remains the fallback when the accumulated region overflows).
++ * This is important for two reasons: a slot whose memory was only partially
++ * refreshed would otherwise show stale pixels outside this frame's damage
++ * rects (ghosting / flicker), and copying megabytes of unchanged pixels on
++ * every cursor blink or tab-slide frame dominated presentation cost. The
++ * damage rectangles still travel verbatim to the compositor, so its
 + * recomposition work stays proportional to what actually changed rather
 + * than to the bounding box of distant changes (the previous implementation
 + * collapsed all rects into one bounding box — a cursor blink plus a tab
@@ -65,6 +68,7 @@ diff -ruN a/src/video/wayland/SDL_waylandframebuffer.c b/src/video/wayland/SDL_w
 +
 +#define WAYLAND_FB_SLOTS 2
 +#define WAYLAND_FB_MAX_DAMAGE 64
++#define WAYLAND_FB_SLOT_MAX_DIRTY 128
 +
 +typedef struct Wayland_Framebuffer
 +{
@@ -83,6 +87,13 @@ diff -ruN a/src/video/wayland/SDL_waylandframebuffer.c b/src/video/wayland/SDL_w
 +    SDL_Rect damage[WAYLAND_FB_MAX_DAMAGE];
 +    int damage_count;
 +    bool damage_full;
++    /* Regions of the persistent front buffer modified since each slot's
++     * backing store was last synchronized. Only these rectangles are copied
++     * into a slot before it is attached, instead of memcpy'ing the whole
++     * front buffer (megabytes at desktop resolutions) on every present. */
++    SDL_Rect slot_dirty[WAYLAND_FB_SLOTS][WAYLAND_FB_SLOT_MAX_DIRTY];
++    int slot_dirty_count[WAYLAND_FB_SLOTS];
++    bool slot_dirty_full[WAYLAND_FB_SLOTS];
 +    SDL_Window *window;
 +} Wayland_Framebuffer;
 +
@@ -162,11 +173,26 @@ diff -ruN a/src/video/wayland/SDL_waylandframebuffer.c b/src/video/wayland/SDL_w
 +    (void)video;
 +}
 +
-+static void framebuffer_add_damage(Wayland_Framebuffer *fb, const SDL_Rect *rects, int numrects)
++static void framebuffer_slot_add_dirty(Wayland_Framebuffer *fb, int slot, const SDL_Rect *rect)
 +{
-+    if (fb->damage_full) {
++    if (fb->slot_dirty_full[slot]) {
 +        return;
 +    }
++    if (rect->x == 0 && rect->y == 0 && rect->w == fb->width && rect->h == fb->height) {
++        fb->slot_dirty_full[slot] = true;
++        fb->slot_dirty_count[slot] = 0;
++        return;
++    }
++    if (fb->slot_dirty_count[slot] >= WAYLAND_FB_SLOT_MAX_DIRTY) {
++        fb->slot_dirty_full[slot] = true;
++        fb->slot_dirty_count[slot] = 0;
++        return;
++    }
++    fb->slot_dirty[slot][fb->slot_dirty_count[slot]++] = *rect;
++}
++
++static void framebuffer_add_damage(Wayland_Framebuffer *fb, const SDL_Rect *rects, int numrects)
++{
 +    for (int i = 0; i < numrects; i++) {
 +        SDL_Rect clipped = rects[i];
 +        if (clipped.x < 0) {
@@ -183,15 +209,45 @@ diff -ruN a/src/video/wayland/SDL_waylandframebuffer.c b/src/video/wayland/SDL_w
 +        if (clipped.x == 0 && clipped.y == 0 && clipped.w == fb->width && clipped.h == fb->height) {
 +            fb->damage_full = true;
 +            fb->damage_count = 0;
++            for (int slot = 0; slot < WAYLAND_FB_SLOTS; slot++) {
++                fb->slot_dirty_full[slot] = true;
++                fb->slot_dirty_count[slot] = 0;
++            }
 +            return;
++        }
++        for (int slot = 0; slot < WAYLAND_FB_SLOTS; slot++) {
++            framebuffer_slot_add_dirty(fb, slot, &clipped);
++        }
++        if (fb->damage_full) {
++            continue;
 +        }
 +        if (fb->damage_count >= WAYLAND_FB_MAX_DAMAGE) {
 +            fb->damage_full = true;
 +            fb->damage_count = 0;
-+            return;
++            continue;
 +        }
 +        fb->damage[fb->damage_count++] = clipped;
 +    }
++}
++
++static void framebuffer_sync_slot(Wayland_Framebuffer *fb, int slot)
++{
++    uint8_t *backing = (uint8_t *)fb->memory + fb->slot_size * (size_t)slot;
++    if (fb->slot_dirty_full[slot]) {
++        SDL_memcpy(backing, fb->front, fb->slot_size);
++    } else {
++        const uint8_t *source = (const uint8_t *)fb->front;
++        for (int i = 0; i < fb->slot_dirty_count[slot]; i++) {
++            const SDL_Rect *rect = &fb->slot_dirty[slot][i];
++            size_t row_bytes = (size_t)rect->w * 4u;
++            for (int row = rect->y; row < rect->y + rect->h; row++) {
++                size_t offset = (size_t)row * (size_t)fb->pitch + (size_t)rect->x * 4u;
++                SDL_memcpy(backing + offset, source + offset, row_bytes);
++            }
++        }
++    }
++    fb->slot_dirty_full[slot] = false;
++    fb->slot_dirty_count[slot] = 0;
 +}
 +
 +static void framebuffer_commit_pending(Wayland_Framebuffer *fb)
@@ -228,8 +284,7 @@ diff -ruN a/src/video/wayland/SDL_waylandframebuffer.c b/src/video/wayland/SDL_w
 +        return;
 +    }
 +
-+    uint8_t *backing = (uint8_t *)fb->memory + fb->slot_size * (size_t)slot;
-+    SDL_memcpy(backing, fb->front, fb->slot_size);
++    framebuffer_sync_slot(fb, slot);
 +
 +    wl_surface_attach(data->surface, fb->buffers[slot], 0, 0);
 +    bool damage_buffer = wl_surface_get_version(data->surface) >= WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION;
@@ -315,6 +370,10 @@ diff -ruN a/src/video/wayland/SDL_waylandframebuffer.c b/src/video/wayland/SDL_w
 +    }
 +    data->framebuffer = fb;
 +    for (int i = 0; i < WAYLAND_FB_SLOTS; i++) {
++        /* both slot buffers start zeroed like fb->front; mark them fully
++           dirty so the first commit still synchronizes unconditionally */
++        fb->slot_dirty_full[i] = true;
++        fb->slot_dirty_count[i] = 0;
 +        fb->buffers[i] = wl_shm_pool_create_buffer(fb->pool, (int)(fb->slot_size * (size_t)i),
 +                                                   w, h, fb->pitch, WL_SHM_FORMAT_XRGB8888);
 +        if (!fb->buffers[i]) {
@@ -358,7 +417,7 @@ diff -ruN a/src/video/wayland/SDL_waylandframebuffer.c b/src/video/wayland/SDL_w
 +#endif // SDL_VIDEO_DRIVER_WAYLAND
 diff -ruN a/src/video/wayland/SDL_waylandframebuffer.h b/src/video/wayland/SDL_waylandframebuffer.h
 --- a/src/video/wayland/SDL_waylandframebuffer.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/video/wayland/SDL_waylandframebuffer.h	2026-12-15 00:51:45.847392174 -0500
++++ b/src/video/wayland/SDL_waylandframebuffer.h	2026-12-15 02:44:17.413647405 -0500
 @@ -0,0 +1,33 @@
 +/*
 +  Simple DirectMedia Layer
@@ -394,8 +453,8 @@ diff -ruN a/src/video/wayland/SDL_waylandframebuffer.h b/src/video/wayland/SDL_w
 +
 +#endif // SDL_waylandframebuffer_h_
 diff -ruN a/src/video/wayland/SDL_waylandvideo.c b/src/video/wayland/SDL_waylandvideo.c
---- a/src/video/wayland/SDL_waylandvideo.c	2026-12-15 00:51:45.847392174 -0500
-+++ b/src/video/wayland/SDL_waylandvideo.c	2026-12-15 00:51:45.855392143 -0500
+--- a/src/video/wayland/SDL_waylandvideo.c	2026-12-15 02:44:17.409647428 -0500
++++ b/src/video/wayland/SDL_waylandvideo.c	2026-12-15 02:44:35.465542640 -0500
 @@ -38,6 +38,7 @@
  #include "SDL_waylandvideo.h"
  #include "SDL_waylandvulkan.h"
@@ -415,8 +474,8 @@ diff -ruN a/src/video/wayland/SDL_waylandvideo.c b/src/video/wayland/SDL_wayland
      device->HideWindow = Wayland_HideWindow;
      device->RaiseWindow = Wayland_RaiseWindow;
 diff -ruN a/src/video/wayland/SDL_waylandwindow.h b/src/video/wayland/SDL_waylandwindow.h
---- a/src/video/wayland/SDL_waylandwindow.h	2026-12-15 00:51:45.851392158 -0500
-+++ b/src/video/wayland/SDL_waylandwindow.h	2026-12-15 00:51:45.851392158 -0500
+--- a/src/video/wayland/SDL_waylandwindow.h	2026-12-15 02:44:17.409647428 -0500
++++ b/src/video/wayland/SDL_waylandwindow.h	2026-12-15 02:44:17.417647382 -0500
 @@ -132,6 +132,10 @@
      struct wl_buffer **icon_buffers;
      int icon_buffer_count;
