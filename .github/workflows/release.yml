@@ -9,6 +9,10 @@ permissions:
 
 jobs:
   release:
+    # the signing key lives in the release environment secret, so a
+    # release can be cut and signed from any machine that can push a
+    # tag — no local signing key involved on the releasing machine
+    environment: release
     strategy:
       fail-fast: false
       matrix:
@@ -139,10 +143,37 @@ jobs:
             niatemu --version 2>/dev/null | grep -F 'niatemu ${GITHUB_REF_NAME#v}'
           "
 
+      - name: sign release artifacts
+        env:
+          NIATEMU_RELEASE_SIGNING_KEY: ${{ secrets.NIATEMU_RELEASE_SIGNING_KEY }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          # ssh detached signatures over the deb and its checksum list,
+          # verified here against the public key committed in this repo
+          # (.github/release-signing.pub). a missing secret fails the
+          # release outright — never ship unsigned artifacts
+          if [ -z "$NIATEMU_RELEASE_SIGNING_KEY" ]; then
+            echo "::error::NIATEMU_RELEASE_SIGNING_KEY secret missing — refusing to ship unsigned release"
+            exit 1
+          fi
+          KEY="$RUNNER_TEMP/niatemu-signing"
+          printf '%s\n' "$NIATEMU_RELEASE_SIGNING_KEY" > "$KEY"
+          chmod 600 "$KEY"
+          DEB="niatemu_${GITHUB_REF_NAME#v}_${ARCH}.deb"
+          sha256sum "$DEB" > "SHA256SUMS-${ARCH}"
+          ssh-keygen -Y sign -f "$KEY" -n niatemu-release "$DEB" "SHA256SUMS-${ARCH}"
+          rm -f "$KEY"
+          ssh-keygen -Y verify -f .github/release-signing.pub -I release -n niatemu-release -s "$DEB.sig" < "$DEB"
+          ssh-keygen -Y verify -f .github/release-signing.pub -I release -n niatemu-release -s "SHA256SUMS-${ARCH}.sig" < "SHA256SUMS-${ARCH}"
+
       - name: create github release
         uses: softprops/action-gh-release@v2
         with:
-          files: niatemu_*_${{ matrix.arch }}.deb
+          files: |
+            niatemu_*_${{ matrix.arch }}.deb
+            niatemu_*_${{ matrix.arch }}.deb.sig
+            SHA256SUMS-${{ matrix.arch }}
+            SHA256SUMS-${{ matrix.arch }}.sig
           generate_release_notes: true
 
       - name: update apt repository
