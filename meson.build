@@ -354,6 +354,7 @@ if filcc.found()
     'src/core/unicode.c', 'src/core/input.c', 'src/core/sixel.c',
     'third_party/utf8proc/utf8proc.c', 'third_party/utf8proc/utf8proc.h',
     'third_party/utf8proc/utf8proc_data.c',
+    'src/core/core_internal.h', 'src/core/term.h', 'src/core/unicode.h', 'src/core/input.h',
   ]
   iso_parser = custom_target('niatemu-parser',
     output: 'niatemu-parser',

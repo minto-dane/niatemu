@@ -78,7 +78,8 @@ typedef struct IsoViewState {
     IsoClient *client;
     TermCell *shadow;        /* columns*rows cells in renderer form */
     IsoCell *raw;            /* matching iso cells — grapheme decoding needs offsets */
-    IsoCell *scratch;        /* staging for parser-reported damaged rows only */
+    IsoCell *scratch;        /* private staging, swapped with raw on full frames */
+    size_t capacity;         /* cells per buffer, shared by all three */
     uint16_t columns;
     uint16_t rows;
     uint16_t scroll_offset;

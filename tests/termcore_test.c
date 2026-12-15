@@ -1,4 +1,5 @@
 #include "core/input.h"
+#include "core/core_internal.h"
 #include "core/term.h"
 
 #include <stdio.h>
@@ -31,6 +32,48 @@ static TermTerminal *make_terminal(uint16_t columns, uint16_t rows)
 static void write_text(TermTerminal *terminal, const char *text)
 {
     CHECK(term_write(terminal, (const uint8_t *)text, strlen(text)) == strlen(text));
+}
+
+/* Compare batched writes against the byte dispatcher, including transitions
+   that consume the last glyph or transfer ownership out of a recycled row. */
+static void test_run_boundaries(void)
+{
+    TermConfig config = {.columns = 11, .rows = 5, .max_columns = 16, .max_rows = 8,
+                         .scrollback_lines = 5};
+    TermTerminal *bulk = term_new(&config, NULL);
+    TermTerminal *scalar = term_new(&config, NULL);
+    CHECK(bulk != NULL && scalar != NULL);
+    const char *const inputs[] = {
+        "abcdefghijk", "\xcc\x81", "nop\x1b[3b", "界語\rABCD", "\r1234\xe2", "\x82\xac",
+        "\x1b[?7lABCDEFGHIJKLMNO\x1b[?7h", "\x1b(0lqkx\x1b(Btest",
+        "\x1b[4hxyz\x1b[4l", "\x1b[?69h\x1b[3;8s\rMNOPQRSTUVWXYZ\x1b[?69l",
+        "\x1b[2;4r\x1b[3;1H\x1b[2Labc\x1b[M\x1b[S\x1b[2T\x1b[r",
+        "\x1b]8;;https://example.org\x1b\\linked\x1b]8;;\x1b\\\r\n",
+        "abcde\xcc\x81\r\n", "abcde\xcc\x81\r\n", "\x1b[32mgreen\x1b[0m\r\n",
+        "\x1b[?1049hfirst\r\nsecond\r\nthird\r\nfourth\r\nfifth\r\nsixth\x1b[?1049l",
+        "AAA\r\nBBB\r\nCCC\r\nDDD\r\nEEE\r\nFFF\r\nGGG\r\nHHH\r\nIII\r\nJJJ\r\n",
+    };
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+        write_text(bulk, inputs[i]);
+        for (const char *p = inputs[i]; *p != '\0'; p++) terminal_parser_byte(scalar, (uint8_t)*p);
+        CHECK(term_validate_invariants(bulk) && term_validate_invariants(scalar));
+        CHECK(term_cursor(bulk).row == term_cursor(scalar).row);
+        CHECK(term_cursor(bulk).column == term_cursor(scalar).column);
+        CHECK(term_wrap_pending(bulk) == term_wrap_pending(scalar));
+        CHECK(term_take_events(bulk) == term_take_events(scalar));
+        CHECK(term_scrollback_count(bulk) == term_scrollback_count(scalar));
+        CHECK(term_scrollback_epoch(bulk) == term_scrollback_epoch(scalar));
+        for (uint16_t row = 0; row < term_scrollback_count(bulk) + config.rows; row++) {
+            CHECK(term_logical_row_wrapped(bulk, row) == term_logical_row_wrapped(scalar, row));
+            uint8_t a[512], b[512];
+            size_t n = term_line_copy_text(bulk, row, a, sizeof(a));
+            CHECK(n <= sizeof(a) && n == term_line_copy_text(scalar, row, b, sizeof(b)));
+            CHECK(memcmp(a, b, n) == 0);
+        }
+    }
+    CHECK(term_resize(bulk, 7, 4) && term_validate_invariants(bulk));
+    term_free(scalar);
+    term_free(bulk);
 }
 
 static void test_plain_text(void)
@@ -2106,6 +2149,7 @@ static void test_hyperlink_rejects_unsafe_or_truncated_uri(void)
 int main(void)
 {
     test_plain_text();
+    test_run_boundaries();
     test_newline_and_carriage_return();
     test_csi_cursor_and_erase();
     test_sgr_is_visible_in_written_cells();

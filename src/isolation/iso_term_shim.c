@@ -418,7 +418,8 @@ const TermCell *term_row_cells(const TermTerminal *terminal, uint16_t row, uint1
 {
     if (terminal == NULL) return NULL;
     IsoShimTerminal *shim = ISO_CACHE(terminal);
-    (void)iso_refresh_if_needed(shim);
+    /* term_view_from_terminal refreshes at the frame boundary. Don't pull
+       in a different generation between row comparison and painting. */
     if (row >= shim->view.rows || shim->view.shadow == NULL || shim->view.columns == 0) return NULL;
     if (columns_out != NULL) *columns_out = shim->view.columns;
     return &shim->view.shadow[(size_t)row * shim->view.columns];

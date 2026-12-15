@@ -4,7 +4,7 @@
    see docs/parser-isolation-threat-model.md */
 
 #define _GNU_SOURCE
-#include "core/term.h"
+#include "core/core_internal.h"
 #include "isolation/iso_protocol.h"
 
 #include <errno.h>
@@ -309,21 +309,9 @@ static uint32_t iso_string_push(uint8_t *base, IsoHeader *header, const char *te
    and hyperlink accessors; only composed scalars and linked cells pay the
    lookups. this runs for every visible cell on every published frame and
    the parser is Fil-C compiled */
-static void iso_serialize_cell(uint8_t *base, IsoHeader *header, IsoCell *target,
-                               TermTerminal *terminal, const TermCell *cell)
+static void iso_serialize_strings(uint8_t *base, IsoHeader *header, IsoCell *target,
+                                  TermTerminal *terminal, const TermCell *cell)
 {
-        if (cell == NULL) {
-            memset(target, 0, sizeof(*target));
-            return;
-        }
-        target->scalar = cell->scalar;
-        target->width = cell->width;
-        target->continuation = cell->continuation ? 1u : 0u;
-        target->attrs = cell->attrs;
-        target->foreground = cell->foreground;
-        target->background = cell->background;
-        target->grapheme_off = 0;
-        target->hyperlink_off = 0;
         /* multi-scalar graphemes: the scalar field alone is lossy, so the
            full sequence goes into the string region as utf-8. plain
            scalars (everything below the composed sentinel range) are
@@ -366,33 +354,58 @@ static void iso_serialize_cell(uint8_t *base, IsoHeader *header, IsoCell *target
         }
 }
 
-/* visible rows: contiguous screen storage gives us the whole row in one
-   pointer (term_row_cells), so publishing a row is a flat loop instead of
-   a per-cell accessor call with bounds checks and row-order indirection.
-   the parser is Fil-C compiled and this is the per-frame hot path */
+/* Keep the hot loop free of per-cell API calls and string scratch space. */
+static bool iso_write_span(uint8_t *base, IsoHeader *header, IsoCell *out,
+                           TermTerminal *terminal, const TermCell *cells, uint16_t width)
+{
+    bool has_strings = false;
+    for (uint16_t i = 0; i < width; i++) {
+        const TermCell *cell = &cells[i];
+        out[i] = (IsoCell){
+            .scalar = cell->scalar, .width = cell->width,
+            .continuation = cell->continuation ? 1u : 0u,
+            .attrs = cell->attrs, .foreground = cell->foreground, .background = cell->background,
+        };
+        if (cell->scalar >= TERM_COMPOSED_BASE || cell->hyperlink != 0) {
+            iso_serialize_strings(base, header, &out[i], terminal, cell);
+            has_strings = true;
+        }
+    }
+    return has_strings;
+}
+
 static void iso_write_row(uint8_t *base, IsoHeader *header, IsoCell *out,
                           TermTerminal *terminal, uint16_t row, uint16_t columns)
 {
     uint16_t row_width = 0;
     const TermCell *cells = term_row_cells(terminal, row, &row_width);
-    for (uint16_t column = 0; column < columns; column++) {
-        const TermCell *cell = cells != NULL && column < row_width ? &cells[column] : NULL;
-        iso_serialize_cell(base, header, &out[column], terminal, cell);
-    }
+    if (row_width > columns) row_width = columns;
+    iso_write_span(base, header, out, terminal, cells, row_width);
+    if (row_width < columns) memset(out + row_width, 0, (columns - row_width) * sizeof(*out));
 }
 
-/* scrollback lines live in variable-length per-line allocations with no
-   contiguous-width guarantee, so they keep the accessor path */
-static void iso_write_scrollback_row(uint8_t *base, IsoHeader *header, IsoCell *out,
+/* Resolve the ring slot once. A trimmed suffix is a run of default blanks,
+   not zero-width cells. */
+static bool iso_write_scrollback_row(uint8_t *base, IsoHeader *header, IsoCell *out,
                                      TermTerminal *terminal, uint16_t line, uint16_t columns)
 {
-    for (uint16_t column = 0; column < columns; column++) {
-        const TermCell *cell = term_scrollback_cell_at(terminal, line, column);
-        iso_serialize_cell(base, header, &out[column], terminal, cell);
-    }
+    uint16_t width;
+    const TermCell *cells = terminal_history_span(terminal, line, &width);
+    if (width > columns) width = columns;
+    bool has_strings = iso_write_span(base, header, out, terminal, cells, width);
+    for (uint16_t i = width; i < columns; i++)
+        out[i] = (IsoCell){.scalar = ' ', .width = 1};
+    return has_strings;
 }
 
 static bool colors_seeded;
+
+static uint64_t monotonic_ns(void)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) return 0;
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
 
 int main(int argc, char **argv)
 {
@@ -406,8 +419,8 @@ int main(int argc, char **argv)
     uint16_t columns = (uint16_t)atoi(argv[3]);
     uint16_t rows = (uint16_t)atoi(argv[4]);
     const char *shell = argv[5];
-    if (columns == 0 || columns > ISO_MAX_COLUMNS) columns = 80;
-    if (rows == 0 || rows > ISO_MAX_ROWS) rows = 24;
+    if (columns == 0 || columns > ISO_LAYOUT_COLUMNS) columns = 80;
+    if (rows == 0 || rows > ISO_LAYOUT_ROWS) rows = 24;
 
     size_t segment_size = iso_segment_size(columns, rows);
     if (ftruncate(shm_fd, (off_t)segment_size) != 0) {
@@ -463,8 +476,8 @@ int main(int argc, char **argv)
        DECCOLM and friends resize the terminal from within the core, and
        term_resize validates against these caps. backing store still starts
        small and grows on demand, so the generous ceiling costs nothing */
-    config.max_columns = 2048;
-    config.max_rows = 1024;
+    config.max_columns = ISO_LAYOUT_COLUMNS;
+    config.max_rows = ISO_LAYOUT_ROWS;
     TermError error = TERM_ERROR_NONE;
     TermTerminal *terminal = term_new(&config, &error);
     if (terminal == NULL) {
@@ -529,10 +542,6 @@ int main(int argc, char **argv)
                             };
                             (void)ioctl(master, TIOCSWINSZ, &resize_size);
                             (void)term_resize(terminal, resize_columns, resize_rows);
-                            header->columns = resize_columns;
-                            header->rows = resize_rows;
-                            columns = resize_columns;
-                            rows = resize_rows;
                             resize_seen = true;
                             dirty = true;
                         }
@@ -555,9 +564,19 @@ int main(int argc, char **argv)
         if ((fds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
             uint8_t input[8192];
             ssize_t count;
+            /* A producer can keep the PTY readable indefinitely. Bound the
+               drain to one display interval, checking control readiness
+               more often so keys, resizes and shutdown can cut in. Short
+               interactive writes still publish immediately on EAGAIN. */
+            uint64_t start = monotonic_ns();
+            size_t drained = 0;
+            unsigned reads = 0;
             while ((count = read(master, input, sizeof(input))) > 0) {
                 (void)term_write(terminal, input, (size_t)count);
                 dirty = true;
+                drained += (size_t)count;
+                if (monotonic_ns() - start >= 1000000000u / 60u || drained >= 1024u * 1024u) break;
+                if (++reads % 8u == 0 && poll(&fds[1], 1, 0) > 0) break;
             }
             /* shell exit detection: bsd returns eof (0) on the master once
                the child closes its side; linux returns EIO (-1) instead —
@@ -732,47 +751,41 @@ int main(int argc, char **argv)
         static uint16_t last_published_count = UINT16_MAX;
         static uint32_t last_published_epoch = 0;
         static uint32_t scrollback_ring_tail = 0;
+        static bool string_slots[ISO_SCROLLBACK_ROWS];
+        static bool history_has_strings;
         uint16_t current_count = term_scrollback_count(terminal);
         uint32_t current_epoch = term_scrollback_epoch(terminal);
         bool geometry_resize = resize_seen;
         resize_seen = false;
         bool scrollback_event = (events & TERM_EVENT_SCROLLBACK_CHANGED) != 0;
-        bool scrollback_dirty = scrollback_event || geometry_resize || frame == 1 ||
+        bool scrollback_dirty = scrollback_event || geometry_resize || geometry_changed || frame == 1 ||
                                 current_count != last_published_count ||
                                 current_epoch != last_published_epoch;
         IsoCell *scrollback = (IsoCell *)(base + ISO_SCROLLBACK_OFF);
-        if (scrollback_dirty) {
+        if (scrollback_dirty || history_has_strings) {
             uint32_t pushes = current_epoch - last_published_epoch;
             bool full = frame == 1 || geometry_resize || geometry_changed ||
                         last_published_count == UINT16_MAX ||
                         current_count < last_published_count ||
-                        pushes == 0;
-            if (full) {
-                /* structural change (first frame, clear, reflow, resize):
-                   rewrite every live logical line in order and reset the
-                   ring so logical line 0 sits at slot 0 */
-                for (uint16_t line = 0; line < current_count && line < ISO_SCROLLBACK_ROWS; line++) {
-                    iso_write_scrollback_row(base, header, scrollback + (size_t)line * ISO_LAYOUT_COLUMNS,
-                                             terminal, line, live_columns);
-                }
-                scrollback_ring_tail = (uint32_t)current_count % ISO_SCROLLBACK_ROWS;
-            } else {
-                /* append only the pushes: every push lands at the next ring
-                   slot (tail advances by the push count modulo capacity).
-                   if more lines were pushed than the ring holds, the oldest
-                   retained logical line is the (pushes - count)-th push.
-                   lines not touched keep their previous slot contents. */
-                uint16_t new_back = pushes > current_count ? current_count : (uint16_t)pushes;
-                uint32_t first_push = pushes - new_back;
-                for (uint16_t j = 0; j < new_back; j++) {
-                    uint16_t logical = (uint16_t)(current_count - new_back + j);
-                    uint32_t slot = (scrollback_ring_tail + first_push + j) % ISO_SCROLLBACK_ROWS;
-                    iso_write_scrollback_row(base, header,
-                                             scrollback + (size_t)slot * ISO_LAYOUT_COLUMNS,
-                                             terminal, logical, live_columns);
-                }
-                scrollback_ring_tail = (scrollback_ring_tail + pushes) % ISO_SCROLLBACK_ROWS;
+                        (scrollback_dirty && pushes == 0);
+            scrollback_ring_tail = full ? (uint32_t)current_count % ISO_SCROLLBACK_ROWS
+                                        : (scrollback_ring_tail + pushes) % ISO_SCROLLBACK_ROWS;
+            uint32_t start = (scrollback_ring_tail + ISO_SCROLLBACK_ROWS - current_count) % ISO_SCROLLBACK_ROWS;
+            uint16_t retained = full || pushes >= current_count ? 0 : (uint16_t)(current_count - pushes);
+            /* Offsets into the string pool are frame-local. Among retained
+               rows, only those with composed text or links need re-interning.
+               Plain output takes the append-only path, even on a full ring. */
+            uint16_t first = history_has_strings ? 0 : retained;
+            history_has_strings = false;
+            for (uint16_t line = first; line < current_count; line++) {
+                uint32_t slot = (start + line) % ISO_SCROLLBACK_ROWS;
+                if (line < retained && !string_slots[slot]) continue;
+                string_slots[slot] = iso_write_scrollback_row(base, header,
+                    scrollback + (size_t)slot * ISO_LAYOUT_COLUMNS, terminal, line, live_columns);
+                history_has_strings |= string_slots[slot];
             }
+        }
+        if (scrollback_dirty) {
             memset(header->scrollback_wrapped, 0, sizeof(header->scrollback_wrapped));
             for (uint16_t line = 0; line < current_count && line < 1024; line++) {
                 if (term_logical_row_wrapped(terminal, line)) {

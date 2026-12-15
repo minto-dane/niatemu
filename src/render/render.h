@@ -41,8 +41,7 @@ bool term_renderer_resize(TermRenderer *renderer, uint16_t columns, uint16_t row
    modes through this interface rather than a concrete terminal object, so
    the same rendering pipeline serves both the in-process termcore and the
    memory-safe parser process's shared-memory frames (see
-   docs/parser-isolation-threat-model.md). function pointers are resolved
-   per row/cell access — measurable overhead is nil next to shaping. */
+   docs/parser-isolation-threat-model.md). */
 typedef struct TermCellView {
     const void *opaque;
     /* visible cell access — same semantics as term_view_cell_at: the
@@ -59,6 +58,9 @@ typedef struct TermCellView {
     uint16_t cursor_column;
     uint8_t cursor_style;
     bool cursor_blink;
+    /* Optional contiguous live row. Valid until the next provider access;
+       grapheme expansion does not invalidate it. */
+    const TermCell *(*row_cells)(const void *opaque, uint16_t row, uint16_t *columns);
 } TermCellView;
 
 /* wrap a live in-process terminal as a view */

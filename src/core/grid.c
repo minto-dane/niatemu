@@ -97,16 +97,34 @@ void terminal_clear_range(TermTerminal *terminal, uint16_t row, uint16_t first, 
     }
 }
 
-void terminal_clear_row(TermTerminal *terminal, uint16_t row)
+static void clear_row_after_transfer(TermTerminal *terminal, uint16_t row, uint16_t transferred)
 {
-    if (row >= terminal->rows) {
-        return;
+    TermCell *cells = &terminal->screen[terminal_index(terminal, row, 0)];
+    uint16_t width = terminal->columns;
+    if (terminal_has_shared_cells(terminal)) {
+        for (uint16_t col = transferred; col < width; col++) {
+            terminal_cell_unref(terminal, cells[col]);
+        }
     }
+    /* Repeated scrolling usually erases with exactly the same pen. A
+       reference-free tile lets libc fill a typical row in one copy. */
     TermCell blank = terminal_blank_like(terminal);
-    for (uint16_t column = 0; column < terminal->columns; column++) {
-        terminal_assign_cell(terminal, row, column, blank);
+    const TermCell *key = terminal->blank_run;
+    size_t tile = sizeof(terminal->blank_run) / sizeof(*key);
+    if (key->width == 0 || key->attrs != blank.attrs || key->drawn != blank.drawn ||
+        key->foreground != blank.foreground || key->background != blank.background) {
+        for (size_t i = 0; i < tile; i++) terminal->blank_run[i] = blank;
+    }
+    for (size_t i = 0; i < width; i += tile) {
+        size_t n = width - i < tile ? width - i : tile;
+        memcpy(cells + i, terminal->blank_run, n * sizeof(*cells));
     }
     terminal->screen_wrapped[terminal->screen_order[row]] = 0;
+}
+
+void terminal_clear_row(TermTerminal *terminal, uint16_t row)
+{
+    if (row < terminal->rows) clear_row_after_transfer(terminal, row, 0);
 }
 
 void terminal_reset_row_lengths(TermTerminal *terminal)
@@ -148,21 +166,26 @@ static uint16_t clamp_amount(uint16_t amount, uint16_t limit)
     return amount == 0 || amount > limit ? limit : amount;
 }
 
-static void copy_screen_row(TermTerminal *terminal, uint16_t destination, uint16_t source)
+/* Wrapped flags and cell references belong to physical rows. Rotate just
+   their indices, even for partial-height scrolling regions (e.g. editors). */
+static void rotate_rows(uint16_t *order, uint16_t height, uint16_t amount, bool down)
 {
-    if (destination == source) {
-        return;
+    if (amount == height) return;
+    size_t keep = (size_t)height - amount;
+    uint16_t *head = order + (down ? keep : 0);
+    uint16_t *tail = order + (down ? 0 : keep);
+    uint16_t *dst = order + (down ? amount : 0);
+    uint16_t *src = order + (down ? 0 : amount);
+    if (amount == 1) {
+        uint16_t first = *head;
+        memmove(dst, src, keep * sizeof(*order));
+        *tail = first;
+    } else {
+        uint16_t saved[1024]; /* validated max_rows */
+        memcpy(saved, head, amount * sizeof(*order));
+        memmove(dst, src, keep * sizeof(*order));
+        memcpy(tail, saved, amount * sizeof(*order));
     }
-    TermCell *destination_row = &terminal->screen[terminal_index(terminal, destination, 0)];
-    TermCell *source_row = &terminal->screen[terminal_index(terminal, source, 0)];
-    for (uint16_t column = 0; column < terminal->columns; column++) {
-        terminal_cell_ref(terminal, source_row[column]);
-    }
-    for (uint16_t column = 0; column < terminal->columns; column++) {
-        terminal_cell_unref(terminal, destination_row[column]);
-    }
-    memcpy(destination_row, source_row, (size_t)terminal->columns * sizeof(TermCell));
-    terminal->screen_wrapped[terminal->screen_order[destination]] = terminal->screen_wrapped[terminal->screen_order[source]];
 }
 
 static bool adjust_logical_row(uint32_t *row)
@@ -207,13 +230,8 @@ static void grid_adjust_marks_for_eviction(TermTerminal *terminal)
     }
 }
 
-void grid_push_scrollback_row_source(TermTerminal *terminal, TermCell *screen,
-                                     uint16_t *order, uint8_t *wrapped, uint16_t row)
+static void move_row_to_scrollback(TermTerminal *terminal, uint16_t row)
 {
-    if (terminal->scrollback_limit == 0) {
-        return;
-    }
-
     uint16_t slot;
     if (terminal->scrollback_count < terminal->scrollback_limit) {
         slot = (uint16_t)((terminal->scrollback_start + terminal->scrollback_count) % terminal->scrollback_limit);
@@ -224,16 +242,12 @@ void grid_push_scrollback_row_source(TermTerminal *terminal, TermCell *screen,
         grid_adjust_marks_for_eviction(terminal);
     }
 
-    TermCell *source = &screen[(size_t)order[row] * terminal->max_columns];
-    scrollback_line_store(terminal, slot, source, terminal->columns, wrapped[order[row]]);
+    TermCell *source = &terminal->screen[terminal_index(terminal, row, 0)];
+    uint8_t wrapped = terminal->screen_wrapped[terminal->screen_order[row]];
+    uint16_t moved = scrollback_line_store(terminal, slot, source, terminal->columns, wrapped, true);
+    clear_row_after_transfer(terminal, row, moved);
     terminal->scrollback_epoch++;
     terminal->events |= TERM_EVENT_SCROLLBACK_CHANGED;
-}
-
-static void push_scrollback_row(TermTerminal *terminal, uint16_t row)
-{
-    grid_push_scrollback_row_source(terminal, terminal->screen, terminal->screen_order,
-                                    terminal->screen_wrapped, row);
 }
 
 void grid_clear_scrollback(TermTerminal *terminal)
@@ -279,34 +293,14 @@ void grid_scroll_up(TermTerminal *terminal, uint16_t amount)
     bool full_screen = top == 0 && bottom == terminal->rows - 1;
     bool full_width = horizontal_scroll_full_width(terminal);
 
-    if (full_screen && full_width) {
+    if (full_width) {
+        bool save = full_screen && terminal->active_screen == TERM_SCREEN_NORMAL &&
+                    terminal->scrollback_limit != 0;
         for (uint16_t i = 0; i < amount; i++) {
-            if (terminal->active_screen == TERM_SCREEN_NORMAL) {
-                push_scrollback_row(terminal, i);
-            }
+            if (save) move_row_to_scrollback(terminal, i);
+            else terminal_clear_row(terminal, (uint16_t)(top + i));
         }
-        uint16_t order[1024];
-        for (uint16_t row = 0; row < terminal->rows; row++) {
-            order[row] = terminal->screen_order[(uint16_t)((row + amount) % terminal->rows)];
-        }
-        for (uint16_t row = 0; row < terminal->rows; row++) {
-            terminal->screen_order[row] = order[row];
-        }
-        for (uint16_t row = (uint16_t)(terminal->rows - amount); row < terminal->rows; row++) {
-            terminal_clear_row(terminal, row);
-        }
-    } else if (full_width) {
-        /* single-pass shift: iterating upward, the source row is always
-           below the destination and is only overwritten after it has been
-           copied — so one pass over the region suffices. the previous
-           shape repeated the full-region copy amount times (the audit's
-           C-3 quadratic) */
-        for (int row = top; row + amount <= bottom; row++) {
-            copy_screen_row(terminal, (uint16_t)row, (uint16_t)(row + amount));
-        }
-        for (int row = bottom - amount + 1; row <= bottom; row++) {
-            terminal_clear_row(terminal, (uint16_t)row);
-        }
+        rotate_rows(terminal->screen_order + top, height, amount, false);
     } else {
         uint16_t left = terminal->left_margin;
         uint16_t right = terminal->right_margin;
@@ -331,27 +325,10 @@ void grid_scroll_down(TermTerminal *terminal, uint16_t amount)
     uint16_t bottom = terminal->scroll_bottom;
     uint16_t height = (uint16_t)(bottom - top + 1);
     amount = clamp_amount(amount, height);
-    bool full_screen = top == 0 && bottom == terminal->rows - 1;
     bool full_width = horizontal_scroll_full_width(terminal);
 
-    if (full_screen && full_width) {
-        uint16_t order[1024];
-        for (uint16_t row = 0; row < terminal->rows; row++) {
-            order[row] = terminal->screen_order[(uint16_t)((row + terminal->rows - amount) % terminal->rows)];
-        }
-        for (uint16_t row = 0; row < terminal->rows; row++) {
-            terminal->screen_order[row] = order[row];
-        }
-        for (uint16_t row = 0; row < amount; row++) {
-            terminal_clear_row(terminal, row);
-        }
-    } else if (full_width) {
-        /* single-pass shift downward: iterating from the bottom up, each
-           source row lies above its destination and is copied before it
-           can be overwritten */
-        for (int row = bottom; row - amount >= top; row--) {
-            copy_screen_row(terminal, (uint16_t)row, (uint16_t)(row - amount));
-        }
+    if (full_width) {
+        rotate_rows(terminal->screen_order + top, height, amount, true);
         for (int row = top; row < top + amount; row++) {
             terminal_clear_row(terminal, (uint16_t)row);
         }
@@ -385,10 +362,12 @@ void grid_insert_lines(TermTerminal *terminal, uint16_t amount)
     amount = clamp_amount(amount, height);
     if (!full_width) terminal->cursor.column = terminal->left_margin;
 
-    /* single-pass downward shift (same argument as grid_scroll_down) */
-    for (int row = terminal->scroll_bottom; row - amount >= terminal->cursor.row; row--) {
-        if (full_width) copy_screen_row(terminal, (uint16_t)row, (uint16_t)(row - amount));
-        else copy_screen_row_columns(terminal, (uint16_t)row, (uint16_t)(row - amount), terminal->left_margin, terminal->right_margin);
+    if (full_width) {
+        rotate_rows(terminal->screen_order + terminal->cursor.row, height, amount, true);
+    } else {
+        for (int row = terminal->scroll_bottom; row - amount >= terminal->cursor.row; row--) {
+            copy_screen_row_columns(terminal, (uint16_t)row, (uint16_t)(row - amount), terminal->left_margin, terminal->right_margin);
+        }
     }
     for (int row = terminal->cursor.row; row < terminal->cursor.row + amount; row++) {
         if (full_width) terminal_clear_row(terminal, (uint16_t)row);
@@ -416,10 +395,12 @@ void grid_delete_lines(TermTerminal *terminal, uint16_t amount)
     amount = clamp_amount(amount, height);
     if (!full_width) terminal->cursor.column = terminal->left_margin;
 
-    /* single-pass upward shift */
-    for (int row = terminal->cursor.row; row + amount <= terminal->scroll_bottom; row++) {
-        if (full_width) copy_screen_row(terminal, (uint16_t)row, (uint16_t)(row + amount));
-        else copy_screen_row_columns(terminal, (uint16_t)row, (uint16_t)(row + amount), terminal->left_margin, terminal->right_margin);
+    if (full_width) {
+        rotate_rows(terminal->screen_order + terminal->cursor.row, height, amount, false);
+    } else {
+        for (int row = terminal->cursor.row; row + amount <= terminal->scroll_bottom; row++) {
+            copy_screen_row_columns(terminal, (uint16_t)row, (uint16_t)(row + amount), terminal->left_margin, terminal->right_margin);
+        }
     }
     for (int row = terminal->scroll_bottom - amount + 1; row <= terminal->scroll_bottom; row++) {
         if (full_width) terminal_clear_row(terminal, (uint16_t)row);
@@ -742,6 +723,50 @@ void terminal_tab(TermTerminal *terminal)
     terminal->cursor.column = next;
     terminal->wrap_pending = false;
     terminal->events |= TERM_EVENT_CURSOR_CHANGED;
+}
+
+/* Commit a run inside one row. Only the final glyph is observable by
+   REP, a combining mark, cursor queries or the next write. Stop BEFORE
+   anything that needs charset, grapheme, wide-pair or refcount handling. */
+size_t terminal_put_ascii(TermTerminal *terminal, const uint8_t *bytes, size_t length)
+{
+    if (terminal->single_shift != 0 || terminal->gsets[terminal->gl_charset & 3u] == '0' ||
+        (terminal->parser.grapheme_have_last && terminal->parser.grapheme_last >= 0x80u) ||
+        (terminal->modes & TERM_MODE_INSERT) != 0 || terminal->pen.hyperlink != 0 ||
+        (terminal->wrap_pending && (terminal->modes & TERM_MODE_AUTOWRAP) != 0)) return 0;
+
+    uint16_t row = terminal->cursor.row;
+    uint16_t start = terminal->cursor.column;
+    uint16_t edge = terminal_right_edge(terminal);
+    if (row >= terminal->rows || start > edge || edge >= terminal->columns) return 0;
+    size_t span = (size_t)edge + 1u - start;
+    if (span > length) span = length;
+    TermCell *dst = &terminal->screen[terminal_index(terminal, row, start)];
+    TermCell cell = terminal->pen;
+    cell.width = 1;
+    cell.continuation = false;
+    cell.drawn = true;
+    size_t n = 0;
+    for (; n < span; n++) {
+        uint8_t c = bytes[n];
+        if (c < 0x20 || c > 0x7e || dst[n].width != 1 || dst[n].continuation ||
+            dst[n].hyperlink != 0 || terminal_composed_scalar(dst[n].scalar)) break;
+        cell.scalar = c;
+        dst[n] = cell;
+    }
+    if (n == 0) return 0;
+    uint16_t last = (uint16_t)(start + n - 1u);
+    terminal->parser.grapheme_last = cell.scalar;
+    terminal->parser.grapheme_have_last = true;
+    terminal->parser.repeat_scalars[0] = cell.scalar;
+    terminal->parser.repeat_length = 1;
+    terminal->parser.last_glyph_row = row;
+    terminal->parser.last_glyph_column = last;
+    terminal->parser.last_glyph_valid = true;
+    terminal->wrap_pending = last == edge;
+    terminal->cursor.column = last == edge ? edge : (uint16_t)(last + 1u);
+    terminal->events |= TERM_EVENT_SCREEN_CHANGED | TERM_EVENT_CURSOR_CHANGED;
+    return n;
 }
 
 void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar)

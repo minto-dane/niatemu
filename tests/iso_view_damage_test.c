@@ -292,6 +292,24 @@ int main(void)
     CHECK(iso_view_refresh(&view));
     CHECK(shadow_at(&view, 0, 0)->scalar == 'N');
 
+    /* The same area with a different pitch is still a geometry change.
+       A partial conversion here would leave the last two rows stale. */
+    publish_begin(&seg, 10, 0, 1);
+    seg.header->columns = 2;
+    seg.header->rows = 3;
+    seg_set_cell(&seg, 2, 1, 'X', 0x123456u, 0);
+    publish_end(&seg);
+    CHECK(!iso_view_refresh_cell(&view));
+    CHECK(view.columns == 3 && view.rows == 2);
+    CHECK(iso_view_refresh(&view));
+    CHECK(view.columns == 2 && view.rows == 3);
+    CHECK(shadow_at(&view, 2, 1)->scalar == 'X');
+    publish_begin(&seg, 11, 0, 0);
+    seg.header->columns = ISO_LAYOUT_COLUMNS + 1u;
+    publish_end(&seg);
+    CHECK(!iso_view_refresh(&view));
+    CHECK(shadow_at(&view, 2, 1)->scalar == 'X');
+
     iso_view_destroy(&view);
     iso_client_destroy(&client); /* also closes the adopted shm fd */
     munmap(mapping, segment_size);

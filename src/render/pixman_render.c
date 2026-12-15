@@ -10,6 +10,8 @@
 #include <limits.h>
 #include <string.h>
 
+#define TILE_BUDGET (2u * 1024u * 1024u)
+
 struct TermRenderer {
     bool ligatures;
     struct fcft_font *font;
@@ -38,6 +40,18 @@ struct TermRenderer {
     uint8_t palette[256][3];
     TermCell *cell_cache;
     uint16_t *cursor_cache;
+    bool row_blink[1024];
+    /* FIFO atlas of fully composited, self-contained rows. Separate from
+       presentation memory, which can be reclaimed or covered by overlays. */
+    uint8_t *tiles;
+    uint16_t tile_columns;
+    unsigned tile_count;
+    unsigned tile_next;
+    unsigned tile_hint;
+    bool tile_eligible;
+    bool tile_spill[64];
+    bool spills_down;
+    int tile_y;
     bool cache_valid;
     uint16_t cache_scroll_offset;
     uint8_t cache_cursor_style;
@@ -76,8 +90,7 @@ struct TermRenderer {
        content rewritten moments ago, exactly as the pre-reclaim renderer
        behaved. rendering is idempotent under repetition because fills
        erase before blending. */
-    int ink_row_min;
-    int ink_row_max;
+    bool ink_rows[1024];
     /* while a terminal draw pass runs, per-cell and per-glyph damage is
        suppressed and one rectangle per redrawn text row is recorded at the
        end instead. the previous per-cell unions produced thousands of
@@ -416,6 +429,7 @@ void term_renderer_free(TermRenderer *renderer)
     free(renderer->pixels);
     free(renderer->cell_cache);
     free(renderer->cursor_cache);
+    free(renderer->tiles);
     free(renderer);
 }
 
@@ -428,6 +442,7 @@ void term_renderer_set_color_state(TermRenderer *renderer, const uint8_t foregro
     if (background != NULL) memcpy(renderer->default_background_rgb, background, 3);
     if (cursor != NULL) memcpy(renderer->cursor_rgb, cursor, 3);
     if (palette != NULL) memcpy(renderer->palette, palette, sizeof(renderer->palette));
+    renderer->tile_count = renderer->tile_next = renderer->tile_hint = 0;
     term_renderer_invalidate(renderer);
 }
 
@@ -461,15 +476,20 @@ bool term_renderer_resize(TermRenderer *renderer, uint16_t columns, uint16_t row
     if (renderer == NULL || columns == 0 || rows == 0) {
         return false;
     }
-    renderer->columns = columns;
-    renderer->rows = rows;
-    free(renderer->cell_cache);
-    renderer->cell_cache = calloc((size_t)columns * rows, sizeof(TermCell));
-    renderer->cursor_cache = calloc(rows, sizeof(uint16_t));
-    renderer->cache_valid = false;
-    if (renderer->cell_cache == NULL || renderer->cursor_cache == NULL) {
+    TermCell *cells = calloc((size_t)columns * rows, sizeof(TermCell));
+    uint16_t *cursors = calloc(rows, sizeof(uint16_t));
+    if (cells == NULL || cursors == NULL) {
+        free(cells);
+        free(cursors);
         return false;
     }
+    free(renderer->cell_cache);
+    free(renderer->cursor_cache);
+    renderer->cell_cache = cells;
+    renderer->cursor_cache = cursors;
+    renderer->columns = columns;
+    renderer->rows = rows;
+    renderer->cache_valid = false;
     return allocate_image(renderer);
 }
 
@@ -487,11 +507,12 @@ static void warm_font_fallback(TermRenderer *renderer)
 
 static void ink_track(TermRenderer *renderer, int surface_y, int height)
 {
-    if (height <= 0) return;
+    if (height <= 0 || !renderer->defer_cell_damage) return;
     int top_row = (surface_y - renderer->origin_y) / renderer->cell_height;
     int bottom_row = (surface_y - renderer->origin_y + height - 1) / renderer->cell_height;
-    if (top_row < renderer->ink_row_min) renderer->ink_row_min = top_row;
-    if (bottom_row > renderer->ink_row_max) renderer->ink_row_max = bottom_row;
+    if (top_row < 0) top_row = 0;
+    if (bottom_row > 1023) bottom_row = 1023;
+    for (int i = top_row; i <= bottom_row; i++) renderer->ink_rows[i] = true;
 }
 
 static void damage_add(TermRenderer *renderer, int x, int y, int width, int height)
@@ -586,6 +607,30 @@ static void draw_underline(TermRenderer *renderer, const TermCell *cell, int x, 
     }
 }
 
+#if (defined(__SSE2__) || defined(__ARM_NEON)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && \
+    (defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 12))
+#define RENDER_VECTOR_A8 1
+typedef uint8_t Bytes4 __attribute__((vector_size(4)));
+typedef uint8_t Bytes8 __attribute__((vector_size(8)));
+typedef uint16_t Channels8 __attribute__((vector_size(16)));
+
+/* Two BGRA pixels per 128-bit vector (SSE2 / NEON). The largest intermediate
+   is 255*255 + 128 + 254 = 65407, so the scalar rounding fits in 16 bits.
+   Fixed-size memcpy permits unaligned masks and keeps ASan checks intact. */
+static inline void blend_pair(uint32_t *dst, Channels8 color, Bytes8 coverage)
+{
+    Bytes8 pixels;
+    memcpy(&pixels, dst, sizeof(pixels));
+    Channels8 old = __builtin_convertvector(pixels, Channels8);
+    Channels8 a = __builtin_convertvector(coverage, Channels8);
+    Channels8 t = color * a + old * (255u - a) + 128u;
+    pixels = __builtin_convertvector((t + (t >> 8)) >> 8, Bytes8);
+    memcpy(dst, &pixels, sizeof(pixels));
+}
+#else
+#define RENDER_VECTOR_A8 0
+#endif
+
 /* fast path for grayscale glyphs: blend the 8-bit alpha coverage mask into
    the framebuffer directly. profiling at very large grid sizes showed the
    generic path — a solid-fill allocation plus a tiny pixman composite per
@@ -619,7 +664,17 @@ static void composite_glyph_direct(TermRenderer *renderer, uint8_t fr, uint8_t f
     for (int row = 0; row < height; row++) {
         const uint8_t *alpha = bits + (size_t)(src_y + row) * (size_t)stride + (size_t)src_x;
         uint32_t *pixel = renderer_target_pixels(renderer) + (size_t)(dy + row) * renderer_target_stride(renderer) + (size_t)dx;
-        for (int column = 0; column < width; column++) {
+        int column = 0;
+#if RENDER_VECTOR_A8
+        Channels8 color = {fb, fg_channel, fr, 255, fb, fg_channel, fr, 255};
+        for (; column <= width - 4; column += 4) {
+            Bytes4 a;
+            memcpy(&a, alpha + column, sizeof(a));
+            blend_pair(pixel + column, color, __builtin_shufflevector(a, a, 0,0,0,0,1,1,1,1));
+            blend_pair(pixel + column + 2, color, __builtin_shufflevector(a, a, 2,2,2,2,3,3,3,3));
+        }
+#endif
+        for (; column < width; column++) {
             unsigned a = alpha[column];
             if (a != 0) {
                 uint32_t old = pixel[column];
@@ -697,6 +752,13 @@ static void composite_glyph(TermRenderer *renderer, pixman_color_t foreground,
 {
     if (glyph == NULL || glyph->pix == NULL) {
         return;
+    }
+    if (renderer->tile_eligible) {
+        int left = x + glyph->x;
+        int top = y + renderer->baseline - glyph->y - renderer->tile_y;
+        if (left < 0 || top < 0 || left + glyph->width > renderer->tile_columns * renderer->cell_width ||
+            top + glyph->height > 2 * renderer->cell_height) renderer->tile_eligible = false;
+        else if (top + glyph->height > renderer->cell_height) renderer->spills_down = true;
     }
     if (glyph->is_color_glyph) {
         int dgx = x + renderer->origin_x + glyph->x;
@@ -859,28 +921,30 @@ static struct fcft_text_run *acquire_text_run(TermRenderer *renderer, struct fcf
     return run;
 }
 
-static void draw_ascii_text_run(TermRenderer *renderer, const TermCellView *view,
+static void draw_ascii_text_run(TermRenderer *renderer, const TermCellView *view, const TermCell *span,
                                 uint16_t row, uint16_t first_column, uint16_t end_column,
                                 uint16_t scroll_offset, int y, pixman_color_t foreground)
 {
     uint32_t scalars[1024];
-    const TermCell *cells[1024];
     size_t count = 0;
+    uint16_t attrs = 0;
     for (uint16_t column = first_column; column < end_column && count < 1024; column++) {
-        const TermCell *cell = view->cell_at(view->opaque, row, column, scroll_offset);
+        const TermCell *cell = span != NULL ? &span[column] : view->cell_at(view->opaque, row, column, scroll_offset);
         if (cell == NULL) break;
-        cells[count] = cell;
+        if (count == 0) attrs = cell->attrs;
         scalars[count++] = cell->scalar;
     }
     if (count == 0) return;
-    struct fcft_font *font = font_for_attrs(renderer, cells[0]->attrs);
+    struct fcft_font *font = font_for_attrs(renderer, attrs);
 
     bool owned = false;
     struct fcft_text_run *run = acquire_text_run(renderer, font, scalars, count, &owned);
     if (run == NULL) {
         for (size_t index = 0; index < count; index++) {
             int x = (int)(first_column + (uint16_t)index) * renderer->cell_width;
-            draw_cell_text(renderer, view, cells[index], x, y, renderer->cell_width, foreground);
+            uint16_t col = (uint16_t)(first_column + index);
+            const TermCell *cell = span != NULL ? &span[col] : view->cell_at(view->opaque, row, col, scroll_offset);
+            if (cell != NULL) draw_cell_text(renderer, view, cell, x, y, renderer->cell_width, foreground);
         }
         return;
     }
@@ -1210,9 +1274,70 @@ static bool same_cell(const TermCell *left, const TermCell *right)
            left->background == right->background;
 }
 
+static const TermCell *live_span(const TermCellView *view, uint16_t row, uint16_t scroll_offset)
+{
+    if (scroll_offset != 0 || view->row_cells == NULL) return NULL;
+    uint16_t width = 0;
+    const TermCell *cells = view->row_cells(view->opaque, row, &width);
+    return width == view->columns ? cells : NULL;
+}
+
+/* Each atlas entry is a complete row key followed by packed scanlines.
+   Probe the successor of the last hit first: a scroll usually traverses
+   the FIFO in insertion order. Never assume a matching hash means equal
+   pixels or copy from the (potentially discarded) old window surface. */
+static bool row_tile(TermRenderer *r, const TermCell *span, int y, bool store, bool repaint_below)
+{
+    if (span == NULL || r->tile_columns == 0) return false;
+    size_t keys = (size_t)r->tile_columns * sizeof(*span);
+    size_t pitch = (size_t)r->tile_columns * (size_t)r->cell_width * sizeof(uint32_t);
+    size_t bytes = keys + pitch * (size_t)r->cell_height;
+    if (bytes > TILE_BUDGET) return false;
+    unsigned capacity = (unsigned)(TILE_BUDGET / bytes);
+    if (capacity > 64u) capacity = 64u;
+    uint8_t *tile = NULL;
+    if (store) {
+        if (r->tiles == NULL) r->tiles = malloc(TILE_BUDGET);
+        if (r->tiles == NULL) return false;
+        tile = r->tiles + r->tile_next * bytes;
+        memcpy(tile, span, keys);
+        r->tile_spill[r->tile_next] = r->spills_down;
+        if (r->tile_count < capacity) r->tile_count++;
+        r->tile_next = (r->tile_next + 1u) % capacity;
+    } else {
+        unsigned slot = r->tile_hint;
+        for (unsigned n = 0; n < r->tile_count; n++) {
+            uint8_t *candidate = r->tiles + slot * bytes;
+            /* Descenders can extend one pixel into the next row. A
+               top-to-bottom repaint overwrites that ink with opaque
+               backgrounds, but without such a repaint we must draw it. */
+            bool usable = repaint_below || !r->tile_spill[slot];
+            if (++slot == r->tile_count) slot = 0;
+            if (usable && memcmp(candidate, span, keys) == 0) {
+                tile = candidate;
+                r->tile_hint = slot;
+                break;
+            }
+        }
+        if (tile == NULL) return false;
+    }
+    size_t stride = renderer_target_stride(r);
+    uint32_t *target = renderer_target_pixels(r) + (size_t)(r->origin_y + y) * stride + (size_t)r->origin_x;
+    size_t lines = (size_t)r->cell_height;
+    if (pitch == stride * sizeof(uint32_t)) {
+        pitch *= lines;
+        lines = 1;
+    }
+    for (size_t i = 0; i < lines; i++) {
+        uint8_t *pixels = tile + keys + i * pitch;
+        if (store) memcpy(pixels, target + i * stride, pitch);
+        else memcpy(target + i * stride, pixels, pitch);
+    }
+    return true;
+}
+
 static bool row_is_unchanged(TermRenderer *renderer, const TermCellView *view,
-                             uint16_t row, uint16_t scroll_offset, uint16_t cursor_state, uint16_t columns,
-                             bool *blink_seen)
+                             uint16_t row, uint16_t scroll_offset, uint16_t cursor_state, uint16_t columns)
 {
     if (!renderer->cache_valid) {
         return false;
@@ -1222,27 +1347,32 @@ static bool row_is_unchanged(TermRenderer *renderer, const TermCellView *view,
     if (renderer->cursor_cache[row] != cursor_state) {
         return false;
     }
+    const TermCell *span = live_span(view, row, scroll_offset);
+    if (span != NULL) return memcmp(cached, span, columns * sizeof(*span)) == 0;
     for (uint16_t column = 0; column < columns; column++) {
         const TermCell *cell = view->cell_at(view->opaque, row, column, scroll_offset);
         if (cell == NULL || !same_cell(cell, &cached[column])) {
             return false;
         }
-        if ((cell->attrs & TERM_ATTR_BLINK) != 0) *blink_seen = true;
     }
     return true;
 }
 
-static void cache_row(TermRenderer *renderer, const TermCellView *view,
+static void cache_row(TermRenderer *renderer, const TermCellView *view, const TermCell *span,
                       uint16_t row, uint16_t scroll_offset, uint16_t cursor_state, uint16_t columns)
 {
     size_t cache_index = (size_t)row * renderer->columns;
+    renderer->cursor_cache[row] = cursor_state;
+    if (span != NULL) {
+        memcpy(renderer->cell_cache + cache_index, span, columns * sizeof(*span));
+        return;
+    }
     for (uint16_t column = 0; column < columns; column++) {
         const TermCell *cell = view->cell_at(view->opaque, row, column, scroll_offset);
         if (cell != NULL) {
             renderer->cell_cache[cache_index + column] = *cell;
         }
     }
-    renderer->cursor_cache[row] = cursor_state;
 }
 
 static TermCellPoint view_cursor(const TermCellView *view)
@@ -1272,7 +1402,12 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
     (void)pixman_image_set_clip_region32(renderer->image, &clip);
     pixman_region32_fini(&clip);
 
-    renderer->reverse_video = (((TermMode)view->modes) & TERM_MODE_REVERSE_VIDEO) != 0;
+    bool reverse = (((TermMode)view->modes) & TERM_MODE_REVERSE_VIDEO) != 0;
+    if (renderer->tile_columns != terminal_columns || renderer->reverse_video != reverse) {
+        renderer->tile_columns = terminal_columns;
+        renderer->tile_count = renderer->tile_hint = renderer->tile_next = 0;
+    }
+    renderer->reverse_video = reverse;
     const uint8_t *default_fg_rgb = renderer->reverse_video ? renderer->default_background_rgb : renderer->default_foreground_rgb;
     const uint8_t *default_bg_rgb = renderer->reverse_video ? renderer->default_foreground_rgb : renderer->default_background_rgb;
     pixman_color_t default_foreground = rgb_color(default_fg_rgb[0], default_fg_rgb[1], default_fg_rgb[2]);
@@ -1300,29 +1435,16 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
 
     bool changed_rows[1024] = {false};
     uint16_t cursor_states[1024];
-    bool blink_seen = false;
     for (uint16_t row = 0; row < terminal_rows; row++) {
         cursor_states[row] = cursor_visible && cursor.row == row ? (uint16_t)(cursor.column + 1u) : 0u;
-        changed_rows[row] = !row_is_unchanged(renderer, view, row, scroll_offset, cursor_states[row], terminal_columns,
-                                               &blink_seen);
+        changed_rows[row] = !row_is_unchanged(renderer, view, row, scroll_offset, cursor_states[row], terminal_columns);
     }
 
     /* blink-toggle precision: a row's rendered output depends on the blink
-       phase only when it contains TERM_ATTR_BLINK cells, and the cursor row
-       depends on it through the cursor overlay. when the phase flipped since
-       the last draw, scan for exactly those rows and mark them changed —
-       every other row is bit-identical and must not redraw. the scan runs at
-       most twice per second (the blink rate) and only on phase flips. */
+       phase only when it contains TERM_ATTR_BLINK cells or the cursor. */
     if (renderer->cache_valid && renderer->blink_visible != renderer->cache_blink_visible) {
         for (uint16_t row = 0; row < terminal_rows; row++) {
-            if (changed_rows[row]) continue;
-            for (uint16_t column = 0; column < terminal_columns; column++) {
-                const TermCell *cell = view->cell_at(view->opaque, row, column, scroll_offset);
-                if (cell != NULL && (cell->attrs & TERM_ATTR_BLINK) != 0) {
-                    changed_rows[row] = true;
-                    break;
-                }
-            }
+            if (renderer->row_blink[row]) changed_rows[row] = true;
         }
         if (cursor_blink && scroll_offset == 0 && cursor.row < terminal_rows) {
             changed_rows[cursor.row] = true;
@@ -1343,8 +1465,7 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
     bool expansion_needed;
     renderer->defer_cell_damage = true;
     do {
-        renderer->ink_row_min = 0x7fffffff;
-        renderer->ink_row_max = -1;
+        memset(renderer->ink_rows, 0, terminal_rows * sizeof(bool));
         expansion_needed = false;
         for (uint16_t row = 0; row < terminal_rows; row++) {
             redraw_rows[row] = redraw_rows[row] ||
@@ -1359,10 +1480,32 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
             continue;
         }
         uint16_t cursor_state = cursor_states[row];
+        const TermCell *span = live_span(view, row, scroll_offset);
+        int y = (int)row * renderer->cell_height;
+        renderer->row_blink[row] = false;
+        bool repaint_below = row + 1 < terminal_rows && redraw_rows[row + 1];
+        if (row_tile(renderer, span, y, false, repaint_below)) {
+            cache_row(renderer, view, span, row, scroll_offset, cursor_state, terminal_columns);
+            continue;
+        }
+        renderer->tile_y = y;
+        renderer->tile_eligible = span != NULL;
+        renderer->spills_down = false;
+        /* Only cache self-contained cells. No pooled grapheme ids, dynamic
+           decorations or blinking. A wide pair must fully cover both cells.
+           Ink extents are checked in composite_glyph before clipping. */
+        for (uint16_t i = 0; renderer->tile_eligible && i < terminal_columns; i++) {
+            const TermCell *c = &span[i];
+            if (c->scalar > 0x10ffffu || c->continuation || c->hyperlink != 0 ||
+                (c->attrs & ~(TERM_ATTR_BOLD | TERM_ATTR_FAINT | TERM_ATTR_ITALIC |
+                              TERM_ATTR_INVERSE | TERM_ATTR_CONCEAL)) != 0)
+                renderer->tile_eligible = false;
+            if (c->width == 2 && i + 1 < terminal_columns && span[i + 1].continuation) i++;
+            else if (c->width != 1) renderer->tile_eligible = false;
+        }
         for (uint16_t column = 0; column < terminal_columns; column++) {
             int x = (int)column * renderer->cell_width;
-            int y = (int)row * renderer->cell_height;
-            const TermCell *cell = view->cell_at(view->opaque, row, column, scroll_offset);
+            const TermCell *cell = span != NULL ? &span[column] : view->cell_at(view->opaque, row, column, scroll_offset);
             if (cell == NULL) {
                 fill_cell(renderer, x, y, renderer->cell_width, renderer->cell_height, default_background);
                 continue;
@@ -1373,51 +1516,55 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
                  * here would overwrite the right half of the wide glyph */
                 continue;
             }
-            if ((cell->attrs & TERM_ATTR_BLINK) != 0) blink_seen = true;
+            if ((cell->attrs & TERM_ATTR_BLINK) != 0) renderer->row_blink[row] = true;
             int cell_pixel_width = renderer->cell_width * (cell->width == 2 ? 2 : 1);
+
+            /* Erased suffixes and indentation need just one solid fill. */
+            if (span != NULL && cell->scalar == ' ' && cell->width == 1 &&
+                cell->attrs == 0 && cell->hyperlink == 0) {
+                uint16_t end = (uint16_t)(column + 1u);
+                while (end < terminal_columns && span[end].scalar == ' ' &&
+                       span[end].width == 1 && !span[end].continuation &&
+                       span[end].attrs == 0 && span[end].hyperlink == 0 &&
+                       span[end].background == cell->background) end++;
+                fill_cell(renderer, x, y, (end - column) * renderer->cell_width, renderer->cell_height,
+                          resolve_color(renderer, term_color_unpack(cell->background), false));
+                column = (uint16_t)(end - 1u);
+                continue;
+            }
 
             if (renderer->ligatures && shaped_run_candidate(view, cell) &&
                 (cell->attrs & TERM_ATTR_CONCEAL) == 0 &&
                 ((cell->attrs & TERM_ATTR_BLINK) == 0 || renderer->blink_visible)) {
                 uint16_t end_column = (uint16_t)(column + 1u);
-                while (end_column < terminal_columns) {
-                    const TermCell *next = view->cell_at(view->opaque, row, end_column, scroll_offset);
+                while (end_column < terminal_columns && end_column - column < 1024) {
+                    const TermCell *next = span != NULL ? &span[end_column] : view->cell_at(view->opaque, row, end_column, scroll_offset);
                     if (!shaped_run_candidate(view, next) || !same_shape_style(cell, next)) break;
                     end_column++;
                 }
                 if ((unsigned)(end_column - column) >= 2u) {
-                    for (uint16_t part = column; part < end_column; part++) {
-                        const TermCell *part_cell = view->cell_at(view->opaque, row, part, scroll_offset);
-                        int part_x = (int)part * renderer->cell_width;
-                        if (part_cell == NULL) {
-                            fill_cell(renderer, part_x, y, renderer->cell_width, renderer->cell_height, default_background);
-                            continue;
-                        }
-                        pixman_color_t part_foreground = resolve_color(renderer, term_color_unpack(part_cell->foreground), true);
-                        pixman_color_t part_background = resolve_color(renderer, term_color_unpack(part_cell->background), false);
-                        if ((part_cell->attrs & TERM_ATTR_INVERSE) != 0) {
-                            part_background = part_foreground;
-                        }
-                        /* foreground is uniform across the shaped run (same_shape_style groups
-                           runs by foreground), so only the per-cell background is needed here */
-                        fill_cell(renderer, part_x, y, renderer->cell_width, renderer->cell_height, part_background);
-                    }
+                    /* same_shape_style includes both colors and all attrs. */
                     pixman_color_t run_foreground = resolve_color(renderer, term_color_unpack(cell->foreground), true);
+                    pixman_color_t run_background = resolve_color(renderer, term_color_unpack(cell->background), false);
                     if ((cell->attrs & TERM_ATTR_INVERSE) != 0) {
-                        pixman_color_t inverse_background = resolve_color(renderer, term_color_unpack(cell->background), false);
-                        run_foreground = inverse_background;
+                        pixman_color_t tmp = run_background;
+                        run_background = run_foreground;
+                        run_foreground = tmp;
                     }
+                    fill_cell(renderer, x, y, (end_column - column) * renderer->cell_width,
+                              renderer->cell_height, run_background);
                     if ((cell->attrs & TERM_ATTR_FAINT) != 0) run_foreground = dim_color(run_foreground);
-                    draw_ascii_text_run(renderer, view, row, column, end_column, scroll_offset, y, run_foreground);
+                    draw_ascii_text_run(renderer, view, span, row, column, end_column, scroll_offset, y, run_foreground);
+                    if (cell->hyperlink == 0 && (cell->attrs & (TERM_ATTR_UNDERLINE | TERM_ATTR_UNDERLINE_DOUBLE |
+                            TERM_ATTR_UNDERLINE_CURLY | TERM_ATTR_UNDERLINE_DOTTED | TERM_ATTR_UNDERLINE_DASHED |
+                            TERM_ATTR_STRIKE | TERM_ATTR_OVERLINE)) == 0) {
+                        column = (uint16_t)(end_column - 1u);
+                        continue;
+                    }
                     for (uint16_t part = column; part < end_column; part++) {
-                        const TermCell *part_cell = view->cell_at(view->opaque, row, part, scroll_offset);
-                        if (part_cell == NULL) continue; /* background already filled above */
+                        const TermCell *part_cell = cell;
                         int part_x = (int)part * renderer->cell_width;
-                        pixman_color_t part_foreground = resolve_color(renderer, term_color_unpack(part_cell->foreground), true);
-                        if ((part_cell->attrs & TERM_ATTR_INVERSE) != 0) {
-                            part_foreground = resolve_color(renderer, term_color_unpack(part_cell->background), false);
-                        }
-                        if ((part_cell->attrs & TERM_ATTR_FAINT) != 0) part_foreground = dim_color(part_foreground);
+                        pixman_color_t part_foreground = run_foreground;
                         if (part_cell->hyperlink != 0 ||
                             (part_cell->attrs & (TERM_ATTR_UNDERLINE | TERM_ATTR_UNDERLINE_DOUBLE |
                                                 TERM_ATTR_UNDERLINE_CURLY | TERM_ATTR_UNDERLINE_DOTTED |
@@ -1472,16 +1619,17 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
                 fill_cell(renderer, x, y, cell_pixel_width, 1, foreground);
             }
         }
-        cache_row(renderer, view, row, scroll_offset, cursor_state, terminal_columns);
+        if (renderer->tile_eligible && (!renderer->spills_down || repaint_below))
+            (void)row_tile(renderer, span, y, true, repaint_below);
+        renderer->tile_eligible = false;
+        cache_row(renderer, view, span, row, scroll_offset, cursor_state, terminal_columns);
     }
 
         /* expansion check: rows that received ink but are outside the redraw
            set must join it and the pass repeats (see the design note above).
            rows beyond the viewport do not exist, so clip there. */
-        int ink_lo = renderer->ink_row_min < 0 ? 0 : renderer->ink_row_min;
-        int ink_hi = renderer->ink_row_max >= (int)terminal_rows ? (int)terminal_rows - 1 : renderer->ink_row_max;
-        for (int row = ink_lo; row <= ink_hi; row++) {
-            if (!redraw_rows[row]) {
+        for (uint16_t row = 0; row < terminal_rows; row++) {
+            if (renderer->ink_rows[row] && !redraw_rows[row]) {
                 redraw_rows[row] = true;
                 expansion_needed = true;
             }
@@ -1519,7 +1667,7 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
     renderer->cache_origin_x = origin_x;
     renderer->cache_origin_y = origin_y;
     renderer->cache_blink_visible = renderer->blink_visible;
-    renderer->blink_cells_present = blink_seen;
+    renderer->blink_cells_present = memchr(renderer->row_blink, 1, terminal_rows) != NULL;
 
     int cursor_x = (int)cursor.column * renderer->cell_width;
     int cursor_y = (int)cursor.row * renderer->cell_height;
@@ -1554,6 +1702,11 @@ static const TermCell *termcore_view_cell_at(const void *opaque, uint16_t row, u
     return term_view_cell_at((const TermTerminal *)opaque, row, column, scroll_offset);
 }
 
+static const TermCell *termcore_view_row(const void *opaque, uint16_t row, uint16_t *width)
+{
+    return term_row_cells(opaque, row, width);
+}
+
 static size_t termcore_view_grapheme(const void *opaque, const TermCell *cell, uint32_t *scalars_out, size_t capacity)
 {
     return term_cell_grapheme((const TermTerminal *)opaque, cell, scalars_out, capacity);
@@ -1566,6 +1719,7 @@ TermCellView term_view_from_terminal(const TermTerminal *terminal)
     TermCellView view = {
         .opaque = terminal,
         .cell_at = termcore_view_cell_at,
+        .row_cells = termcore_view_row,
         .grapheme = termcore_view_grapheme,
         .columns = term_columns(terminal),
         .rows = term_rows(terminal),

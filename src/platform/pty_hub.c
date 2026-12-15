@@ -35,7 +35,7 @@ static void drain_pipe(int fd)
 static void *pty_hub_main(void *argument)
 {
     PtyHub *hub = argument;
-    uint8_t input[8192];
+    uint32_t acknowledged = 0;
     while (atomic_load_explicit(&hub->running, memory_order_acquire)) {
         struct pollfd descriptors[PTY_HUB_MAX_SESSIONS + 1u];
         unsigned slots[PTY_HUB_MAX_SESSIONS + 1u];
@@ -66,8 +66,15 @@ static void *pty_hub_main(void *argument)
         if ((descriptors[count - 1u].revents & POLLIN) != 0) {
             drain_pipe(hub->wake_pipe[0]);
             uint32_t epoch = atomic_load_explicit(&hub->deactivate_epoch, memory_order_acquire);
-            ssize_t ack = write(hub->ack_pipe[1], &epoch, sizeof(epoch));
-            (void)ack;
+            /* Only deactivation has a reader on the ack pipe. Sending a
+               word per key eventually fills it and blocks the hub. */
+            if (epoch != acknowledged) {
+                ssize_t ack;
+                do {
+                    ack = write(hub->ack_pipe[1], &epoch, sizeof(epoch));
+                } while (ack < 0 && errno == EINTR);
+                if (ack == (ssize_t)sizeof(epoch)) acknowledged = epoch;
+            }
             continue;
         }
         for (size_t descriptor_index = 0; descriptor_index + 1u < count; descriptor_index++) {
@@ -85,8 +92,7 @@ static void *pty_hub_main(void *argument)
                     size_t first = PTY_STREAM_CAPACITY - position;
                     if (first > pending) first = pending;
                     if (first > 8192u) first = 8192u;
-                    memcpy(input, slot->output.bytes + position, first);
-                    ssize_t written = write(descriptors[descriptor_index].fd, input, first);
+                    ssize_t written = write(descriptors[descriptor_index].fd, slot->output.bytes + position, first);
                     if (written > 0) {
                         atomic_store_explicit(&slot->output.head, out_head + (size_t)written, memory_order_release);
                     }
@@ -101,15 +107,15 @@ static void *pty_hub_main(void *argument)
                 (void)nanosleep(&pause_time, NULL);
                 continue;
             }
-            size_t capacity = free_space < sizeof(input) ? free_space : sizeof(input);
-            ssize_t length = read(descriptors[descriptor_index].fd, input, capacity);
+            /* Read into the producer-owned contiguous slice. Publish only
+               after the syscall; the consumer cannot see partial data. */
+            size_t position = tail % PTY_STREAM_CAPACITY;
+            size_t capacity = PTY_STREAM_CAPACITY - position;
+            if (capacity > free_space) capacity = free_space;
+            if (capacity > 8192u) capacity = 8192u;
+            ssize_t length = read(descriptors[descriptor_index].fd, slot->stream.bytes + position, capacity);
             if (length > 0) {
-                size_t position = tail % PTY_STREAM_CAPACITY;
-                size_t first = PTY_STREAM_CAPACITY - position;
                 size_t write_length = (size_t)length;
-                if (first > write_length) first = write_length;
-                memcpy(slot->stream.bytes + position, input, first);
-                if (first < write_length) memcpy(slot->stream.bytes, input + first, write_length - first);
                 atomic_store_explicit(&slot->stream.tail, tail + write_length, memory_order_release);
                 hub_notify_slot(hub, slot);
                 continue;

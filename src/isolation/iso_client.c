@@ -116,16 +116,16 @@ const IsoHeader *iso_client_header(IsoClient *client)
     return (const IsoHeader *)client->base;
 }
 
-/* seqlock read of the two counters: consistent when both are equal and
-   even. the counters are independent 32-bit stores which are atomic on
+/* seqlock read of the two counters: consistent when both are equal.
+   The counters are independent 32-bit stores which are atomic on
    every supported platform, and the writer increments lo before and hi
    after with full barriers */
 static bool iso_seqlock_stable(const IsoHeader *header, uint32_t *lo_out)
 {
     for (int retry = 0; retry < 8; retry++) {
-        uint32_t lo = header->seqlock_lo;
-        __sync_synchronize();
         uint32_t hi = header->seqlock_hi;
+        __sync_synchronize();
+        uint32_t lo = header->seqlock_lo;
         /* two-counter seqlock: lo increments at write start, hi at write
            end — equality is itself the stable condition (during a write
            lo is ahead). parity games are unnecessary with this scheme */
@@ -147,10 +147,11 @@ bool iso_client_read_frame(IsoClient *client, IsoCell *out, size_t cell_capacity
     if (!iso_seqlock_stable(header, &stamp)) return false;
     /* the shared layout uses a fixed stride (ISO_LAYOUT_COLUMNS) while the
        output buffer is densely packed at the live width — copy row by row */
-    const IsoCell *cells = (const IsoCell *)(client->base + header->cell_region_off);
+    const IsoCell *cells = (const IsoCell *)(client->base + ISO_VISIBLE_OFF);
     uint16_t live_columns = header->columns;
     uint16_t live_rows = header->rows;
-    if ((size_t)live_columns * live_rows > cell_capacity) return false;
+    if (live_columns > ISO_LAYOUT_COLUMNS || live_rows > ISO_LAYOUT_ROWS ||
+        (size_t)live_columns * live_rows > cell_capacity) return false;
     for (uint16_t row = 0; row < live_rows; row++) {
         memcpy(out + (size_t)row * live_columns,
                cells + (size_t)row * ISO_LAYOUT_COLUMNS,
@@ -158,15 +159,16 @@ bool iso_client_read_frame(IsoClient *client, IsoCell *out, size_t cell_capacity
     }
     __sync_synchronize();
     /* verify no write overlapped the copy */
-    uint32_t after = header->seqlock_hi;
+    uint32_t after = header->seqlock_lo;
     return after == stamp;
 }
 
 const char *iso_client_string(IsoClient *client, uint32_t offset)
 {
     const IsoHeader *header = iso_client_header(client);
-    if (header == NULL || offset == 0 || offset >= header->string_region_used) return NULL;
-    return (const char *)(client->base + header->string_region_off + offset);
+    if (header == NULL || offset == 0 || offset >= ISO_STRING_REGION_BYTES ||
+        offset >= header->string_region_used) return NULL;
+    return (const char *)(client->base + ISO_STRINGS_OFF + offset);
 }
 
 bool iso_client_input(IsoClient *client, const uint8_t *bytes, size_t length)
@@ -397,6 +399,7 @@ bool iso_view_init(IsoViewState *state, IsoClient *client, uint16_t columns, uin
         return false;
     }
     state->client = client;
+    state->capacity = count;
     state->columns = columns;
     state->rows = rows;
     state->scroll_offset = 0;
@@ -434,7 +437,9 @@ typedef struct IsoFrameSnapshot {
 static bool iso_frame_snapshot(const IsoHeader *header, IsoFrameSnapshot *out)
 {
     for (int retry = 0; retry < 8; retry++) {
-        uint32_t lo = header->seqlock_lo;
+        /* Read the last completed generation first, then the last started
+           generation. The opposite order can miss a writer still active. */
+        uint32_t hi = header->seqlock_hi;
         __sync_synchronize();
         uint16_t columns = header->columns;
         uint16_t rows = header->rows;
@@ -442,7 +447,7 @@ static bool iso_frame_snapshot(const IsoHeader *header, IsoFrameSnapshot *out)
         uint32_t damage_hi = header->damage_row_hi;
         uint32_t counter = header->frame_counter;
         __sync_synchronize();
-        uint32_t hi = header->seqlock_hi;
+        uint32_t lo = header->seqlock_lo;
         if (lo == hi && lo != 0) {
             out->stamp = lo;
             out->frame_counter = counter;
@@ -479,10 +484,11 @@ static bool iso_view_refresh_impl(IsoViewState *state, bool allow_resize)
     IsoFrameSnapshot frame;
     if (!iso_frame_snapshot(header, &frame)) return false;
     if (state->refreshed_frame == frame.frame_counter && state->shadow != NULL) return true;
-    if (frame.columns == 0 || frame.rows == 0) return false;
+    if (frame.columns == 0 || frame.rows == 0 ||
+        frame.columns > ISO_LAYOUT_COLUMNS || frame.rows > ISO_LAYOUT_ROWS) return false;
     size_t needed = (size_t)frame.columns * frame.rows;
-    size_t have = (size_t)state->columns * state->rows;
-    bool geometry_changed = needed != have || state->shadow == NULL ||
+    bool geometry_changed = frame.columns != state->columns || frame.rows != state->rows ||
+                            state->shadow == NULL ||
                             state->raw == NULL || state->scratch == NULL;
     if (geometry_changed && !allow_resize) {
         /* called from a per-cell accessor while the renderer holds cell
@@ -493,38 +499,6 @@ static bool iso_view_refresh_impl(IsoViewState *state, bool allow_resize)
            applies the resize between frames */
         return false;
     }
-    if (geometry_changed) {
-        /* resize the shadow family to match the parser's geometry —
-           resize protocol is capped by the fixed segment size, so this
-           only shrinks/grows within bounded cost. assign each successful
-           realloc immediately: the old code returned false with the old
-           pointers still in the struct even after realloc had moved or
-           freed them (use-after-free on the next refresh) */
-        TermCell *shadow = realloc(state->shadow, needed * sizeof(TermCell));
-        if (shadow != NULL) state->shadow = shadow;
-        IsoCell *raw = realloc(state->raw, needed * sizeof(IsoCell));
-        if (raw != NULL) state->raw = raw;
-        IsoCell *scratch = realloc(state->scratch, needed * sizeof(IsoCell));
-        if (scratch != NULL) state->scratch = scratch;
-        if (shadow == NULL || raw == NULL || scratch == NULL || needed == 0) {
-            /* partial resize leaves the three buffers at different sizes,
-               and no single geometry is then safe to index all of them
-               with — drop them all (dims zero makes cell_at return NULL)
-               and let the next refresh reallocate from scratch */
-            free(state->shadow); free(state->raw); free(state->scratch);
-            state->shadow = NULL; state->raw = NULL; state->scratch = NULL;
-            state->columns = 0;
-            state->rows = 0;
-            state->has_frame = false;
-            state->force_full = true;
-            return false;
-        }
-        state->columns = frame.columns;
-        state->rows = frame.rows;
-        have = needed;
-        state->force_full = true; /* grown tail is uninitialised until a full pass */
-    }
-
     bool damage_sane = frame.damage_lo <= frame.damage_hi &&
                        frame.damage_hi <= (uint32_t)frame.rows;
     /* the parser's damage range describes only the transition from the
@@ -542,52 +516,64 @@ static bool iso_view_refresh_impl(IsoViewState *state, bool allow_resize)
         state->refreshed_frame = frame.frame_counter;
         return true;
     }
-    if (use_damage) {
-        /* damage-based differential conversion, in two phases so a torn
-           read can never mutate the displayed shadow:
-           1. stage only the damaged rows from the segment and re-verify
-              the seqlock stamp — a mismatch abandons the refresh with
-              shadow/raw untouched (the previous frame stays correct);
-           2. convert only cells whose wire bytes actually changed
-              (a damaged row from a scroll still differs in few cells,
-              and grapheme/hyperlink offset shifts compare unequal and
-              are reconverted with their new offsets) */
-        const IsoCell *cells = (const IsoCell *)(state->client->base + header->cell_region_off);
-        for (uint32_t row = frame.damage_lo; row < frame.damage_hi; row++) {
-            memcpy(state->scratch + (size_t)row * frame.columns,
-                   cells + (size_t)row * ISO_LAYOUT_COLUMNS,
-                   (size_t)frame.columns * sizeof(IsoCell));
-        }
-        __sync_synchronize();
-        if (header->seqlock_hi != frame.stamp) return false;
-        for (uint32_t row = frame.damage_lo; row < frame.damage_hi; row++) {
-            size_t base_index = (size_t)row * frame.columns;
-            bool row_changed = false;
-            for (uint16_t column = 0; column < frame.columns; column++) {
-                size_t index = base_index + column;
-                if (memcmp(&state->scratch[index], &state->raw[index], sizeof(IsoCell)) != 0) {
-                    iso_convert_cell(&state->shadow[index], &state->scratch[index]);
-                    row_changed = true;
-                }
-            }
-            if (row_changed) {
-                memcpy(state->raw + base_index, state->scratch + base_index,
-                       (size_t)frame.columns * sizeof(IsoCell));
-            }
-        }
-        state->refreshed_frame = frame.frame_counter;
-        state->has_frame = true;
-        return true;
+    /* Use the same snapshot for both paths. In particular never read a
+       second geometry from the producer between allocation and copy. */
+    uint32_t first = use_damage ? frame.damage_lo : 0;
+    uint32_t end = use_damage ? frame.damage_hi : frame.rows;
+    /* Resize with hysteresis. A continuous drag should not quarantine
+       three full-screen allocations per pixel step under ASan. Commit
+       the new family only after a consistent copy and all allocations. */
+    bool replace = needed > state->capacity || needed * 4u < state->capacity ||
+                   state->scratch == NULL || state->raw == NULL || state->shadow == NULL;
+    size_t capacity = needed + needed / 2u;
+    if (capacity > ISO_LAYOUT_COLUMNS * ISO_LAYOUT_ROWS) capacity = ISO_LAYOUT_COLUMNS * ISO_LAYOUT_ROWS;
+    IsoCell *staged = replace ? malloc(capacity * sizeof(*staged)) : state->scratch;
+    if (staged == NULL) return false;
+    const IsoCell *cells = (const IsoCell *)(state->client->base + ISO_VISIBLE_OFF);
+    for (uint32_t row = first; row < end; row++) {
+        memcpy(staged + (size_t)row * frame.columns,
+               cells + (size_t)row * ISO_LAYOUT_COLUMNS,
+               (size_t)frame.columns * sizeof(IsoCell));
     }
-
-    /* full path: first frame, geometry change, forced rebuild, or a
-       damage range we cannot trust (insane values from a buggy or
-       malicious parser degrade to correct-but-slower, never wrong) */
-    size_t cells_count = needed;
-    if (cells_count > have) cells_count = have;
-    if (!iso_client_read_frame(state->client, state->raw, cells_count)) return false;
-    for (size_t i = 0; i < cells_count; i++) {
-        iso_convert_cell(&state->shadow[i], &state->raw[i]);
+    __sync_synchronize();
+    if (header->seqlock_lo != frame.stamp) {
+        if (replace) free(staged);
+        return false;
+    }
+    if (replace) {
+        TermCell *shadow = malloc(capacity * sizeof(*shadow));
+        IsoCell *raw = malloc(capacity * sizeof(*raw));
+        if (shadow == NULL || raw == NULL) {
+            free(shadow);
+            free(raw);
+            free(staged);
+            return false;
+        }
+        iso_view_destroy(state);
+        state->shadow = shadow;
+        state->scratch = staged;
+        state->raw = raw;
+        state->capacity = capacity;
+    }
+    state->columns = frame.columns;
+    state->rows = frame.rows;
+    bool full = first == 0 && end == frame.rows;
+    /* Compare runs of eight wire cells (three cache lines) with the
+       platform's vectorized memcmp. A changed block converts in one pass. */
+    size_t limit = (size_t)end * frame.columns;
+    for (size_t i = (size_t)first * frame.columns; i < limit; i += 8u) {
+        size_t n = limit - i < 8u ? limit - i : 8u;
+        if (!geometry_changed && state->has_frame && !state->force_full &&
+            memcmp(state->scratch + i, state->raw + i, n * sizeof(IsoCell)) == 0) continue;
+        for (size_t j = i; j < i + n; j++) {
+            iso_convert_cell(&state->shadow[j], &state->scratch[j]);
+        }
+        if (!full) memcpy(state->raw + i, state->scratch + i, n * sizeof(IsoCell));
+    }
+    if (full) {
+        IsoCell *old = state->raw;
+        state->raw = state->scratch;
+        state->scratch = old;
     }
     state->refreshed_frame = frame.frame_counter;
     state->has_frame = true;
@@ -635,6 +621,7 @@ void iso_view_destroy(IsoViewState *state)
     state->shadow = NULL;
     state->raw = NULL;
     state->scratch = NULL;
+    state->capacity = 0;
     state->has_frame = false;
     state->force_full = false;
 }

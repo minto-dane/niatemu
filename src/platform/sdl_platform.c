@@ -5,6 +5,7 @@
 #include "core/term.h"
 #ifdef NIATEMU_ISOLATED
 #include "isolation/iso_term_shim.h"
+#include "isolation/iso_protocol.h"
 #endif
 #include "core/unicode.h"
 #include "platform/platform.h"
@@ -56,8 +57,13 @@ static int g_tab_hover = -1;
 static uint16_t cfg_initial_columns = INITIAL_COLUMNS;
 static uint16_t cfg_initial_rows = 24u;
 #define INITIAL_ROWS 24u
+#ifdef NIATEMU_ISOLATED
+#define MAX_COLUMNS ISO_LAYOUT_COLUMNS
+#define MAX_ROWS (ISO_LAYOUT_ROWS + 2u) /* renderer includes two chrome rows */
+#else
 #define MAX_COLUMNS 2048u
 #define MAX_ROWS 1024u
+#endif
 
 #define MAX_SELECTION_COPY_BYTES (1024u * 1024u)
 /* display cadence for coalesced rendering: every dirty frame (input, pty
@@ -5205,6 +5211,8 @@ int niatemu_platform_run(int argc, char **argv)
     }
     cfg_initial_columns = (uint16_t)ui_config.window_columns;
     cfg_initial_rows = (uint16_t)ui_config.window_rows;
+    if (cfg_initial_columns > MAX_COLUMNS) cfg_initial_columns = MAX_COLUMNS;
+    if (cfg_initial_rows > MAX_ROWS - 2u) cfg_initial_rows = MAX_ROWS - 2u;
     g_pad_x = ui_config.window_padding_x;
     g_pad_y = ui_config.window_padding_y;
     g_dim_alpha = ui_config.inactive_dim_alpha;
@@ -5553,7 +5561,10 @@ int niatemu_platform_run(int argc, char **argv)
     uint32_t registered_event_base = SDL_RegisterEvents(2);
     uint32_t pty_event_type = registered_event_base;
     blink_event_type = registered_event_base == (uint32_t)-1 ? 0 : registered_event_base + 1u;
-    PtyHub pty_hub = {0};
+    /* One hub per UI process. Leave its 16 x 256 KiB rings in demand-zero
+       storage: a stack hub faults every page at startup under stack-clash
+       protection and auto-init, even when only one tab is used. */
+    static PtyHub pty_hub;
     if (pty_event_type == (uint32_t)-1 || !pty_hub_start(&pty_hub, wake_sdl_event_loop, &pty_event_type)) {
         fprintf(stderr, "failed to initialize PTY hub\n");
         presenter_destroy(&presenter);

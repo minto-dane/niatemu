@@ -174,18 +174,15 @@ size_t term_write(TermTerminal *terminal, const uint8_t *bytes, size_t length)
     }
     size_t i = 0;
     while (i < length) {
-        /* Fast path: in the ground state, bytes 0x20-0x7e are printable ASCII
-           that the parser dispatch would forward to terminal_put_scalar
-           unchanged (charset mapping and grapheme handling live inside
-           terminal_put_scalar itself, so semantics are preserved exactly).
-           Skip the per-byte parser dispatch for whole runs at once. */
         if (terminal->parser.state == TERM_PARSER_GROUND &&
             terminal->parser.utf8.needed == 0 &&
             bytes[i] >= 0x20 && bytes[i] <= 0x7e) {
-            do {
+            size_t consumed = terminal_put_ascii(terminal, bytes + i, length - i);
+            if (consumed == 0) {
                 terminal_put_scalar(terminal, bytes[i]);
-                i++;
-            } while (i < length && bytes[i] >= 0x20 && bytes[i] <= 0x7e);
+                consumed = 1;
+            }
+            i += consumed;
             continue;
         }
         terminal_parser_byte(terminal, bytes[i]);
@@ -418,7 +415,7 @@ static void reflow_write_cell(TermTerminal *terminal, TermCell *screen_copy,
         scrollback_scratch[column] = cell;
         if (column + 1u == columns) {
             scrollback_line_store(terminal, (uint16_t)relative_row, scrollback_scratch,
-                                  columns, row_wrapped ? 1u : 0u);
+                                  columns, row_wrapped ? 1u : 0u, false);
         }
     } else {
         uint32_t visible = relative_row - scrollback_rows;
@@ -986,16 +983,26 @@ uint32_t term_prompt_mark(const TermTerminal *terminal, uint16_t index)
     return terminal->prompt_marks[index];
 }
 
+const TermCell *terminal_history_span(const TermTerminal *terminal, uint16_t line, uint16_t *length)
+{
+    *length = 0;
+    if (terminal == NULL || line >= terminal->scrollback_count) return NULL;
+    uint16_t slot = (uint16_t)((terminal->scrollback_start + line) % terminal->scrollback_limit);
+    *length = terminal->scrollback_length[slot];
+    return terminal->scrollback[slot];
+}
+
 const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t line_index, uint16_t column)
 {
     if (terminal == NULL || line_index >= terminal->scrollback_count || column >= terminal->max_columns) {
         return NULL;
     }
-    uint16_t slot = (uint16_t)((terminal->scrollback_start + line_index) % terminal->scrollback_limit);
+    uint16_t length;
+    const TermCell *cells = terminal_history_span(terminal, line_index, &length);
     /* positions beyond a line's significant length are blank padding: report
        the canonical blank instead of storing padding cells. the static is
        safe because terminal use is single-threaded. */
-    if (column >= terminal->scrollback_length[slot] || terminal->scrollback[slot] == NULL) {
+    if (column >= length || cells == NULL) {
         static TermCell padding_blank;
         static const TermTerminal *padding_owner;
         if (padding_owner != terminal) {
@@ -1009,7 +1016,7 @@ const TermCell *term_scrollback_cell_at(const TermTerminal *terminal, uint16_t l
         }
         return &padding_blank;
     }
-    return &terminal->scrollback[slot][column];
+    return &cells[column];
 }
 
 const TermCell *term_view_cell_at(const TermTerminal *terminal, uint16_t row, uint16_t column, uint16_t scroll_offset)
@@ -1559,11 +1566,14 @@ bool term_validate_invariants(const TermTerminal *terminal)
         if (!active && free_seen[i] == 0) return false;
         if (active && free_seen[i] != 0) return false;
     }
+    uint16_t live_links = 0;
     for (size_t i = 0; i < TERM_HYPERLINK_POOL_SIZE; i++) {
+        if (observed_links[i] != 0) live_links++;
         if (terminal->hyperlinks[i].references != observed_links[i]) {
             return false;
         }
     }
+    if (live_links != terminal->live_links) return false;
 
     for (uint16_t row = 0; row < terminal->rows; row++) {
         for (uint16_t column = 0; column < terminal->columns; column++) {

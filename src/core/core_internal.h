@@ -178,6 +178,7 @@ struct TermTerminal {
     TermCell *screen;
     uint16_t *screen_order;
     uint8_t *screen_wrapped;
+    TermCell blank_run[128];
     /* variable-length scrollback: each line is its own allocation sized to
        the line's significant content (trailing never-written cells are not
        stored — they are semantically blank padding, and positions beyond a
@@ -230,6 +231,7 @@ struct TermTerminal {
     uint16_t grapheme_free[TERM_COMPOSED_POOL_SIZE];
     uint16_t grapheme_free_count;
     TermHyperlinkEntry hyperlinks[TERM_HYPERLINK_POOL_SIZE];
+    uint16_t live_links;
 
     uint8_t output[TERM_OUTPUT_CAPACITY];
     size_t output_length;
@@ -369,7 +371,7 @@ static inline void terminal_grapheme_unref(TermTerminal *terminal, TermScalar sc
 static inline void terminal_hyperlink_ref(TermTerminal *terminal, uint16_t hyperlink)
 {
     if (hyperlink != 0 && hyperlink <= TERM_HYPERLINK_POOL_SIZE) {
-        terminal->hyperlinks[hyperlink - 1].references++;
+        if (terminal->hyperlinks[hyperlink - 1].references++ == 0) terminal->live_links++;
     }
 }
 
@@ -379,13 +381,16 @@ static inline void terminal_hyperlink_unref(TermTerminal *terminal, uint16_t hyp
         return;
     }
     TermHyperlinkEntry *entry = &terminal->hyperlinks[hyperlink - 1];
-    if (entry->references != 0) {
-        entry->references--;
-    }
-    if (entry->references == 0) {
+    if (entry->references != 0 && --entry->references == 0) {
+        terminal->live_links--;
         entry->length = 0;
         entry->uri[0] = '\0';
     }
+}
+
+static inline bool terminal_has_shared_cells(const TermTerminal *terminal)
+{
+    return terminal->live_links != 0 || terminal->grapheme_free_count != TERM_COMPOSED_POOL_SIZE;
 }
 
 static inline void terminal_cell_ref(TermTerminal *terminal, TermCell cell)
@@ -409,21 +414,30 @@ TermCell terminal_blank_like(const TermTerminal *terminal);
    which is the documented xterm behavior for failed mode switches. */
 bool terminal_ensure_alternate_screen(TermTerminal *terminal);
 
-/* release one scrollback line: drop the reference each stored cell holds,
-   free the allocation, and reset the slot to empty. */
-static inline void scrollback_line_release(TermTerminal *terminal, uint16_t slot)
+/* Reuse the evicted allocation for the next line of the same size. Keep
+   the trimmed-storage bound even after a large window is shrunk. */
+static inline void scrollback_line_reset(TermTerminal *terminal, uint16_t slot, uint16_t reuse_width)
 {
     TermCell *line = terminal->scrollback[slot];
     if (line != NULL) {
         uint16_t width = terminal->scrollback_length[slot];
-        for (uint16_t column = 0; column < width; column++) {
-            terminal_cell_unref(terminal, line[column]);
+        if (terminal_has_shared_cells(terminal)) {
+            for (uint16_t column = 0; column < width; column++) {
+                terminal_cell_unref(terminal, line[column]);
+            }
         }
-        free(line);
-        terminal->scrollback[slot] = NULL;
+        if (width != reuse_width || reuse_width == 0) {
+            free(line);
+            terminal->scrollback[slot] = NULL;
+        }
     }
     terminal->scrollback_length[slot] = 0;
     terminal->scrollback_wrapped[slot] = 0;
+}
+
+static inline void scrollback_line_release(TermTerminal *terminal, uint16_t slot)
+{
+    scrollback_line_reset(terminal, slot, 0);
 }
 
 /* significant width of a row: cells past the last drawn cell are blank
@@ -436,28 +450,33 @@ static inline uint16_t scrollback_significant_width(const TermCell *cells, uint1
 }
 
 /* store cells[0,width) as the line at slot, trimmed to significant width.
-   every stored cell takes one reference; the caller keeps ownership of the
-   source cells. empty lines are represented as NULL with length zero. */
-static inline void scrollback_line_store(TermTerminal *terminal, uint16_t slot,
-                                         const TermCell *cells, uint16_t width, uint8_t wrapped)
+   Reflow retains the source. Scrolling transfers ownership of exactly
+   the returned prefix and immediately overwrites the source with blanks. */
+static inline uint16_t scrollback_line_store(TermTerminal *terminal, uint16_t slot,
+                                             const TermCell *cells, uint16_t width,
+                                             uint8_t wrapped, bool transfer)
 {
-    scrollback_line_release(terminal, slot);
     uint16_t significant = scrollback_significant_width(cells, width);
+    scrollback_line_reset(terminal, slot, significant);
     if (significant != 0) {
-        TermCell *line = malloc((size_t)significant * sizeof(TermCell));
+        TermCell *line = terminal->scrollback[slot];
+        if (line == NULL) line = malloc((size_t)significant * sizeof(TermCell));
         if (line == NULL) {
             /* allocation failure: degrade to an empty line rather than
                corrupting the ring — scrollback is best-effort history */
-            return;
+            return 0;
         }
-        for (uint16_t column = 0; column < significant; column++) {
-            terminal_cell_ref(terminal, cells[column]);
+        if (!transfer) {
+            for (uint16_t column = 0; column < significant; column++) {
+                terminal_cell_ref(terminal, cells[column]);
+            }
         }
         memcpy(line, cells, (size_t)significant * sizeof(TermCell));
         terminal->scrollback[slot] = line;
         terminal->scrollback_length[slot] = significant;
     }
     terminal->scrollback_wrapped[slot] = wrapped;
+    return significant;
 }
 
 void terminal_clear_cell(TermTerminal *terminal, uint16_t row, uint16_t column);
@@ -465,6 +484,7 @@ void terminal_clear_range(TermTerminal *terminal, uint16_t row, uint16_t first, 
 void terminal_clear_row(TermTerminal *terminal, uint16_t row);
 void terminal_reset_row_lengths(TermTerminal *terminal);
 void terminal_put_scalar(TermTerminal *terminal, uint32_t scalar);
+size_t terminal_put_ascii(TermTerminal *terminal, const uint8_t *bytes, size_t length);
 void terminal_line_feed(TermTerminal *terminal);
 void terminal_reverse_index(TermTerminal *terminal);
 void terminal_carriage_return(TermTerminal *terminal);
@@ -491,9 +511,9 @@ void grid_delete_lines(TermTerminal *terminal, uint16_t amount);
 void grid_insert_cells(TermTerminal *terminal, uint16_t amount);
 void grid_delete_cells(TermTerminal *terminal, uint16_t amount);
 void grid_erase_cells(TermTerminal *terminal, uint16_t amount);
-void grid_push_scrollback_row_source(TermTerminal *terminal, TermCell *screen,
-                                     uint16_t *order, uint8_t *wrapped, uint16_t row);
 void grid_clear_scrollback(TermTerminal *terminal);
+/* Borrow the stored prefix only; absent trailing columns are default blanks. */
+const TermCell *terminal_history_span(const TermTerminal *terminal, uint16_t line, uint16_t *length);
 void grid_shift_columns(TermTerminal *terminal, uint16_t amount, bool left);
 void grid_shift_columns_at(TermTerminal *terminal, uint16_t amount, bool left, uint16_t first_column);
 void terminal_back_index(TermTerminal *terminal);
