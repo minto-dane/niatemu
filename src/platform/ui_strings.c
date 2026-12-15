@@ -31,6 +31,7 @@ static const StringPair TRANSLATIONS[] = {
     { "Cycle Minimum Contrast", "最小コントラスト切替" },
     { "Next Profile", "次のプロファイル" },
     { "Settings", "設定" },
+    { "Erase All Data", "全データを消去" },
     { "Save Workspace", "ワークスペースを保存" },
     { "Export Scrollback", "スクロールバックをエクスポート" },
     { "Quake Hide/Show", "Quake 表示/非表示" },
@@ -54,6 +55,9 @@ static const StringPair TRANSLATIONS[] = {
     { "paste", "貼り付け" },
     { "close terminal?", "端末を閉じますか？" },
     { "a process is still running  [y/N]", "プロセスが実行中です  [y/N]" },
+    { "erase all data?", "全データを消去しますか？" },
+    { "logs, sessions and history  [y/N]", "ログ・セッション・履歴  [y/N]" },
+    { "all data erased", "全データを消去しました" },
     { "arrows + enter, esc closes", "矢印+Enter Escで閉じる" },
 };
 

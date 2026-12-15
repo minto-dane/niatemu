@@ -158,6 +158,10 @@ typedef struct CloseConfirm {
     bool active;
 } CloseConfirm;
 
+typedef struct EraseConfirm {
+    bool active;
+} EraseConfirm;
+
 typedef struct PastePrompt {
     bool active;
     char *text;
@@ -200,6 +204,7 @@ typedef struct SessionUiState {
     char notification[256];
     HyperlinkPrompt hyperlink_prompt;
     CloseConfirm close_confirm;
+    EraseConfirm erase_confirm;
     PastePrompt paste_prompt;
     Osc52Prompt osc52_prompt;
     UrlHintState url_hints;
@@ -2379,6 +2384,8 @@ static void terminal_session_close(TerminalSession *session, PtyHub *hub)
     free(session->ui.osc52_prompt.text);
     session->ui.osc52_prompt.text = NULL;
     session->ui.osc52_prompt.active = false;
+    session->ui.close_confirm.active = false;
+    session->ui.erase_confirm.active = false;
     session->active = false;
     if (session->hub_slot >= 0) {
         pty_hub_deactivate(hub, (unsigned)session->hub_slot);
@@ -3694,6 +3701,29 @@ static void draw_prompt_bar(TermRenderer *renderer, int x, int y, int width,
     term_renderer_draw_text(renderer, cursor_x, text_y, text, CHROME_TEXT_PRIMARY);
 }
 
+static void draw_confirm_banner(TermRenderer *renderer, int cell_width, int cell_height,
+                                const char *label, const char *line)
+{
+    int content_width = ((int)ui_text_columns(label) + 1 + (int)ui_text_columns(line)) * cell_width;
+    int panel_width = content_width + 28;
+    int panel_height = cell_height + 12;
+    if (panel_width > term_renderer_pixel_width(renderer)) panel_width = term_renderer_pixel_width(renderer);
+    int panel_x = (term_renderer_pixel_width(renderer) - panel_width) / 2;
+    int panel_y = term_renderer_pixel_height(renderer) / 3;
+    term_renderer_draw_shadow_box(renderer, panel_x, panel_y, panel_width, panel_height, 8);
+    if (g_chrome.light) {
+        term_renderer_fill_rounded_rect(renderer, panel_x, panel_y, panel_width, panel_height, 8,
+                                        252, 228, 224, 245);
+        term_renderer_draw_text(renderer, panel_x + 14, panel_y + 6, label, 168, 42, 32);
+    } else {
+        term_renderer_fill_rounded_rect(renderer, panel_x, panel_y, panel_width, panel_height, 8,
+                                        64, 38, 34, 245);
+        term_renderer_draw_text(renderer, panel_x + 14, panel_y + 6, label, 240, 170, 150);
+    }
+    int label_width = ((int)ui_text_columns(label) + 1) * cell_width;
+    term_renderer_draw_text(renderer, panel_x + 14 + label_width, panel_y + 6, line, CHROME_TEXT_PRIMARY);
+}
+
 static void draw_pane_frame(TermRenderer *renderer, TermTerminal *terminal, uint16_t scroll_offset,
                             const SelectionState *selection, const ImeState *ime, const SearchState *search,
                             const HyperlinkPrompt *hyperlink_prompt, const PastePrompt *paste_prompt,
@@ -4401,26 +4431,12 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         term_renderer_blend_rect(renderer, fw - bt, 0, bt, fh, CHROME_ACCENT, 190);
     }
     if (sessions[active_index].ui.close_confirm.active) {
-        const char *label = tr("close terminal?");
-        const char *line = tr("a process is still running  [y/N]");
-        int content_width = ((int)strlen(label) + 1 + (int)strlen(line)) * cell_width;
-        int panel_width = content_width + 28;
-        int panel_height = cell_height + 12;
-        if (panel_width > term_renderer_pixel_width(renderer)) panel_width = term_renderer_pixel_width(renderer);
-        int panel_x = (term_renderer_pixel_width(renderer) - panel_width) / 2;
-        int panel_y = term_renderer_pixel_height(renderer) / 3;
-        term_renderer_draw_shadow_box(renderer, panel_x, panel_y, panel_width, panel_height, 8);
-        if (g_chrome.light) {
-            term_renderer_fill_rounded_rect(renderer, panel_x, panel_y, panel_width, panel_height, 8,
-                                            252, 228, 224, 245);
-            term_renderer_draw_text(renderer, panel_x + 14, panel_y + 6, label, 168, 42, 32);
-        } else {
-            term_renderer_fill_rounded_rect(renderer, panel_x, panel_y, panel_width, panel_height, 8,
-                                            64, 38, 34, 245);
-            term_renderer_draw_text(renderer, panel_x + 14, panel_y + 6, label, 240, 170, 150);
-        }
-        int close_label_width = ((int)strlen(label) + 1) * cell_width;
-        term_renderer_draw_text(renderer, panel_x + 14 + close_label_width, panel_y + 6, line, CHROME_TEXT_PRIMARY);
+        draw_confirm_banner(renderer, cell_width, cell_height,
+                            tr("close terminal?"), tr("a process is still running  [y/N]"));
+    }
+    if (sessions[active_index].ui.erase_confirm.active) {
+        draw_confirm_banner(renderer, cell_width, cell_height,
+                            tr("erase all data?"), tr("logs, sessions and history  [y/N]"));
     }
     if (g_merge_picker.active) {
         unsigned picker_count = g_merge_picker.count;
@@ -5169,6 +5185,31 @@ static void wake_sdl_event_loop(void *userdata)
     SDL_zero(event);
     event.type = event_type;
     (void)SDL_PushEvent(&event);
+}
+
+static void erase_all_data_now(SessionBroker *broker, FILE *history_file, int session_fd,
+                               int scrollback_export_fd)
+{
+    /* The UI is seccomp-confined without unlink/open. Erase open files by
+       truncating their pre-sandbox descriptors, and ask the privileged
+       session broker to remove the fixed state files and crash logs. */
+    if (history_file != NULL) {
+        (void)fflush(history_file);
+        int truncated = ftruncate(fileno(history_file), 0);
+        (void)truncated;
+        (void)lseek(fileno(history_file), 0, SEEK_SET);
+        clearerr(history_file);
+    }
+    if (session_fd >= 0) {
+        int truncated = ftruncate(session_fd, 0);
+        (void)truncated;
+        (void)lseek(session_fd, 0, SEEK_SET);
+    }
+    if (scrollback_export_fd >= 0) {
+        int truncated = ftruncate(scrollback_export_fd, 0);
+        (void)truncated;
+    }
+    if (broker != NULL) (void)session_broker_erase_data(broker);
 }
 
 int niatemu_platform_run(int argc, char **argv)
@@ -6003,6 +6044,7 @@ int niatemu_platform_run(int argc, char **argv)
     }
 #define hyperlink_prompt ui.hyperlink_prompt
 #define close_confirm ui.close_confirm
+#define erase_confirm ui.erase_confirm
 #define paste_prompt ui.paste_prompt
 #define osc52_prompt ui.osc52_prompt
 #define url_hints ui.url_hints
@@ -6538,6 +6580,17 @@ int niatemu_platform_run(int argc, char **argv)
                         close_confirm.active = false;
                     }
                     dirty = true;
+                } else if (erase_confirm.active) {
+                    ime_key_suppresses_text = true;
+                    if (event.key.key == SDLK_Y) {
+                        erase_confirm.active = false;
+                        erase_all_data_now(&session_broker, history_file, session_fd, scrollback_export_fd);
+                        snprintf(notification, sizeof(notification), "%s", tr("all data erased"));
+                        notification_frames = 24;
+                    } else if (event.key.key == SDLK_N || event.key.key == SDLK_ESCAPE) {
+                        erase_confirm.active = false;
+                    }
+                    dirty = true;
                 } else if (osc52_prompt.active) {
                     ime_key_suppresses_text = true;
                     if (event.key.key == SDLK_Y) {
@@ -6658,41 +6711,7 @@ int niatemu_platform_run(int argc, char **argv)
                         pending_switch = (int)slot;
                     }
                 } else if (key_action == UI_ACTION_ERASE_ALL_DATA) {
-                    /* user-requested total data wipe: crash logs, saved
-                       sessions, scrollback history — everything niatemu
-                       persists. files in use by this running instance are
-                       unlinked too; the kernel keeps the open copies alive
-                       and they vanish on close, so nothing breaks */
-                    char state_dir[4096];
-                    const char *state_home = getenv("XDG_STATE_HOME");
-                    if (state_home != NULL && state_home[0] != '\0') {
-                        snprintf(state_dir, sizeof(state_dir), "%s/niatemu", state_home);
-                    } else {
-                        const char *home = getenv("HOME");
-                        snprintf(state_dir, sizeof(state_dir), "%s/.local/state/niatemu",
-                                 home != NULL ? home : "");
-                    }
-                    char path[4352];
-                    snprintf(path, sizeof(path), "%s/crashes", state_dir);
-                    DIR *crash_dir = opendir(path);
-                    if (crash_dir != NULL) {
-                        struct dirent *entry;
-                        while ((entry = readdir(crash_dir)) != NULL) {
-                            if (entry->d_name[0] == '.') continue;
-                            char victim[4608];
-                            snprintf(victim, sizeof(victim), "%s/crashes/%s", state_dir, entry->d_name);
-                            (void)unlink(victim);
-                        }
-                        closedir(crash_dir);
-                    }
-                    snprintf(path, sizeof(path), "%s/session", state_dir);
-                    (void)unlink(path);
-                    snprintf(path, sizeof(path), "%s/workspace", state_dir);
-                    (void)unlink(path);
-                    if (ui_config.history_file[0] != '\0') {
-                        (void)unlink(ui_config.history_file);
-                    }
-                    fprintf(stderr, "niatemu: all crash logs, sessions and history erased\n");
+                    erase_confirm.active = true;
                     dirty = true;
                 } else if (key_action == UI_ACTION_TAB_RENAME) {
                     unsigned tab_index = active_tab_index(sessions, active_index);

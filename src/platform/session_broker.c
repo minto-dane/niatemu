@@ -62,6 +62,7 @@ static int connect_control_socket(const char *path)
 #define SESSION_BROKER_TYPE_ADOPT_ISO 9u
 #define SESSION_BROKER_TYPE_PARSER 7u  /* isolated terminal: spawn niatemu-parser, pass back shm+control fds */
 #define SESSION_BROKER_TYPE_ENUMERATE 6u
+#define SESSION_BROKER_TYPE_ERASE_DATA 10u
 
 typedef struct SessionBrokerRequest {
     uint32_t magic;
@@ -263,6 +264,43 @@ static void broker_loop(int socket, const char *shell)
         }
         request.working_directory[sizeof(request.working_directory) - 1u] = '\0';
         request.command[sizeof(request.command) - 1u] = '\0';
+        if (request.type == SESSION_BROKER_TYPE_ERASE_DATA) {
+            /* The sandboxed UI cannot unlink files. Delete only fixed
+               niatemu state paths here; open history/session/export files
+               are truncated by the UI through their pre-sandbox fds. */
+            char state_dir[4096];
+            const char *state_home = getenv("XDG_STATE_HOME");
+            if (state_home != NULL && state_home[0] == '/') {
+                snprintf(state_dir, sizeof(state_dir), "%s/niatemu", state_home);
+            } else {
+                const char *home = getenv("HOME");
+                snprintf(state_dir, sizeof(state_dir), "%s/.local/state/niatemu", home != NULL ? home : "");
+            }
+            char path[4352];
+            snprintf(path, sizeof(path), "%s/crashes", state_dir);
+            DIR *crash_dir = opendir(path);
+            if (crash_dir != NULL) {
+                struct dirent *entry;
+                while ((entry = readdir(crash_dir)) != NULL) {
+                    if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+                    char victim[4608];
+                    snprintf(victim, sizeof(victim), "%s/crashes/%s", state_dir, entry->d_name);
+                    (void)unlink(victim);
+                }
+                closedir(crash_dir);
+            }
+            snprintf(path, sizeof(path), "%s/session", state_dir);
+            (void)unlink(path);
+            snprintf(path, sizeof(path), "%s/workspace", state_dir);
+            (void)unlink(path);
+            SessionBrokerResponse response = {
+                .magic = SESSION_BROKER_RESPONSE_MAGIC,
+                .status = 0,
+                .child = -1,
+            };
+            (void)write_all(socket, &response, sizeof(response));
+            continue;
+        }
         if (request.type == SESSION_BROKER_TYPE_ENUMERATE) {
             /* list other live windows: the sandboxed terminal process cannot
                connect() to their control sockets, so the broker performs the
@@ -1013,6 +1051,22 @@ bool session_broker_spawn_window(SessionBroker *broker, const char *executable_p
 bool session_broker_spawn(SessionBroker *broker, PosixPty *pty, uint16_t columns, uint16_t rows)
 {
     return session_broker_spawn_cwd(broker, pty, columns, rows, NULL);
+}
+
+bool session_broker_erase_data(SessionBroker *broker)
+{
+    if (broker->socket < 0) return false;
+    SessionBrokerRequest request = {
+        .magic = SESSION_BROKER_MAGIC,
+        .columns = 0,
+        .rows = 0,
+        .type = SESSION_BROKER_TYPE_ERASE_DATA,
+    };
+    if (!write_all(broker->socket, &request, sizeof(request))) return false;
+    SessionBrokerResponse response;
+    if (!read_all(broker->socket, &response, sizeof(response)) ||
+        response.magic != SESSION_BROKER_RESPONSE_MAGIC) return false;
+    return response.status == 0;
 }
 
 /* reap one owned broker child with escalation: closing its socket gives

@@ -37,6 +37,7 @@ bool session_broker_adopt_into_window(SessionBroker *broker, const char *target_
 bool session_broker_spawn_detached_window(SessionBroker *broker, const char *executable_path,
                                           const char *state_blob, size_t state_length, int master_fd);
 bool session_broker_notify(SessionBroker *broker, const char *text);
+bool session_broker_erase_data(SessionBroker *broker);
 void session_broker_stop(SessionBroker *broker);
 
 #endif

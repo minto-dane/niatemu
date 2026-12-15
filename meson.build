@@ -1,5 +1,5 @@
 project('niatemu', 'c',
-  version: '0.1.40',
+  version: '0.1.41',
   default_options: [
     'c_std=c17',
     'warning_level=3',
