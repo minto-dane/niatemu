@@ -88,7 +88,11 @@ try:
     type_command(window, "sleep 9871 &")
     time.sleep(0.4)
 
-    key(window, "ctrl+shift+b")
+    # Detach destroys the source on key-down. Targeting its XID for the
+    # remaining releases races teardown (BadWindow). Use the private
+    # display's keyboard so X routes releases to the current focus.
+    subprocess.run(["xdotool", "windowactivate", "--sync", window], check=True)
+    subprocess.run(["xdotool", "key", "ctrl+shift+b"], check=True)
     # the original single-tab window must close and a new window must appear
     deadline = time.time() + 6.0
     adopted = None
