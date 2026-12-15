@@ -1,5 +1,5 @@
 project('niatemu', 'c',
-  version: '0.1.38',
+  version: '0.1.39',
   default_options: [
     'c_std=c17',
     'warning_level=3',
@@ -423,6 +423,7 @@ bench_core_exe = executable('bench-core',
 sdl3 = dependency('sdl3', required: false)
 fcft = dependency('fcft', version: '>=3.1.0', required: false)
 pixman = dependency('pixman-1', required: false)
+dbus_dep = dependency('dbus-1', required: true)
 
 if sdl3.found() and fcft.found() and pixman.found()
   threads_dep = dependency('threads')
@@ -430,6 +431,7 @@ m_dep = cc.find_library('m', required: false)
   util_lib = cc.find_library('util', required: false)
   niatemu_term_exe = executable('niatemu',
     'src/platform/main.c',
+    'src/platform/app_scope.c',
     'src/platform/sdl_platform.c',
     'src/platform/pty_posix.c',
     'src/platform/pty_stream.c',
@@ -449,7 +451,7 @@ m_dep = cc.find_library('m', required: false)
     'src/isolation/iso_client.c',
     'src/render/image_decode.c',
     'src/render/pixman_render.c',
-    dependencies: [termcore_dep, sdl3, fcft, pixman, util_lib, threads_dep, m_dep, xcb_dep],
+    dependencies: [termcore_dep, sdl3, fcft, pixman, util_lib, threads_dep, m_dep, xcb_dep, dbus_dep],
     install: true,
   )
   render_smoke = executable('render-smoke',
@@ -511,6 +513,14 @@ m_dep = cc.find_library('m', required: false)
     dependencies: [util_lib],
   )
   test('session broker spawns PTY and transfers descriptor', session_broker_test)
+
+  app_scope_test = executable('app-scope-test',
+    'tests/app_scope_test.c',
+    'src/platform/app_scope.c',
+    include_directories: core_inc,
+    dependencies: [dbus_dep],
+  )
+  test('application scope cgroup matching', app_scope_test)
 
   pty_hub_output_test = executable('pty-hub-output-test',
     'tests/pty_hub_output_test.c',
@@ -821,6 +831,7 @@ test('Frama-C WP UTF-8 decoder contracts',
 # images/sixel, osc52, notifications, prompt marks.
 niatemu_iso_exe = executable('niatemu-iso',
   'src/platform/main.c',
+  'src/platform/app_scope.c',
   'src/platform/sdl_platform.c',
   'src/platform/pty_posix.c',
   'src/platform/pty_stream.c',
@@ -841,7 +852,7 @@ niatemu_iso_exe = executable('niatemu-iso',
   'src/isolation/iso_term_shim.c',
   'src/render/image_decode.c',
   'src/render/pixman_render.c',
-  dependencies: [termcore_pure_dep, sdl3, fcft, pixman, util_lib, threads_dep, m_dep, xcb_dep],
+  dependencies: [termcore_pure_dep, sdl3, fcft, pixman, util_lib, threads_dep, m_dep, xcb_dep, dbus_dep],
   c_args: hardening_flags + ['-DNIATEMU_ISOLATED=1'],
   link_args: hardening_link_flags,
   include_directories: core_inc,

@@ -9,6 +9,7 @@
 #endif
 #include "core/unicode.h"
 #include "platform/platform.h"
+#include "platform/app_scope.h"
 #include "platform/pty_posix.h"
 #include "platform/pty_stream.h"
 #include "platform/control_server.h"
@@ -5191,6 +5192,10 @@ int niatemu_platform_run(int argc, char **argv)
      * actually return memory to the kernel. */
     mallopt(M_ARENA_MAX, 2);
 #endif
+    /* Keep every helper, parser and tab shell in one application cgroup
+       so monitors that aggregate by application include the whole process
+       tree. Must run before the first broker/helper fork. */
+    (void)app_scope_register();
     FontBroker font_broker;
     font_broker_init(&font_broker);
     bool font_broker_available = font_broker_start(&font_broker);

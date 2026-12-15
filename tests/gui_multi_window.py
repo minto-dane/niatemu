@@ -68,7 +68,12 @@ with tempfile.TemporaryDirectory(prefix="niatemu-multiwin-") as directory:
                 time.sleep(0.4)
             if probe.exists():
                 typed = True
-                subprocess.run(["xdotool", "key", "--window", candidate, "ctrl+shift+w"], check=True)
+                # Closing destroys this XID on key-down; sending the chord
+                # to the focused private display avoids racing teardown
+                # with the key-up release (BadWindow in xdotool).
+                subprocess.run(["xdotool", "windowactivate", "--sync", candidate],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                subprocess.run(["xdotool", "key", "ctrl+shift+w"], check=True)
                 break
         if not typed:
             raise AssertionError("second window shell did not accept input")

@@ -73,6 +73,8 @@ The GUI requires SDL3, the patched fcft built by `tools/build-deps.sh`, pixman, 
 
 Presentation prefers SDL's software renderer — XShm on X11 and, on Wayland, the wl_shm window framebuffer supplied by `patches/sdl-wayland-shm-framebuffer.patch`. This avoids loading a GL stack on GPU-less systems. See [performance measurements](docs/performance.md) for timings and memory usage.
 
+On systemd Linux desktops, niatemu registers its process in a dedicated application cgroup (`app.slice/app-niatemu-<pid>.scope`) before spawning helpers or tab shells, so cgroup-aware task managers can report their combined CPU and memory under one application. Flat per-PID process lists still show each process separately; set `NIATEMU_DISABLE_APP_SCOPE=1` to skip registration. See [architecture](docs/architecture.md).
+
 ## Configuration
 
 The GUI reads a strict key/value file from `$XDG_CONFIG_HOME/niatemu/config.ini` or `~/.config/niatemu/config.ini`; set `NIATEMU_CONFIG` to choose an explicit path. Unknown keys and malformed values both reject the whole file atomically, retaining defaults — a mistyped key never silently degrades the configuration.
