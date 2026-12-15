@@ -1,6 +1,6 @@
 diff -ruN a/src/video/wayland/SDL_waylandframebuffer.c b/src/video/wayland/SDL_waylandframebuffer.c
 --- a/src/video/wayland/SDL_waylandframebuffer.c	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/video/wayland/SDL_waylandframebuffer.c	2026-12-15 00:17:20.238576685 -0500
++++ b/src/video/wayland/SDL_waylandframebuffer.c	2026-12-15 00:51:45.847392174 -0500
 @@ -0,0 +1,354 @@
 +/*
 +  Simple DirectMedia Layer
@@ -358,7 +358,7 @@ diff -ruN a/src/video/wayland/SDL_waylandframebuffer.c b/src/video/wayland/SDL_w
 +#endif // SDL_VIDEO_DRIVER_WAYLAND
 diff -ruN a/src/video/wayland/SDL_waylandframebuffer.h b/src/video/wayland/SDL_waylandframebuffer.h
 --- a/src/video/wayland/SDL_waylandframebuffer.h	1969-12-31 19:00:00.000000000 -0500
-+++ b/src/video/wayland/SDL_waylandframebuffer.h	2026-12-15 00:17:20.238576685 -0500
++++ b/src/video/wayland/SDL_waylandframebuffer.h	2026-12-15 00:51:45.847392174 -0500
 @@ -0,0 +1,33 @@
 +/*
 +  Simple DirectMedia Layer
@@ -394,8 +394,8 @@ diff -ruN a/src/video/wayland/SDL_waylandframebuffer.h b/src/video/wayland/SDL_w
 +
 +#endif // SDL_waylandframebuffer_h_
 diff -ruN a/src/video/wayland/SDL_waylandvideo.c b/src/video/wayland/SDL_waylandvideo.c
---- a/src/video/wayland/SDL_waylandvideo.c	2026-12-15 00:17:20.242576657 -0500
-+++ b/src/video/wayland/SDL_waylandvideo.c	2026-12-15 00:17:20.242576657 -0500
+--- a/src/video/wayland/SDL_waylandvideo.c	2026-12-15 00:51:45.847392174 -0500
++++ b/src/video/wayland/SDL_waylandvideo.c	2026-12-15 00:51:45.855392143 -0500
 @@ -38,6 +38,7 @@
  #include "SDL_waylandvideo.h"
  #include "SDL_waylandvulkan.h"
@@ -414,25 +414,9 @@ diff -ruN a/src/video/wayland/SDL_waylandvideo.c b/src/video/wayland/SDL_wayland
      device->ShowWindow = Wayland_ShowWindow;
      device->HideWindow = Wayland_HideWindow;
      device->RaiseWindow = Wayland_RaiseWindow;
-@@ -1448,7 +1452,14 @@
-         return true; // Already loaded!
-     }
-     if (should_use_libdecor(data, ignore_xdg)) {
--        if (SDL_CanUseGtk()) {
-+        if (false) {
-+            /* niatemu local patch: never initialize libdecor on the main
-+             * thread. The GTK plugin pulls in the entire GTK stack (tens of
-+             * megabytes, defeating the low-memory design) and performs file
-+             * IO at runtime, which crashes outright under a seccomp sandbox
-+             * that blocks open(). The worker-thread path makes libdecor use
-+             * its cairo plugin instead. SDL_CanUseGtk() is intentionally
-+             * ignored here. */
-             LibdecorNew(data);
-         } else {
-             // Intentionally initialize libdecor in a non-main thread
 diff -ruN a/src/video/wayland/SDL_waylandwindow.h b/src/video/wayland/SDL_waylandwindow.h
---- a/src/video/wayland/SDL_waylandwindow.h	2026-12-15 00:17:20.242576657 -0500
-+++ b/src/video/wayland/SDL_waylandwindow.h	2026-12-15 00:17:20.246576633 -0500
+--- a/src/video/wayland/SDL_waylandwindow.h	2026-12-15 00:51:45.851392158 -0500
++++ b/src/video/wayland/SDL_waylandwindow.h	2026-12-15 00:51:45.851392158 -0500
 @@ -132,6 +132,10 @@
      struct wl_buffer **icon_buffers;
      int icon_buffer_count;
