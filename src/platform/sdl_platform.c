@@ -207,8 +207,7 @@ typedef struct SessionUiState {
 } SessionUiState;
 
 #define PLATFORM_IMAGE_CACHE_SIZE 16u
-#define PLATFORM_IMAGE_BUDGET (64u * 1024u * 1024u)
-#define PLATFORM_IMAGE_MAX_FILE_BYTES (8u * 1024u * 1024u)
+#define PLATFORM_IMAGE_BUDGET ((size_t)IMAGE_DECODE_MAX_PIXELS * 4u)
 
 typedef struct PlatformImage {
     const TermTerminal *owner;
@@ -262,8 +261,9 @@ static bool platform_image_prune(const TermTerminal *owner)
 
 static void platform_image_store(const TermTerminal *owner, uint32_t id, uint8_t *rgba, int width, int height)
 {
-    /* A slot count alone allowed sixteen 64 MiB images to remain resident.
-       Evict in insertion order, including replacements with the same id. */
+    /* A slot count alone allowed sixteen maximum-sized images to remain
+       resident. Evict in insertion order, including replacements with the
+       same id. */
     size_t bytes = (size_t)width * (size_t)height * 4u;
     if (bytes > PLATFORM_IMAGE_BUDGET) {
         image_decode_free(rgba);
@@ -296,7 +296,9 @@ static void platform_handle_image_event(TermTerminal *terminal, int cell_width, 
         int width = 0;
         int height = 0;
         uint8_t *rgba = term_sixel_take_rgba(terminal, &width, &height);
-        if (rgba == NULL || width <= 0 || height <= 0 || width > 4096 || height > 4096) {
+        if (rgba == NULL || width <= 0 || height <= 0 || width > IMAGE_DECODE_MAX_DIMENSION ||
+            height > IMAGE_DECODE_MAX_DIMENSION ||
+            (size_t)width * (size_t)height > IMAGE_DECODE_MAX_PIXELS) {
             free(rgba);
             return;
         }
@@ -310,10 +312,11 @@ static void platform_handle_image_event(TermTerminal *terminal, int cell_width, 
         }
         return;
     }
-    /* the core already bounds payloads at 4MB base64; the GUI must accept
-       everything the core accepts or large images silently vanish */
+    /* the core already bounds payloads at TERM_IMAGE_PAYLOAD_CAPACITY
+       base64 bytes; the GUI must accept everything the core accepts or large
+       images silently vanish */
     size_t payload_capacity = term_image_payload_length(terminal) + 1u;
-    if (payload_capacity == 1u || payload_capacity > 4u * 1024u * 1024u + 1u) return;
+    if (payload_capacity == 1u || payload_capacity > TERM_IMAGE_PAYLOAD_CAPACITY + 1u) return;
     char *payload = malloc(payload_capacity);
     if (payload == NULL) return;
     size_t payload_length = term_image_copy_payload(terminal, payload, payload_capacity);
@@ -336,7 +339,7 @@ static void platform_handle_image_event(TermTerminal *terminal, int cell_width, 
          * transfer is the only accepted medium, matching the threat model. */
     }
     free(payload);
-    if (png_buffer == NULL || png_length == 0) {
+    if (png_buffer == NULL || png_length == 0 || png_length > IMAGE_DECODE_MAX_INPUT) {
         free(png_buffer);
         return;
     }

@@ -30,7 +30,7 @@
 #endif
 #pragma GCC diagnostic ignored "-Wtype-limits"
 #pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
-#define STBI_MAX_DIMENSIONS 4096
+#define STBI_MAX_DIMENSIONS IMAGE_DECODE_MAX_DIMENSION
 /* third-party decoder header — its internal type-punning is upstream's
    design, not ours to fix; suppress project-level alignment pedantry for
    the inclusion only */
@@ -51,7 +51,7 @@
 
 uint8_t *image_decode_rgba(const uint8_t *data, size_t length, int *width, int *height)
 {
-    if (data == NULL || length == 0 || length > 8u * 1024u * 1024u || width == NULL || height == NULL) {
+    if (data == NULL || length == 0 || length > IMAGE_DECODE_MAX_INPUT || width == NULL || height == NULL) {
         return NULL;
     }
     int w = 0;
@@ -59,14 +59,16 @@ uint8_t *image_decode_rgba(const uint8_t *data, size_t length, int *width, int *
     int channels = 0;
     /* validate dimensions from the header before decoding: stb_image
        allocates w*h*4 up front, so a hostile header reaching the decoder
-       first is a memory-exhaustion vector (the 8 MiB input cap does not
-       bound the decoded size — a small PNG can claim enormous dimensions) */
+       first is a memory-exhaustion vector (the input cap does not bound the
+       decoded size — a small PNG can claim enormous dimensions) */
     if (!stbi_info_from_memory(data, (int)length, &w, &h, &channels) ||
-        w <= 0 || h <= 0 || w > 4096 || h > 4096) {
+        w <= 0 || h <= 0 || w > IMAGE_DECODE_MAX_DIMENSION || h > IMAGE_DECODE_MAX_DIMENSION ||
+        (size_t)w * (size_t)h > IMAGE_DECODE_MAX_PIXELS) {
         return NULL;
     }
     unsigned char *decoded = stbi_load_from_memory(data, (int)length, &w, &h, &channels, 4);
-    if (decoded == NULL || w <= 0 || h <= 0 || w > 4096 || h > 4096) {
+    if (decoded == NULL || w <= 0 || h <= 0 || w > IMAGE_DECODE_MAX_DIMENSION ||
+        h > IMAGE_DECODE_MAX_DIMENSION || (size_t)w * (size_t)h > IMAGE_DECODE_MAX_PIXELS) {
         if (decoded != NULL) stbi_image_free(decoded);
         return NULL;
     }

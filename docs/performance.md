@@ -185,10 +185,12 @@ from ~25.3 MiB to ~22.3 MiB (PSS ~11.5 MiB). The escape hatch
   required width. Optional persistent history stops appending at 64 MiB
   without truncating the file.
 - Decoded images belong to a session. All tabs in one UI process share
-  a limit of 16 images and 64 MiB of decoded pixels. The oldest entries
+  a limit of 16 images and 128 MiB of decoded pixels. The oldest entries
   are evicted first. Deletion, scrollback eviction and closing a tab also
-  release images. A chunked transfer grows on demand up to 4 MiB; the
-  decoder consumes the completed payload once.
+  release images. A chunked transfer grows on demand up to 48 MiB of
+  base64 (32 MiB decoded PNG); the decoder consumes the completed payload
+  once. Per-image caps are 32 MiB input, an 8192-pixel side and 32 Mi
+  pixels (128 MiB RGBA).
 - The UI initializes FreeType through fcft once per process and releases
   it on exit. The renderer shares a single 2 MiB row cache across zoom levels.
   A renderer retains at most 128 shaped runs with at most 32 KiB of

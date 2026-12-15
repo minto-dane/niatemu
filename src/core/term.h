@@ -173,6 +173,10 @@ typedef enum TermScreen {
     TERM_SCREEN_ALTERNATE = 1,
 } TermScreen;
 
+/* Kitty direct-transfer payloads are base64 text, so the inline table can
+   carry up to 32 MiB of decoded PNG data inside a 48 MiB chunk buffer. */
+#define TERM_IMAGE_PAYLOAD_CAPACITY (48u * 1024u * 1024u)
+
 typedef struct TermTerminal TermTerminal;
 
 TermTerminal *term_new(const TermConfig *config, TermError *error_out);

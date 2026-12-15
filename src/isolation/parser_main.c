@@ -937,7 +937,7 @@ int main(int argc, char **argv)
                 }
             } else {
                 size_t payload_len = term_image_payload_length(terminal);
-                if (payload_len != 0 && payload_len <= 4u * 1024u * 1024u) {
+                if (payload_len != 0 && payload_len <= TERM_IMAGE_PAYLOAD_CAPACITY) {
                     /* The event is owned by this single-threaded parser
                        until the transfer completes. Copy only into memfd. */
                     if (term_image_event_direct(terminal)) meta.flags |= 1u;

@@ -4467,8 +4467,8 @@ void terminal_execute_apc(TermTerminal *terminal, const uint8_t *bytes, size_t l
     size_t chunk_length = length - chunk_offset;
 
     /* Grow on demand, including a byte for the final NUL. Transfer the
-       completed allocation to the event instead of duplicating up to 4 MiB. */
-    const size_t limit = TERM_STRING_CAPACITY * 512u;
+       completed allocation to the event instead of duplicating it. */
+    const size_t limit = TERM_IMAGE_PAYLOAD_CAPACITY;
     /* Only the first command describes a chunked transfer. An explicit
        new transmission supersedes any abandoned partial payload. */
     if (action == 'T' || action == 't') {

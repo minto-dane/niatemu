@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "platform/image_child.h"
+#include "render/image_decode.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -51,6 +52,10 @@ int main(int argc, char **argv)
     /* garbage input degrades to no-decode, helper survives */
     static const uint8_t garbage[] = {0x00, 0x11, 0x22, 0x33, 0x44};
     CHECK(image_decoder_decode(&child, garbage, sizeof(garbage), &width, &height) == NULL);
+    CHECK(child.active);
+
+    /* oversized input is rejected before touching the pipe or helper */
+    CHECK(image_decoder_decode(&child, TINY_PNG, (size_t)IMAGE_DECODE_MAX_INPUT + 1u, &width, &height) == NULL);
     CHECK(child.active);
 
     /* stop must reap the helper: it is our child, and an unreaped helper

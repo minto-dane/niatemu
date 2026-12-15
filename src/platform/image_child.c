@@ -20,8 +20,9 @@
 #include <linux/seccomp.h>
 #endif
 
-#define IMAGE_CHILD_MAX_INPUT (8u * 1024u * 1024u)
-#define IMAGE_CHILD_MAX_DIM 4096
+#define IMAGE_CHILD_MAX_INPUT IMAGE_DECODE_MAX_INPUT
+#define IMAGE_CHILD_MAX_DIM IMAGE_DECODE_MAX_DIMENSION
+#define IMAGE_CHILD_MAX_PIXELS IMAGE_DECODE_MAX_PIXELS
 
 static bool write_all_fd(int fd, const void *data, size_t length)
 {
@@ -162,7 +163,8 @@ static void decoder_child_main(int input_fd, int output_fd)
         uint8_t *rgba = image_decode_rgba(png, length, &width, &height);
         free(png);
         uint32_t reply[2];
-        if (rgba == NULL || width <= 0 || height <= 0 || width > IMAGE_CHILD_MAX_DIM || height > IMAGE_CHILD_MAX_DIM) {
+        if (rgba == NULL || width <= 0 || height <= 0 || width > IMAGE_CHILD_MAX_DIM ||
+            height > IMAGE_CHILD_MAX_DIM || (size_t)width * (size_t)height > IMAGE_CHILD_MAX_PIXELS) {
             reply[0] = 0;
             reply[1] = 0;
             free(rgba);
@@ -262,12 +264,13 @@ uint8_t *image_decoder_decode(ImageDecoderChild *child, const uint8_t *png, size
     }
     uint32_t reply[2];
     if (!read_all_fd(child->from_child[0], reply, sizeof(reply)) || reply[0] == 0 || reply[1] == 0 ||
-        reply[0] > IMAGE_CHILD_MAX_DIM || reply[1] > IMAGE_CHILD_MAX_DIM) {
+        reply[0] > IMAGE_CHILD_MAX_DIM || reply[1] > IMAGE_CHILD_MAX_DIM ||
+        (size_t)reply[0] * (size_t)reply[1] > IMAGE_CHILD_MAX_PIXELS) {
         if (reply[0] != 0 || reply[1] != 0) child->active = false;
         return NULL;
     }
     size_t bytes = (size_t)reply[0] * (size_t)reply[1] * 4u;
-    if (bytes == 0 || bytes > (size_t)IMAGE_CHILD_MAX_DIM * IMAGE_CHILD_MAX_DIM * 4u) {
+    if (bytes == 0 || bytes > (size_t)IMAGE_CHILD_MAX_PIXELS * 4u) {
         child->active = false;
         return NULL;
     }
