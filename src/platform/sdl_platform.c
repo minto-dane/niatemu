@@ -982,22 +982,37 @@ static void report_mouse(TermTerminal *terminal, PosixPty *pty, unsigned code, f
         return;
     }
 
+    unsigned columns = (unsigned)term_columns(terminal);
+    unsigned rows = (unsigned)term_rows(terminal);
+    if (columns == 0 || rows == 0) {
+        return;
+    }
+    /* pointer capture during tab drags delivers negative window-local
+       coordinates at the edges. clamp in float before converting to an
+       unsigned report position: casting a negative float to unsigned is
+       undefined behavior and trips the runtime sanitizers in shipped
+       builds, closing the window mid-drag. */
+    float max_x = (float)columns * (float)cell_width;
+    float max_y = (float)rows * (float)cell_height;
+    if (!(x > 0.0f)) x = 0.0f;
+    if (!(y > 0.0f)) y = 0.0f;
+    if (x > max_x) x = max_x;
+    if (y > max_y) y = max_y;
+
     unsigned column;
     unsigned row;
     if ((modes & TERM_MODE_MOUSE_PIXELS) != 0) {
-        column = x < 0.0f ? 1u : (unsigned)x + 1u;
-        row = y < 0.0f ? 1u : (unsigned)y + 1u;
-        unsigned width = (unsigned)term_columns(terminal) * (unsigned)cell_width;
-        unsigned height = (unsigned)term_rows(terminal) * (unsigned)cell_height;
-        if (column > width) column = width;
-        if (row > height) row = height;
+        column = (unsigned)x + 1u;
+        row = (unsigned)y + 1u;
+        if (column > (unsigned)max_x) column = (unsigned)max_x;
+        if (row > (unsigned)max_y) row = (unsigned)max_y;
     } else {
         column = (unsigned)(x / (float)cell_width) + 1u;
         row = (unsigned)(y / (float)cell_height) + 1u;
         if (column == 0) column = 1;
         if (row == 0) row = 1;
-        if (column > term_columns(terminal)) column = term_columns(terminal);
-        if (row > term_rows(terminal)) row = term_rows(terminal);
+        if (column > columns) column = columns;
+        if (row > rows) row = rows;
     }
 
     uint8_t encoded[32];
@@ -1709,6 +1724,8 @@ typedef struct HamburgerMenu {
 static const HamburgerItem HAMBURGER_ITEMS[] = {
     { "New Tab", UI_ACTION_NEW_TAB },
     { "New Window", UI_ACTION_NEW_WINDOW },
+    { "Move Tab to New Window", UI_ACTION_TAB_DETACH },
+    { "Move Tab to Other Window", UI_ACTION_TAB_MERGE },
     { "Close Tab", UI_ACTION_CLOSE_TAB },
     { "Rename Tab", UI_ACTION_TAB_RENAME },
     { "Reopen Closed Tab", UI_ACTION_TAB_REOPEN },
@@ -5727,7 +5744,8 @@ int niatemu_platform_run(int argc, char **argv)
            tab docking. wayland never reveals other windows' positions, so
            docking is impossible there by design and stays disabled. */
         const char *dock_driver = SDL_GetCurrentVideoDriver();
-        if (dock_driver != NULL && strcmp(dock_driver, "x11") == 0) {
+        if (getenv("NIATEMU_DISABLE_X11_DOCK") == NULL &&
+            dock_driver != NULL && strcmp(dock_driver, "x11") == 0) {
             SDL_PropertiesID window_props = SDL_GetWindowProperties(window);
             uint32_t xid = (uint32_t)SDL_GetNumberProperty(window_props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
             if (xid != 0) x11_dock = x11_dock_open(xid);
@@ -7596,7 +7614,7 @@ int niatemu_platform_run(int argc, char **argv)
                 float mouse_y = event.button.y;
                 bool focus_click = false;
                 if ((event.button.button == SDL_BUTTON_LEFT || event.button.button == SDL_BUTTON_MIDDLE) &&
-                    mouse_y < (float)g_strip_height_px) {
+                    mouse_x >= 0.0f && mouse_y >= 0.0f && mouse_y < (float)g_strip_height_px) {
                     unsigned bar_column = (unsigned)(mouse_x / (float)mouse_cell_w);
                     unsigned total_cells = (unsigned)(term_renderer_pixel_width(renderer) / mouse_cell_w);
                     if (event.button.button == SDL_BUTTON_LEFT) {
@@ -7828,7 +7846,29 @@ int niatemu_platform_run(int argc, char **argv)
                         snprintf(deferred_migration_socket, sizeof(deferred_migration_socket),
                                  "%s", dock_target_socket);
                     } else if (tab_drag_out) {
-                        if (!context_menu_push_action(&ui_config, UI_ACTION_TAB_DETACH)) {
+                        bool merge_instead_of_detach = false;
+                        if (x11_dock == NULL && session_broker_available) {
+                            /* Wayland never exposes other window positions, so
+                               x11 dock hit-testing stays disabled. A drag-out
+                               from a single-tab window with another niatemu
+                               window open is the reverse of tab detach: merge
+                               the sole tab back into the other window instead
+                               of spawning yet another window and closing this
+                               one. Multi-tab windows still tear off normally;
+                               explicit move actions are in the hamburger menu. */
+                            unsigned active_tabs = 0;
+                            for (unsigned scan = 0; scan < PTY_HUB_MAX_SESSIONS; scan++) {
+                                if (tabs[scan].active) active_tabs++;
+                            }
+                            if (active_tabs == 1u &&
+                                merge_picker_enumerate(&g_merge_picker, &session_broker,
+                                                       control_server.socket_path) > 0) {
+                                merge_instead_of_detach =
+                                    context_menu_push_action(&ui_config, UI_ACTION_TAB_MERGE);
+                            }
+                        }
+                        if (!merge_instead_of_detach &&
+                            !context_menu_push_action(&ui_config, UI_ACTION_TAB_DETACH)) {
                             fprintf(stderr, "no keybinding for tab detach; drag-out ignored\n");
                         }
                     }
@@ -7882,10 +7922,14 @@ int niatemu_platform_run(int argc, char **argv)
                 }
                 mouse_buttons &= ~(1u << event.button.button);
             } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                int pointer_pixel_w = term_renderer_pixel_width(renderer);
+                bool strip_pointer = event.motion.x >= 0.0f && event.motion.y >= 0.0f &&
+                                     event.motion.x < (float)pointer_pixel_w &&
+                                     event.motion.y < (float)g_strip_height_px;
                 {
                     int hover_cell_w = term_renderer_cell_width(renderer);
                     int new_hover = -1;
-                    if (event.motion.y < (float)g_strip_height_px) {
+                    if (strip_pointer) {
                         unsigned bar_column = (unsigned)(event.motion.x / (float)hover_cell_w);
                         int raw = tab_bar_hit(sessions, tabs, bar_column);
                         new_hover = raw >= 0 ? raw % (int)PTY_HUB_MAX_SESSIONS : -1;
@@ -7901,8 +7945,8 @@ int niatemu_platform_run(int argc, char **argv)
                 }
                 {
                     int hover_w = -1;
-                    if (event.motion.y < (float)g_strip_height_px) {
-                        int strip_w4 = term_renderer_pixel_width(renderer);
+                    if (strip_pointer) {
+                        int strip_w4 = pointer_pixel_w;
                         int cw4 = term_renderer_cell_width(renderer);
                         int min_x4 = winbtn_x(strip_w4, cw4, WINBTN_MIN);
                         if ((int)event.motion.x >= min_x4) {

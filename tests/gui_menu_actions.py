@@ -28,8 +28,8 @@ ITEM_HEIGHT = 24
 SEPARATOR_HEIGHT = 6
 PANEL_PADDING = 5
 # Mirrors HAMBURGER_ITEMS in sdl_platform.c.
-ITEM_IS_SEPARATOR = [False] * 23
-for _index in (5, 9, 14, 18, 20):
+ITEM_IS_SEPARATOR = [False] * 25
+for _index in (7, 11, 16, 20, 22):
     ITEM_IS_SEPARATOR[_index] = True
 
 
@@ -40,8 +40,8 @@ def item_center_y(index):
     return y + ITEM_HEIGHT // 2
 
 
-VIEW_CRASH_LOG = 21
-ERASE_ALL_DATA = 22
+VIEW_CRASH_LOG = 23
+ERASE_ALL_DATA = 24
 
 
 def activate_window(owner_pid):

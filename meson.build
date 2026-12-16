@@ -1,5 +1,5 @@
 project('niatemu', 'c',
-  version: '0.1.43',
+  version: '0.1.44',
   default_options: [
     'c_std=c17',
     'warning_level=3',
@@ -625,6 +625,18 @@ m_dep = cc.find_library('m', required: false)
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_tab_detach.py', niatemu_term_exe.full_path()],
       timeout: 30,
+      is_parallel: false,
+    )
+    test('real GUI drag-drop tab merge',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_tab_drag_merge.py', niatemu_term_exe.full_path()],
+      timeout: 40,
+      is_parallel: false,
+    )
+    test('real GUI detach and remerge tab',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_tab_remerge.py', niatemu_term_exe.full_path()],
+      timeout: 40,
       is_parallel: false,
     )
     test('real GUI tab merge into existing window',

@@ -31,9 +31,9 @@ ITEM_HEIGHT = 24
 SEPARATOR_HEIGHT = 6
 PANEL_PADDING = 5
 PANEL_WIDTH = 264
-# Must mirror HAMBURGER_ITEMS in sdl_platform.c: 19 labelled items, 4 separators.
-LABELS = 23
-SEPARATORS = 4
+# Must mirror HAMBURGER_ITEMS in sdl_platform.c: 20 labelled items, 5 separators.
+LABELS = 25
+SEPARATORS = 5
 PANEL_HEIGHT = PANEL_PADDING + LABELS * ITEM_HEIGHT + SEPARATORS * SEPARATOR_HEIGHT + PANEL_PADDING
 
 def activate_window(owner_pid):
