@@ -705,6 +705,12 @@ m_dep = cc.find_library('m', required: false)
       timeout: 10,
       is_parallel: false,
     )
+    test('real GUI padding edge clicks',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_edge_clicks.py', niatemu_term_exe.full_path()],
+      timeout: 15,
+      is_parallel: false,
+    )
     test('real GUI remote control',
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_remote_control.py', niatemu_term_exe.full_path()],

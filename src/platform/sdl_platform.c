@@ -2488,10 +2488,13 @@ static uint16_t mouse_cell_coordinate(float position, int cell_size, uint16_t li
     if (cell_size <= 0 || limit == 0) {
         return 0;
     }
-    int value = (int)(position / (float)cell_size);
-    if (value < 0) value = 0;
-    if (value >= limit) value = limit - 1;
-    return (uint16_t)value;
+    /* clamp in float before converting: casting a negative (or NaN/inf)
+       float to an integer type is undefined behavior, and pointer capture
+       makes negative window-local coordinates routine during drags. */
+    if (!(position > 0.0f)) return 0;
+    float max_position = (float)cell_size * (float)limit;
+    if (position >= max_position) return (uint16_t)(limit - 1u);
+    return (uint16_t)(position / (float)cell_size);
 }
 
 static void selection_clear_text(SelectionState *selection)
@@ -7702,10 +7705,9 @@ int niatemu_platform_run(int argc, char **argv)
                 }
                 if (event.button.button == SDL_BUTTON_LEFT && mouse_y >= (float)g_strip_height_px) {
                     unsigned clicked_tab = active_tab_index(sessions, active_index);
-                    uint16_t cell_column = (uint16_t)(mouse_x / (float)mouse_cell_w);
-                    uint16_t cell_row = (uint16_t)((mouse_y - (float)g_strip_height_px) / (float)mouse_cell_h);
-                    if (cell_column >= content_columns) cell_column = (uint16_t)(content_columns - 1u);
-                    if (cell_row >= content_rows) cell_row = (uint16_t)(content_rows - 1u);
+                    uint16_t cell_column = mouse_cell_coordinate(mouse_x, mouse_cell_w, content_columns);
+                    uint16_t cell_row = mouse_cell_coordinate(mouse_y - (float)g_strip_height_px,
+                                                              mouse_cell_h, content_rows);
                     SplitLayoutRect hit_rect = {0};
                     int hit_pane = find_tab_pane_at_cell(&tabs[clicked_tab], cell_column, cell_row,
                                                          content_columns, content_rows, &hit_rect);
@@ -7738,15 +7740,20 @@ int niatemu_platform_run(int argc, char **argv)
                     unsigned drag_tab = active_tab_index(sessions, active_index);
                     float padded_x = mouse_x - (float)g_pad_x;
                     float padded_y = mouse_y - (float)g_pad_y - (float)g_strip_height_px;
-                    if (padded_x < 0.0f || padded_y < 0.0f) { focus_click = true; }
-                    uint16_t hit_column = (uint16_t)(padded_x / (float)mouse_cell_w);
-                    uint16_t hit_row = (uint16_t)(padded_y / (float)mouse_cell_h);
-                    if (hit_column < content_columns && hit_row < content_rows) {
-                        int divider = split_layout_divider_hit(&tabs[drag_tab].layout, content_columns, content_rows, hit_column, hit_row);
-                        if (divider >= 0) {
-                            divider_drag_node = divider;
-                            focus_click = true;
-                            dirty = true;
+                    if (padded_x < 0.0f || padded_y < 0.0f) {
+                        /* click in the window padding: not a divider drag.
+                           do not convert the negative offsets to unsigned. */
+                        focus_click = true;
+                    } else {
+                        uint16_t hit_column = mouse_cell_coordinate(padded_x, mouse_cell_w, content_columns);
+                        uint16_t hit_row = mouse_cell_coordinate(padded_y, mouse_cell_h, content_rows);
+                        if (hit_column < content_columns && hit_row < content_rows) {
+                            int divider = split_layout_divider_hit(&tabs[drag_tab].layout, content_columns, content_rows, hit_column, hit_row);
+                            if (divider >= 0) {
+                                divider_drag_node = divider;
+                                focus_click = true;
+                                dirty = true;
+                            }
                         }
                     }
                 }

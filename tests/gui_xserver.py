@@ -42,6 +42,17 @@ def start_private_xserver(width=1280, height=800):
         time.sleep(0.05)
     env = dict(os.environ)
     env["DISPLAY"] = display
+    # a test-private Xvfb must not be bypassed by SDL autodetecting the host
+    # Wayland session (libwayland defaults to wayland-0 even when
+    # WAYLAND_DISPLAY is unset). without this, a failed/racing Xvfb start
+    # makes the app open windows on the user's real desktop instead of the
+    # private display.
+    env.pop("WAYLAND_DISPLAY", None)
+    env.pop("WAYLAND_SOCKET", None)
+    env["SDL_VIDEODRIVER"] = "x11"
+    os.environ.pop("WAYLAND_DISPLAY", None)
+    os.environ.pop("WAYLAND_SOCKET", None)
+    os.environ["SDL_VIDEODRIVER"] = "x11"
     # real desktop sessions always have a dbus session bus; without one,
     # libdbus autolaunch races when two terminals start at the same time —
     # the loser of the autolaunch race kills its redundant dbus-daemon and
