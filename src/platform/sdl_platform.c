@@ -2101,8 +2101,12 @@ static int context_menu_hit(const ContextMenu *menu, int cell_width, int cell_he
     return -1;
 }
 
+#define MENU_ACTION_SYNTHETIC_KEY ((SDL_Keycode)0x7ffffffeu)
+static UiAction g_menu_synthetic_action = UI_ACTION_NONE;
+
 static bool context_menu_push_action(const UiConfig *config, UiAction action)
 {
+    if (action == UI_ACTION_NONE) return false;
     for (unsigned index = 0; index < config->keybinding_count; index++) {
         const UiKeyBinding *binding = &config->keybindings[index];
         if (binding->action != action) continue;
@@ -2117,7 +2121,22 @@ static bool context_menu_push_action(const UiConfig *config, UiAction action)
         synthetic.key.down = true;
         return SDL_PushEvent(&synthetic);
     }
-    return false;
+    /* Menu items such as View Crash Log and Erase All Data have no default
+       shortcut. Deliver the action through a synthetic keydown carrying the
+       out-of-band keycode, resolved at dispatch, instead of silently dropping
+       the click when no binding exists. */
+    SDL_Event synthetic;
+    SDL_zero(synthetic);
+    synthetic.type = SDL_EVENT_KEY_DOWN;
+    synthetic.key.key = MENU_ACTION_SYNTHETIC_KEY;
+    synthetic.key.mod = 0;
+    synthetic.key.down = true;
+    g_menu_synthetic_action = action;
+    if (!SDL_PushEvent(&synthetic)) {
+        g_menu_synthetic_action = UI_ACTION_NONE;
+        return false;
+    }
+    return true;
 }
 
 static bool scrollbar_hit(TerminalSession sessions[PTY_HUB_MAX_SESSIONS], TerminalTab tabs[PTY_HUB_MAX_SESSIONS],
@@ -6534,6 +6553,11 @@ int niatemu_platform_run(int argc, char **argv)
                 bool alt = (event.key.mod & SDL_KMOD_ALT) != 0;
                 UiAction key_action = ui_config_action_for_key(&ui_config,
                     normalized_binding_key(event.key.key), ctrl, shift, alt);
+                if (event.key.key == MENU_ACTION_SYNTHETIC_KEY &&
+                    g_menu_synthetic_action != UI_ACTION_NONE) {
+                    key_action = g_menu_synthetic_action;
+                    g_menu_synthetic_action = UI_ACTION_NONE;
+                }
                 if (getenv("NIATEMU_DEBUG_KEYS") != NULL) {
                     fprintf(stderr, "key=%u mod=%u ctrl=%d shift=%d alt=%d action=%d\n",
                             (unsigned)event.key.key, (unsigned)event.key.mod,
