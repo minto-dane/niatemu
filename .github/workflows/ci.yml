@@ -205,6 +205,12 @@ jobs:
         env:
           CC: clang-23
         run: |
+          # GNU ar can auto-load the distro's old LLVM gold plugin, which
+          # cannot read clang-23 LTO bitcode. Use the matching archiver.
+          LLVM_AR="$(command -v llvm-ar-23 || true)"
+          if [ -z "$LLVM_AR" ]; then LLVM_AR=/usr/lib/llvm-23/bin/llvm-ar; fi
+          test -x "$LLVM_AR"
+          export AR="$LLVM_AR"
           export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
           # the battery verifies functional behavior, not memory safety —
           # memory safety is gated by the msan/fuzz jobs. the sanitizer-

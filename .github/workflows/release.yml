@@ -101,6 +101,13 @@ jobs:
         env:
           CC: clang-23
         run: |
+          # GNU ar can auto-load the distro's old LLVM gold plugin, which
+          # cannot read clang-23 LTO bitcode (fatal on arm64 Linux runners).
+          # Pin the matching LLVM archiver so both arches build reliably.
+          LLVM_AR="$(command -v llvm-ar-23 || true)"
+          if [ -z "$LLVM_AR" ]; then LLVM_AR=/usr/lib/llvm-23/bin/llvm-ar; fi
+          test -x "$LLVM_AR"
+          export AR="$LLVM_AR"
           MULTIARCH=$(gcc -print-multiarch 2>/dev/null || echo x86_64-linux-gnu)
           export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/${MULTIARCH}/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
           meson setup build-release --buildtype=release -Dwerror=true
