@@ -651,6 +651,12 @@ m_dep = cc.find_library('m', required: false)
       timeout: 15,
       is_parallel: false,
     )
+    test('real GUI unbound hamburger menu actions',
+      python3_prog,
+      args: [meson.project_source_root() / 'tests/gui_menu_actions.py', niatemu_term_exe.full_path()],
+      timeout: 25,
+      is_parallel: false,
+    )
     test('real GUI URL hints',
       python3_prog,
       args: [meson.project_source_root() / 'tests/gui_url_hints.py', niatemu_term_exe.full_path()],

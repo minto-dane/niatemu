@@ -18,13 +18,17 @@ jobs:
       matrix:
         include:
           - cc: gcc
+            ar: gcc-ar
             buildtype: release
           - cc: clang
+            ar: llvm-ar-14
             buildtype: release
           - cc: clang
+            ar: llvm-ar-14
             buildtype: debugoptimized
     env:
       CC: ${{ matrix.cc }}
+      AR: ${{ matrix.ar }}
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +37,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             meson ninja-build pkg-config cmake git wget curl xz-utils \
+            llvm-14 \
             libfontconfig-dev libfreetype-dev libharfbuzz-dev libutf8proc-dev \
             libpixman-1-dev libxkbcommon-dev libwayland-dev wayland-protocols \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
@@ -80,7 +85,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            meson ninja-build pkg-config cmake git wget clang \
+            meson ninja-build pkg-config cmake git wget clang llvm-14 \
             libfontconfig-dev libfreetype-dev libharfbuzz-dev libutf8proc-dev \
             libpixman-1-dev libxkbcommon-dev libwayland-dev wayland-protocols \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
@@ -98,6 +103,7 @@ jobs:
       - name: setup + compile
         env:
           CC: clang
+          AR: llvm-ar-14
         run: |
           export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/x86_64-linux-gnu/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
           meson setup build-san --buildtype=debugoptimized -Dwerror=true -Db_sanitize=address,undefined
