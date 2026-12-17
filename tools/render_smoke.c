@@ -45,6 +45,7 @@ static unsigned pixel_luminance(const uint32_t *pixels, size_t pitch, int x, int
 static bool ink_within_columns(const uint32_t *pixels, size_t pitch, int width, int height,
                                int first, int end)
 {
+    if (end > width) end = width;
     for (int y = 0; y < height; y++) {
         for (int x = first; x < end; x++) {
             if (pixel_luminance(pixels, pitch, x, y) > 24u) return false;
