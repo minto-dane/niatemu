@@ -14,7 +14,7 @@ TAG="v$VERSION"
 [ -d "$GNUPGHOME" ] || { echo "signing key missing: $GNUPGHOME (restore it from the secret store first)" >&2; exit 1; }
 
 echo "== building deb for $VERSION"
-sed -i "s/^project('niatemu', 'c', version: '[^']*'/project('niatemu', 'c', version: '$VERSION'/" meson.build
+sed -i "s/^  version: '[0-9.]*',$/  version: '$VERSION',/" meson.build
 rm -rf build-release
 ./install.sh  # reuses vendored deps; builds build-release
 tools/build-deb.sh "$VERSION"
