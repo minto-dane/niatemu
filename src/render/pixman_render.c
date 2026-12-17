@@ -96,6 +96,10 @@ struct TermRenderer {
        behaved. rendering is idempotent under repetition because fills
        erase before blending. */
     bool ink_rows[1024];
+    /* rows repainted by the most recent draw pass, for overlay compositing
+       decisions made by the presenter after the draw (see
+       term_renderer_row_redrawn) */
+    bool last_redraw_rows[1024];
     /* while a terminal draw pass runs, per-cell and per-glyph damage is
        suppressed and one rectangle per redrawn text row is recorded at the
        end instead. the previous per-cell unions produced thousands of
@@ -518,6 +522,12 @@ void term_renderer_invalidate(TermRenderer *renderer)
     }
 }
 
+bool term_renderer_row_redrawn(const TermRenderer *renderer, uint16_t row)
+{
+    if (renderer == NULL || row >= 1024u) return true;
+    return renderer->last_redraw_rows[row];
+}
+
 void term_renderer_set_blink_visible(TermRenderer *renderer, bool visible)
 {
     /* deliberately no cache invalidation here: blink state only affects rows
@@ -914,6 +924,428 @@ static void trim_glyphs(struct fcft_font *font)
     fcft_trim_grid_cache(font, limit, limit / 4u);
 }
 
+/* ---- geometric cell symbols -------------------------------------------
+   A monospace cell is the terminal's coordinate system: every glyph must
+   fit its cell, and graphics characters must land on the same integer
+   pixels in every neighboring cell or plots and frames tear, crush and
+   flicker. Fonts routinely provide these at a different aspect (a CJK
+   face draws box glyphs fullwidth), so braille, box drawing and block
+   elements are drawn geometrically here instead of trusting the face.
+   All coordinates are cell-local integers; nothing spills into neighbors. */
+
+enum {
+    BOX_NONE = 0,
+    BOX_LIGHT = 1,
+    BOX_HEAVY = 2,
+    BOX_DOUBLE = 3,
+};
+
+/* arm styles for U+2500..U+257F, two bits per direction in the order up,
+   down, left, right (see the enum above). 0xff marks the dash, arc and
+   diagonal forms drawn by dedicated code. Derived from the Unicode
+   character names so heavy/light/double mixtures match the standard. */
+static const uint8_t box_arms[128] = {
+    0x50u, 0xa0u, 0x05u, 0x0au,
+    0xffu, 0xffu, 0xffu, 0xffu,
+    0xffu, 0xffu, 0xffu, 0xffu,
+    0x44u, 0x84u, 0x48u, 0x88u,
+    0x14u, 0x24u, 0x18u, 0x28u,
+    0x41u, 0x81u, 0x42u, 0x82u,
+    0x11u, 0x21u, 0x12u, 0x22u,
+    0x45u, 0x85u, 0x46u, 0x49u,
+    0x4au, 0x86u, 0x89u, 0x8au,
+    0x15u, 0x25u, 0x16u, 0x19u,
+    0x1au, 0x26u, 0x29u, 0x2au,
+    0x54u, 0x64u, 0x94u, 0xa4u,
+    0x58u, 0x68u, 0x98u, 0xa8u,
+    0x51u, 0x61u, 0x91u, 0xa1u,
+    0x52u, 0x62u, 0x92u, 0xa2u,
+    0x55u, 0x65u, 0x95u, 0xa5u,
+    0x56u, 0x59u, 0x5au, 0x66u,
+    0x96u, 0x69u, 0x99u, 0xa6u,
+    0xa9u, 0x6au, 0x9au, 0xaau,
+    0xffu, 0xffu, 0xffu, 0xffu,
+    0xf0u, 0x0fu, 0xc4u, 0x4cu,
+    0xccu, 0x34u, 0x1cu, 0x3cu,
+    0xc1u, 0x43u, 0xc3u, 0x31u,
+    0x13u, 0x33u, 0xc5u, 0x4fu,
+    0xcfu, 0x35u, 0x1fu, 0x3fu,
+    0xf4u, 0x5cu, 0xfcu, 0xf1u,
+    0x53u, 0xf3u, 0xf5u, 0x5fu,
+    0xffu, 0xffu, 0xffu, 0xffu,
+    0xffu, 0xffu, 0xffu, 0xffu,
+    0x10u, 0x01u, 0x40u, 0x04u,
+    0x20u, 0x02u, 0x80u, 0x08u,
+    0x90u, 0x09u, 0x60u, 0x06u,
+};
+
+static bool cell_symbol_custom(uint32_t scalar)
+{
+    return (scalar >= 0x2500u && scalar <= 0x259fu) ||
+           (scalar >= 0x2800u && scalar <= 0x28ffu);
+}
+
+/* line width scale: one pixel at the 15px reference cell, growing with
+   the cell while staying narrow enough for the double-line gap */
+static int box_unit(int cell_width, int cell_height)
+{
+    int unit = cell_height / 15;
+    int cap = cell_width / 4;
+    if (cap < 1) cap = 1;
+    if (unit > cap) unit = cap;
+    if (unit < 1) unit = 1;
+    return unit;
+}
+
+/* One arm of a box-drawing cell. positive selects the right/down side.
+   reach extends the arm across a double perpendicular stroke so corners
+   and crossings stay connected. */
+static void draw_box_arm(TermRenderer *renderer, int x, int y, int style,
+                         bool horizontal, bool positive, int reach,
+                         int cell_width, int cell_height, int unit,
+                         pixman_color_t color)
+{
+    int along = horizontal ? cell_width : cell_height;
+    int across = horizontal ? cell_height : cell_width;
+    int along_center = (along - unit) / 2;
+    int across_center = (across - unit) / 2;
+    int start = positive ? along_center - reach : 0;
+    int end = positive ? along : along_center + reach + unit;
+    if (start < 0) start = 0;
+    if (end > along) end = along;
+    if (start >= end) return;
+    if (style == BOX_DOUBLE) {
+        int offset = 2 * unit;
+        for (int side = 0; side < 2; side++) {
+            int line = across_center + (side == 0 ? -offset : offset);
+            if (line < 0 || line >= across) continue;
+            if (horizontal) fill_cell(renderer, x + start, y + line, end - start, unit, color);
+            else fill_cell(renderer, x + line, y + start, unit, end - start, color);
+        }
+        return;
+    }
+    int thickness = style == BOX_HEAVY ? 2 * unit : unit;
+    int line = style == BOX_HEAVY ? (across - thickness) / 2 : across_center;
+    if (horizontal) fill_cell(renderer, x + start, y + line, end - start, thickness, color);
+    else fill_cell(renderer, x + line, y + start, thickness, end - start, color);
+}
+
+static void draw_box_dashes(TermRenderer *renderer, int x, int y, int length,
+                            bool vertical, int thickness, int dash_count,
+                            pixman_color_t color)
+{
+    int on = length / (2 * dash_count - 1);
+    if (on < 1) on = 1;
+    int off = dash_count > 1 ? (length - dash_count * on) / (dash_count - 1) : length;
+    if (off < 1) off = 1;
+    for (int position = 0; position < length; position += on + off) {
+        int segment = length - position < on ? length - position : on;
+        if (vertical) fill_cell(renderer, x, y + position, thickness, segment, color);
+        else fill_cell(renderer, x + position, y, segment, thickness, color);
+    }
+}
+
+/* quarter-ellipse corner: the curve starts at the cell edge on both axes
+   so it joins the straight neighbors, and rows are bridged horizontally
+   so the staircase stays connected. */
+static void draw_box_arc(TermRenderer *renderer, int x, int y, bool right, bool down,
+                         int cell_width, int cell_height, int unit, pixman_color_t color)
+{
+    int cx = (cell_width - unit) / 2;
+    int cy = (cell_height - unit) / 2;
+    int rx = right ? cell_width - 1 - cx : cx;
+    int ry = down ? cell_height - 1 - cy : cy;
+    int previous = -1;
+    for (int step = 0; step <= ry; step++) {
+        double t = ry > 0 ? (double)step / (double)ry : 1.0;
+        int offset = (int)((double)rx * sqrt(1.0 - t * t) + 0.5);
+        int column = cx + (right ? offset : -offset);
+        int row = cy + (down ? step : -step);
+        if (row < 0 || row >= cell_height) continue;
+        int first = previous >= 0 && previous < column ? previous : column;
+        int last = previous >= 0 && previous > column ? previous : column;
+        fill_cell(renderer, x + first, y + row, last - first + unit, unit, color);
+        previous = column;
+    }
+}
+
+static void draw_box_diagonal(TermRenderer *renderer, int x, int y, bool rising,
+                              int cell_width, int cell_height, int unit, pixman_color_t color)
+{
+    int dx = cell_width - 1;
+    int dy = cell_height - 1;
+    int steps = dx > dy ? dx : dy;
+    if (steps <= 0) {
+        fill_cell(renderer, x, y, unit, unit, color);
+        return;
+    }
+    for (int i = 0; i <= steps; i++) {
+        int px = (i * dx + steps / 2) / steps;
+        int py = (i * dy + steps / 2) / steps;
+        if (rising) py = dy - py;
+        fill_cell(renderer, x + px, y + py, unit, unit, color);
+    }
+}
+
+static void draw_box_cell(TermRenderer *renderer, uint32_t scalar, int x, int y,
+                          int cell_width, int cell_height, pixman_color_t color)
+{
+    int unit = box_unit(cell_width, cell_height);
+    int cx = (cell_width - unit) / 2;
+    int cy = (cell_height - unit) / 2;
+    if ((scalar >= 0x2504u && scalar <= 0x250bu) ||
+        (scalar >= 0x254cu && scalar <= 0x254fu)) {
+        int index = scalar <= 0x250bu ? (int)(scalar - 0x2504u) : (int)(scalar - 0x254cu) + 8;
+        bool vertical = (index & 2) != 0;
+        bool heavy = (index & 1) != 0;
+        int dash_count = index < 8 ? (index < 4 ? 3 : 4) : 2;
+        int thickness = heavy ? 2 * unit : unit;
+        int across = vertical ? cell_width : cell_height;
+        int offset = heavy ? (across - thickness) / 2 : (vertical ? cx : cy);
+        draw_box_dashes(renderer,
+                        x + (vertical ? offset : 0), y + (vertical ? 0 : offset),
+                        vertical ? cell_height : cell_width, vertical,
+                        thickness, dash_count, color);
+        return;
+    }
+    if (scalar >= 0x256du && scalar <= 0x2570u) {
+        draw_box_arc(renderer, x, y,
+                     scalar == 0x256du || scalar == 0x2570u,
+                     scalar == 0x256du || scalar == 0x256eu,
+                     cell_width, cell_height, unit, color);
+        return;
+    }
+    if (scalar >= 0x2571u && scalar <= 0x2573u) {
+        if (scalar != 0x2572u) draw_box_diagonal(renderer, x, y, true, cell_width, cell_height, unit, color);
+        if (scalar != 0x2571u) draw_box_diagonal(renderer, x, y, false, cell_width, cell_height, unit, color);
+        return;
+    }
+    uint8_t arms = box_arms[scalar - 0x2500u];
+    int up = (int)(arms & 3u);
+    int down = (int)(arms >> 2) & 3;
+    int left = (int)(arms >> 4) & 3;
+    int right = (int)(arms >> 6) & 3;
+    int horizontal_reach = (up == BOX_DOUBLE || down == BOX_DOUBLE) ? 2 * unit : 0;
+    int vertical_reach = (left == BOX_DOUBLE || right == BOX_DOUBLE) ? 2 * unit : 0;
+    if (up != BOX_NONE) draw_box_arm(renderer, x, y, up, false, false, vertical_reach, cell_width, cell_height, unit, color);
+    if (down != BOX_NONE) draw_box_arm(renderer, x, y, down, false, true, vertical_reach, cell_width, cell_height, unit, color);
+    if (left != BOX_NONE) draw_box_arm(renderer, x, y, left, true, false, horizontal_reach, cell_width, cell_height, unit, color);
+    if (right != BOX_NONE) draw_box_arm(renderer, x, y, right, true, true, horizontal_reach, cell_width, cell_height, unit, color);
+}
+
+/* 2x4 dot grid on integer positions, spread over the full cell height and
+   symmetric across the width: the graph plot needs every dot the same size
+   at stable positions, not the face's idea of braille metrics. */
+static void draw_braille_cell(TermRenderer *renderer, uint32_t scalar, int x, int y,
+                              int cell_width, int cell_height, pixman_color_t color)
+{
+    unsigned bits = scalar - 0x2800u;
+    if (bits == 0) return;
+    int dot_width = (cell_width + 1) / 4;
+    if (dot_width < 1) dot_width = 1;
+    int dot_height = (cell_height + 1) / 8;
+    if (dot_height < 1) dot_height = 1;
+    int gap = (cell_width - 2 * dot_width) / 3;
+    if (gap < 0) gap = 0;
+    int columns[2] = {gap, cell_width - gap - dot_width};
+    for (int column = 0; column < 2; column++) {
+        for (int row = 0; row < 4; row++) {
+            unsigned bit = column == 0
+                ? (row < 3 ? 1u << (unsigned)row : 1u << 6u)
+                : (row < 3 ? 1u << (unsigned)(row + 3) : 1u << 7u);
+            if ((bits & bit) == 0) continue;
+            int row_y = (row * (cell_height - dot_height) + 1) / 3;
+            fill_cell(renderer, x + columns[column], y + row_y, dot_width, dot_height, color);
+        }
+    }
+}
+
+static int block_eighths(int numerator, int size)
+{
+    return (numerator * size + 4) / 8;
+}
+
+static void draw_shade_cell(TermRenderer *renderer, uint32_t scalar, int x, int y,
+                            int cell_width, int cell_height, pixman_color_t color)
+{
+    unsigned target = scalar == 0x2591 ? 1u : scalar == 0x2592 ? 2u : 3u;
+    uint32_t packed = 0xff000000u |
+        ((uint32_t)(color.red >> 8u) << 16u) |
+        ((uint32_t)(color.green >> 8u) << 8u) |
+        (uint32_t)(color.blue >> 8u);
+    for (int row = 0; row < cell_height; row++) {
+        int py = y + row;
+        if (py < 0 || py >= renderer->height) continue;
+        uint32_t *pixels = renderer_target_pixels(renderer) + (size_t)py * renderer_target_stride(renderer);
+        int ay = (renderer->origin_y + py) & 1;
+        for (int column = 0; column < cell_width; column++) {
+            int px = x + column;
+            if (px < 0 || px >= renderer->width) continue;
+            int ax = (renderer->origin_x + px) & 1;
+            /* ordered 2x2 dither ranks: (0,0)=0 (1,1)=1 (0,1)=2 (1,0)=3 */
+            unsigned rank = (unsigned)(ax == ay ? (ax != 0 ? 1 : 0) : (ax != 0 ? 3 : 2));
+            if (rank < target) pixels[px] = packed;
+        }
+    }
+    damage_add(renderer, x, y, cell_width, cell_height);
+}
+
+static void draw_block_cell(TermRenderer *renderer, uint32_t scalar, int x, int y,
+                            int cell_width, int cell_height, pixman_color_t color)
+{
+    if (scalar >= 0x2591u && scalar <= 0x2593u) {
+        draw_shade_cell(renderer, scalar, x, y, cell_width, cell_height, color);
+        return;
+    }
+    int split_x = (cell_width + 1) / 2;
+    int split_y = (cell_height + 1) / 2;
+    int quadrants = 0;
+    switch (scalar) {
+    case 0x2580: fill_cell(renderer, x, y, cell_width, block_eighths(4, cell_height), color); return;
+    case 0x2588: fill_cell(renderer, x, y, cell_width, cell_height, color); return;
+    case 0x2590:
+        fill_cell(renderer, x + cell_width - block_eighths(4, cell_width), y,
+                  block_eighths(4, cell_width), cell_height, color);
+        return;
+    case 0x2594: fill_cell(renderer, x, y, cell_width, block_eighths(1, cell_height), color); return;
+    case 0x2595:
+        fill_cell(renderer, x + cell_width - block_eighths(1, cell_width), y,
+                  block_eighths(1, cell_width), cell_height, color);
+        return;
+    case 0x2596: quadrants = 4; break;   /* lower left */
+    case 0x2597: quadrants = 8; break;   /* lower right */
+    case 0x2598: quadrants = 1; break;   /* upper left */
+    case 0x2599: quadrants = 13; break;  /* upper left, lower left, lower right */
+    case 0x259a: quadrants = 9; break;   /* upper left, lower right */
+    case 0x259b: quadrants = 7; break;   /* upper left, upper right, lower left */
+    case 0x259c: quadrants = 11; break;  /* upper left, upper right, lower right */
+    case 0x259d: quadrants = 2; break;   /* upper right */
+    case 0x259e: quadrants = 6; break;   /* upper right, lower left */
+    case 0x259f: quadrants = 14; break;  /* upper right, lower left, lower right */
+    default: {
+        int eighths = scalar <= 0x2587u ? (int)(scalar - 0x2580u)
+                   : scalar <= 0x258fu ? (int)(0x2590u - scalar)
+                   : 0;
+        if (scalar <= 0x2587u) {
+            int height = block_eighths(eighths, cell_height);
+            fill_cell(renderer, x, y + cell_height - height, cell_width, height, color);
+        } else {
+            fill_cell(renderer, x, y, block_eighths(eighths, cell_width), cell_height, color);
+        }
+        return;
+    }
+    }
+    if ((quadrants & 1) != 0) fill_cell(renderer, x, y, split_x, split_y, color);
+    if ((quadrants & 2) != 0) fill_cell(renderer, x + split_x, y, cell_width - split_x, split_y, color);
+    if ((quadrants & 4) != 0) fill_cell(renderer, x, y + split_y, split_x, cell_height - split_y, color);
+    if ((quadrants & 8) != 0) fill_cell(renderer, x + split_x, y + split_y, cell_width - split_x, cell_height - split_y, color);
+}
+
+static void draw_cell_symbol(TermRenderer *renderer, uint32_t scalar, int x, int y,
+                             int cell_width, int cell_height, pixman_color_t color)
+{
+    if (scalar >= 0x2800u) {
+        draw_braille_cell(renderer, scalar, x, y, cell_width, cell_height, color);
+    } else if (scalar >= 0x2580u) {
+        draw_block_cell(renderer, scalar, x, y, cell_width, cell_height, color);
+    } else {
+        draw_box_cell(renderer, scalar, x, y, cell_width, cell_height, color);
+    }
+}
+
+/* Oversized single glyphs (symbols from fallback faces that rasterize at
+   their own fullwidth advance) would be erased at the cell boundary by the
+   next cell's opaque background fill. When the ink is far larger than the
+   cell, box-filter it down to fit, centered, and blend. Small overhangs
+   (italic overhang, wide-script pair cells) are left untouched: shrinking
+   them would change normal text. */
+static bool glyph_needs_fitting(const TermRenderer *renderer,
+                                const struct fcft_glyph *glyph, int cell_width,
+                                uint32_t scalar)
+{
+    if (glyph == NULL || glyph->pix == NULL || glyph->is_color_glyph) return false;
+    if (pixman_image_get_format(glyph->pix) != PIXMAN_a8) return false;
+    /* ASCII faces are designed for the cell: overhang there is stylistic
+       (italic tails) and shrinking would change ordinary text. Private use
+       is excluded too: powerline separators must touch the cell edges. */
+    if (scalar < 0x00a0u) return false;
+    if (scalar >= 0xe000u && scalar <= 0xf8ffu) return false;
+    int left = glyph->x;
+    int right = left + glyph->width;
+    int top = renderer->baseline - glyph->y;
+    int bottom = top + glyph->height;
+    return left < 0 || top < 0 ||
+           right > cell_width || bottom > renderer->cell_height;
+}
+
+static void composite_glyph_fitted(TermRenderer *renderer, pixman_color_t foreground,
+                                   const struct fcft_glyph *glyph, int x, int y,
+                                   int cell_width)
+{
+    const uint8_t *bits = (const uint8_t *)pixman_image_get_data(glyph->pix);
+    int stride = pixman_image_get_stride(glyph->pix);
+    int source_width = glyph->width;
+    int source_height = glyph->height;
+    if (source_width <= 0 || source_height <= 0) return;
+    int cell_height = renderer->cell_height;
+    double scale_x = (double)cell_width / (double)source_width;
+    double scale_y = (double)cell_height / (double)source_height;
+    double scale = scale_x < scale_y ? scale_x : scale_y;
+    int target_width = (int)((double)source_width * scale + 0.5);
+    int target_height = (int)((double)source_height * scale + 0.5);
+    if (target_width < 1) target_width = 1;
+    if (target_height < 1) target_height = 1;
+    int dest_x = x + renderer->origin_x + (cell_width - target_width) / 2;
+    int dest_y = y + renderer->origin_y + (cell_height - target_height) / 2;
+    uint8_t fr = (uint8_t)(foreground.red / 257u);
+    uint8_t fg = (uint8_t)(foreground.green / 257u);
+    uint8_t fb = (uint8_t)(foreground.blue / 257u);
+    for (int ty = 0; ty < target_height; ty++) {
+        int py = dest_y + ty;
+        if (py < 0 || py >= renderer->height) continue;
+        int sy0 = ty * source_height / target_height;
+        int sy1 = ((ty + 1) * source_height + target_height - 1) / target_height;
+        if (sy1 > source_height) sy1 = source_height;
+        for (int tx = 0; tx < target_width; tx++) {
+            int px = dest_x + tx;
+            if (px < 0 || px >= renderer->width) continue;
+            int sx0 = tx * source_width / target_width;
+            int sx1 = ((tx + 1) * source_width + target_width - 1) / target_width;
+            if (sx1 > source_width) sx1 = source_width;
+            unsigned long long total = 0;
+            for (int sy = sy0; sy < sy1; sy++) {
+                const uint8_t *row = bits + (size_t)sy * (size_t)stride;
+                for (int sx = sx0; sx < sx1; sx++) total += row[sx];
+            }
+            unsigned long long samples =
+                (unsigned long long)(sy1 - sy0) * (unsigned long long)(sx1 - sx0);
+            if (samples == 0) continue;
+            unsigned alpha = (unsigned)((total + samples / 2) / samples);
+            if (alpha == 0) continue;
+            uint32_t *pixel = renderer_target_pixels(renderer) +
+                (size_t)py * renderer_target_stride(renderer) + (size_t)px;
+            uint32_t old = *pixel;
+            unsigned inverse = 255u - alpha;
+            unsigned oa = (old >> 24u) & 0xffu;
+            unsigned or_ = (old >> 16u) & 0xffu;
+            unsigned og = (old >> 8u) & 0xffu;
+            unsigned ob = old & 0xffu;
+            unsigned tr = (unsigned)fr * alpha + or_ * inverse + 128u;
+            unsigned tg = (unsigned)fg * alpha + og * inverse + 128u;
+            unsigned tb = (unsigned)fb * alpha + ob * inverse + 128u;
+            unsigned ta = alpha * 255u + oa * inverse + 128u;
+            unsigned nr = (tr + (tr >> 8u)) >> 8u;
+            unsigned ng = (tg + (tg >> 8u)) >> 8u;
+            unsigned nb = (tb + (tb >> 8u)) >> 8u;
+            unsigned na = (ta + (ta >> 8u)) >> 8u;
+            *pixel = ((uint32_t)na << 24u) | ((uint32_t)nr << 16u) |
+                     ((uint32_t)ng << 8u) | (uint32_t)nb;
+        }
+    }
+    damage_add(renderer, dest_x, dest_y, target_width, target_height);
+    ink_track(renderer, dest_y, target_height);
+}
+
 static void draw_cell_text(TermRenderer *renderer, const TermCellView *view,
                            const TermCell *cell, int x, int y, int cell_pixel_width,
                            pixman_color_t foreground)
@@ -926,8 +1358,17 @@ static void draw_cell_text(TermRenderer *renderer, const TermCellView *view,
     struct fcft_font *font = font_for_attrs(renderer, cell->attrs);
     if (scalar_count > 1 || scalars[0] >= 128u) trim_glyphs(font);
     if (scalar_count == 1) {
-        composite_glyph(renderer, foreground,
-                        fcft_rasterize_char_utf32(font, scalars[0], FCFT_SUBPIXEL_DEFAULT), x, y);
+        if (cell_symbol_custom(scalars[0])) {
+            draw_cell_symbol(renderer, scalars[0], x, y, cell_pixel_width,
+                             renderer->cell_height, foreground);
+            return;
+        }
+        const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(font, scalars[0], FCFT_SUBPIXEL_DEFAULT);
+        if (glyph_needs_fitting(renderer, glyph, cell_pixel_width, scalars[0])) {
+            composite_glyph_fitted(renderer, foreground, glyph, x, y, cell_pixel_width);
+            return;
+        }
+        composite_glyph(renderer, foreground, glyph, x, y);
         return;
     }
 
@@ -965,7 +1406,8 @@ static void draw_cell_text(TermRenderer *renderer, const TermCellView *view,
 
 static bool shaped_run_candidate(const TermCellView *view, const TermCell *cell)
 {
-    if (cell == NULL || cell->continuation || cell->width != 1 || cell->scalar < 0x21) {
+    if (cell == NULL || cell->continuation || cell->width != 1 || cell->scalar < 0x21 ||
+        cell_symbol_custom(cell->scalar)) {
         return false;
     }
     uint32_t scalars[2];
@@ -1051,8 +1493,12 @@ static void draw_ascii_text_run(TermRenderer *renderer, const TermCellView *view
     if (fcft_simple_grid_run(font, count, scalars)) {
         for (size_t i = 0; i < count; i++) {
             int x = (int)(first_column + i) * renderer->cell_width;
-            composite_glyph(renderer, foreground,
-                            fcft_rasterize_char_utf32(font, scalars[i], FCFT_SUBPIXEL_DEFAULT), x, y);
+            const struct fcft_glyph *glyph = fcft_rasterize_char_utf32(font, scalars[i], FCFT_SUBPIXEL_DEFAULT);
+            if (glyph_needs_fitting(renderer, glyph, renderer->cell_width, scalars[i])) {
+                composite_glyph_fitted(renderer, foreground, glyph, x, y, renderer->cell_width);
+            } else {
+                composite_glyph(renderer, foreground, glyph, x, y);
+            }
         }
         return;
     }
@@ -1072,7 +1518,16 @@ static void draw_ascii_text_run(TermRenderer *renderer, const TermCellView *view
         int cluster = run->cluster[index];
         if (cluster < 0 || (size_t)cluster >= count) continue;
         int x = (int)(first_column + (uint16_t)cluster) * renderer->cell_width;
-        composite_glyph(renderer, foreground, run->glyphs[index], x, y);
+        /* a ligature glyph legitimately covers several cells: judge its ink
+           against the span it replaces, not against one cell */
+        size_t next = index + 1 < run->count ? (size_t)run->cluster[index + 1] : count;
+        int cells = next > (size_t)cluster ? (int)(next - (size_t)cluster) : 1;
+        const struct fcft_glyph *glyph = run->glyphs[index];
+        if (glyph_needs_fitting(renderer, glyph, cells * renderer->cell_width, scalars[cluster])) {
+            composite_glyph_fitted(renderer, foreground, glyph, x, y, cells * renderer->cell_width);
+        } else {
+            composite_glyph(renderer, foreground, glyph, x, y);
+        }
     }
     if (owned) {
         fcft_text_run_destroy(run);
@@ -1759,6 +2214,7 @@ bool term_renderer_draw_view(TermRenderer *renderer, const TermCellView *view, u
         }
     } while (expansion_needed);
     renderer->defer_cell_damage = false;
+    memcpy(renderer->last_redraw_rows, redraw_rows, sizeof(redraw_rows));
     /* one damage rectangle per redrawn text row: the grid redraw pass is
        contiguous horizontal bands, so this collapses thousands of per-cell
        and per-glyph unions into a handful of rectangles and lets the damage

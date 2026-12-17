@@ -2902,6 +2902,26 @@ static void normalized_selection(const SelectionState *selection,
     }
 }
 
+/* identity of the selection overlay: any change means the previously
+   blended highlight must be repainted away exactly once */
+static uint64_t selection_overlay_key(const SelectionState *selection,
+                                      uint16_t scroll_offset, unsigned active_index)
+{
+    if (selection == NULL || !selection->active) return 0;
+    uint32_t start_row, end_row;
+    uint16_t start_column, end_column;
+    normalized_selection(selection, &start_row, &start_column, &end_row, &end_column);
+    uint64_t values[] = {
+        start_row, end_row, start_column, end_column,
+        selection->rectangular ? 1u : 0u, scroll_offset, active_index,
+    };
+    uint64_t hash = 1469598103934665603ull;
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        hash = (hash ^ values[i]) * 1099511628211ull;
+    }
+    return hash;
+}
+
 static void render_selection_overlay(TermRenderer *renderer,
                                      TermTerminal *terminal, const SelectionState *selection,
                                      uint16_t scroll_offset, int origin_x, int origin_y)
@@ -2922,6 +2942,12 @@ static void render_selection_overlay(TermRenderer *renderer,
             continue;
         }
         uint32_t visible_row = row - top;
+        /* rows skipped by the renderer cache still hold the previous
+           selection blend; re-blending would compound the alpha */
+        if (!term_renderer_row_redrawn(renderer, (uint16_t)visible_row)) {
+            if (row == UINT32_MAX) break;
+            continue;
+        }
         uint16_t first = row == start_row ? start_column : 0;
         uint16_t last = row == end_row ? end_column : (uint16_t)(term_columns(terminal) - 1);
         if (selection->rectangular) {
@@ -4265,6 +4291,14 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
         (vi != NULL && vi->active) || bell_flash ||
         notification != NULL;
     static bool overlay_was_active;
+    /* the selection highlight is composited over cached rows. it is not part
+       of overlay_state_active (which repaints everything every frame while
+       active), but a changed selection must repaint once so the previous
+       blend is erased; unchanged rows keep their existing blend. */
+    uint64_t selection_key = selection_overlay_key(selection, scroll_offset, active_index);
+    static uint64_t selection_key_was;
+    bool selection_changed = selection_key != selection_key_was;
+    selection_key_was = selection_key;
     /* background clear, reduced to the regions row rendering never covers:
        the strip band at the top and the padding strips. clearing the whole
        window here (the previous behavior) makes every frame a full-window
@@ -4339,7 +4373,7 @@ static bool present(Presenter *presenter, TermRenderer *renderer,
                                 g_tab_drag_mouse_y < -4.0f);
     static bool drag_pill_was_over_grid;
     if (overlay_state_active || overlay_was_active || count > 1 ||
-        drag_pill_over_grid || drag_pill_was_over_grid) {
+        drag_pill_over_grid || drag_pill_was_over_grid || selection_changed) {
         term_renderer_invalidate(renderer);
     }
     overlay_was_active = overlay_state_active;

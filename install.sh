@@ -200,7 +200,7 @@ NIATEMU_TMP_LOG="\$NIATEMU_CRASH_DIR/.running-\$\$.log"
 # they cost memory — exactly the trade the user accepted. only applied when
 # the user has not set their own options
 if [ -z "\${ASAN_OPTIONS:-}" ]; then
-    ASAN_OPTIONS="detect_stack_use_after_return=1:detect_invalid_pointer_pairs=2:strict_string_checks=1:check_initialization_order=true:abort_on_error=1:detect_leaks=0"
+    ASAN_OPTIONS="detect_stack_use_after_return=1:detect_invalid_pointer_pairs=2:strict_string_checks=1:check_initialization_order=true:abort_on_error=1:detect_leaks=0:quarantine_size_mb=16:thread_local_quarantine_size_kb=128"
     export ASAN_OPTIONS
 fi
 env LD_LIBRARY_PATH="$LIBDIR\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" "$LIBDIR/niatemu-bin" "\$@" 2>"\$NIATEMU_TMP_LOG"

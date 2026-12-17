@@ -35,6 +35,11 @@ TermRenderer *term_renderer_prepare_zoom(TermZoomCache *cache, const TermRendere
 void term_renderer_commit_zoom(TermZoomCache *cache, TermRenderer *next, TermRenderer *previous);
 void term_renderer_end_zoom(TermZoomCache *cache);
 void term_renderer_invalidate(TermRenderer *renderer);
+/* true when the most recent draw repainted this row from the cell grid.
+   overlays composited on top of the grid (selection, search) must only be
+   re-blended on such rows: untouched rows still carry the previous frame's
+   overlay pixels, and blending again would darken them. */
+bool term_renderer_row_redrawn(const TermRenderer *renderer, uint16_t row);
 void term_renderer_set_blink_visible(TermRenderer *renderer, bool visible);
 /* true when the last drawn frame had blinking content (SGR 5 cells or a
    blinking visible cursor) — callers can skip scheduling a redraw when a

@@ -222,6 +222,25 @@ after five idle seconds with no images or zoom entries retained. ASan UI
 RSS still rose from 79,660 to 131,744 KiB (first and last 21-cycle medians);
 the live allocation numbers do not imply constant resident memory.
 
+### Sanitizer quarantine
+
+Release builds run under ASan+UBSan by policy, and ASan does not reuse
+freed memory immediately: it parks it in a quarantine so use-after-free
+stays detectable. The quarantine is capped at 16 MiB globally and 128 KiB
+per thread (`__asan_default_options` in `src/platform/main.c`; the
+launcher wrappers set the same flags and `ASAN_OPTIONS` still overrides
+them). Without the cap, a TUI refreshing every 100 ms grew RSS by several
+MB per second without bound. Measured tree RSS after 60 seconds of a
+100 ms-refresh TUI (full ASan+UBSan including use-after-return, no swap):
+
+| quarantine | RSS after 60 s |
+|---|---:|
+| 8 MiB / 64 KiB per thread | 65 MiB |
+| 16 MiB / 128 KiB per thread | 77 MiB |
+| 32 MiB / 256 KiB per thread | 106 MiB |
+
+Detection settings are unchanged; only the reuse delay is bounded.
+
 ### glibc allocator behavior
 
 glibc's default per-thread arenas retain freed heap as RSS indefinitely.
