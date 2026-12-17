@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -269,6 +270,7 @@ bool font_broker_start(FontBroker *broker)
 {
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) return false;
+    pid_t parent_pid = getpid();
     pid_t child = fork();
     if (child < 0) {
         close(pair[0]);
@@ -277,6 +279,11 @@ bool font_broker_start(FontBroker *broker)
     }
     if (child == 0) {
         close(pair[0]);
+        /* this broker serves exactly one ui process and never migrates:
+           die with it even if the socket stays alive through an inherited
+           descriptor in a forked sibling */
+        (void)prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0);
+        if (getppid() != parent_pid) _exit(0);
         font_broker_loop(broker_child_channel(pair[1]));
     }
     close(pair[1]);

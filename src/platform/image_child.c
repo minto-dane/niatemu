@@ -206,6 +206,7 @@ bool image_decoder_start(ImageDecoderChild *child)
         close(child->to_child[1]);
         return false;
     }
+    pid_t parent_pid = getpid();
     pid_t pid = fork();
     if (pid < 0) {
         close(child->to_child[0]);
@@ -219,6 +220,11 @@ bool image_decoder_start(ImageDecoderChild *child)
            spawned by the session broker it may carry SIG_IGN for SIGCHLD;
            the helper must start from defaults like any fresh program */
         (void)signal(SIGCHLD, SIG_DFL);
+        /* last-resort lifetime bound: this helper belongs to exactly one ui
+           process and never migrates, so it must not outlive it even when a
+           forked sibling inherited the pipe ends and EOF never arrives */
+        (void)prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0);
+        if (getppid() != parent_pid) _exit(1);
         /* the parent's pipe ends must not survive into the helper, or the
            helper itself keeps the pipe open and EOF never reaches it when
            the parent dies — the helper would leak forever */
