@@ -474,6 +474,13 @@ if host_machine.system() == 'windows'
     include_directories: core_inc,
   )
   test('process mitigation policies are effective', mitigations_windows_test, timeout: 60)
+  appcontainer_windows_test = executable('appcontainer-windows-test',
+    'tests/appcontainer_windows_test.c',
+    'src/platform/appcontainer_windows.c',
+    include_directories: core_inc,
+    dependencies: cc.find_library('userenv', required: false),
+  )
+  test('appcontainer sandbox blocks user file access', appcontainer_windows_test, timeout: 120)
 endif
 
 sdl3 = dependency('sdl3', required: false)
