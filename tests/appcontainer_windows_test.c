@@ -82,6 +82,7 @@ static char *run_in_container(const WindowsAppContainer *container,
     if (!attributes_ready ||
         !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
                                    &capabilities, sizeof(capabilities), NULL, NULL)) {
+        fprintf(stderr, "attribute setup failed: %lu\n", (unsigned long)GetLastError());
         if (attributes_ready) DeleteProcThreadAttributeList(startup.lpAttributeList);
         free(startup.lpAttributeList);
         CloseHandle(read_end);
@@ -99,6 +100,7 @@ static char *run_in_container(const WindowsAppContainer *container,
     free(startup.lpAttributeList);
     CloseHandle(write_end);
     if (!created) {
+        fprintf(stderr, "CreateProcessW failed: %lu\n", (unsigned long)GetLastError());
         CloseHandle(read_end);
         return NULL;
     }
