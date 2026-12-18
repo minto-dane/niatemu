@@ -1,8 +1,11 @@
 # Windows port
 
 Status: the portable terminal core builds and its test suite runs on
-Windows (`windows-core` CI job, MSYS2/UCRT64). The GUI platform layer,
-process isolation and packaging are not ported yet. There is no Windows
+Windows (`windows-core` CI job, MSYS2/UCRT64), and the ConPTY pseudo
+terminal backend (`src/platform/pty_windows.c`) is implemented and
+exercised on the runner (spawn, resize, read, write, exit code, job
+teardown). The GUI platform layer, process isolation and packaging are
+not ported yet. There is no Windows
 developer machine in this project, so every Windows claim is verified by
 CI on `windows-latest`.
 
@@ -43,10 +46,11 @@ papered over.
 1. **Portable core on Windows** (done): meson configures on Windows, the
    terminal core and its tests build, and the core test suite runs in CI.
 2. **Platform abstraction**: introduce a platform interface for PTY,
-   process spawn, descriptor passing and the event pump; add
-   `pty_conpty.c`, `process_windows.c`, a named-pipe control channel and a
-   Windows event loop integration. First milestone: a non-isolated GUI
-   window running a shell through ConPTY.
+   process spawn, descriptor passing and the event pump. The PTY half is
+   done (`pty_windows.c`, tested in CI); still missing are
+   `process_windows.c`, a named-pipe control channel and the Windows event
+   loop integration. First milestone: a non-isolated GUI window running a
+   shell through ConPTY.
 3. **Security isolation**: AppContainer + restricted token for the UI,
    Job objects for the process tree, mitigation policies (CFG, ACG, CIG,
    extension-point disable, DLL blocklist), parser process with
