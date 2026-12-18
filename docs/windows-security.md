@@ -1,0 +1,165 @@
+# Windows security design
+
+This document is the security analysis for the Windows port. It records
+what Windows provides, how each Linux protection maps onto it, and what
+must be verified in CI before any claim goes into the release notes.
+Status today: only the portable terminal core builds and tests on
+Windows (see `windows-port.md`). Everything below is design until a CI
+job exercises it.
+
+Baseline: Windows 11. Windows 10 reached end of support in October 2025,
+and several of the mitigations below (CET shadow stack, XFG, system-call
+filtering) are Windows 11 features. The installer will refuse older
+systems rather than ship weaker protection silently.
+
+## Defense layers
+
+| Layer | Linux today | Windows plan |
+|---|---|---|
+| Compiler hardening | `-fstack-protector`, `-D_FORTIFY_SOURCE=3`, CFI (clang), SafeStack when compatible | `/GS`, `/sdl`, `/guard:cf`, `/guard:ehcont`, `/guard:xfg` where supported, `/CETCOMPAT`, `/Qspectre`, `/ZH:SHA_256`, `/DEPENDENTLOADFLAG:0x800`, `/DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT` |
+| Runtime policies | seccomp, `PR_SET_NO_NEW_PRIVS`, non-dumpable | `SetProcessMitigationPolicy` (fail closed), AppContainer, job objects, restricted token |
+| UI syscall sandbox | seccomp filter (no open/socket after init) | LPAC AppContainer with no capabilities + `ProcessImageLoadPolicy` + `ProcessExtensionPointDisablePolicy` |
+| Parser | Fil-C process (memory safe) | separate process: clang-cl ASan build inside LPAC + ACG/CIG + Win32k lockdown + job object |
+| Image decode | forked helper with stricter seccomp | separate LPAC process, same mitigations, signed-module-only |
+| Process lifetime | process groups, `PR_SET_PDEATHSIG`, fd EOF chains | job objects with `KILL_ON_JOB_CLOSE`, handle-only inheritance, pipe EOF |
+| Runtime checks | ASan+UBSan policy | clang-cl ASan (`/fsanitize=address`); MSVC has no UBSan equivalent |
+
+## Runtime mitigation policies
+
+`SetProcessMitigationPolicy` is called at startup, and the process exits
+if a required policy cannot be enabled (`ERROR_ACCESS_DENIED` or a
+reported `0` flag is fatal; `ERROR_NOT_SUPPORTED` is fatal for required
+ones). The current `PROCESS_MITIGATION_POLICY` set (winnt.h, 2026) is:
+
+- `ProcessDEPPolicy`, `ProcessASLRPolicy` (bottom-up, force relocate,
+  high entropy, disallow stripped images)
+- `ProcessDynamicCodePolicy` (ACG: no dynamic code after startup)
+- `ProcessStrictHandleCheckPolicy` (invalid handle use is fatal)
+- `ProcessSystemCallDisablePolicy` (Win32k lockdown for headless processes)
+- `ProcessSystemCallFilterPolicy` (Windows 11 system-call filtering)
+- `ProcessExtensionPointDisablePolicy` (no AppInit/IME/explorer hooks)
+- `ProcessControlFlowGuardPolicy` (CFG plus export suppression and
+  strict mode)
+- `ProcessSignaturePolicy` (CIG: Microsoft-signed modules only)
+- `ProcessPayloadRestrictionPolicy` (module signature/hash allowlist)
+- `ProcessFontDisablePolicy` (no non-system fonts for helper processes)
+- `ProcessImageLoadPolicy` (no remote images, no low-integrity images,
+  prefer System32)
+- `ProcessChildProcessPolicy` (no child processes)
+- `ProcessSideChannelIsolationPolicy` (Spectre mitigations: export and
+  import address filters, ROP stack pivot/caller checks)
+- `ProcessUserShadowStackPolicy` (CET hardware-enforced stack
+  protection, strict mode once every loaded module is CET-compatible)
+- `ProcessRedirectionTrustPolicy` (RedirectionGuard: no junction/hardlink
+  redirections out of the install directory)
+- `ProcessUserPointerAuthPolicy` (ARM64 pointer authentication)
+- `ProcessSEHOPPolicy`, `ProcessActivationContextTrustPolicy`
+
+ACG (dynamic code) and CET (shadow stack) can only be enabled once
+startup has finished allocating executable memory and every loaded
+module is CET-compatible; both will be enabled late, in a best-effort
+order, and their actual state reported by the security self-test. ASan
+and CET shadow stack may conflict; the checked build measures this and
+the policy is decided from the result, never assumed.
+
+## AppContainer and process isolation
+
+The UI runs in a Less Privileged AppContainer (LPAC): no capabilities at
+all - no `internetClient`, no filesystem capabilities. It can read its
+own installation, its own config directory, and the named pipes it shares
+with the parser; everything else (user files, network, clipboard,
+registry hives, other processes' windows) is denied by the container SID
+checks. The window station and desktop are the container's own, so
+window-message attacks against the user's desktop do not apply.
+
+The parser and image decoder run in their own LPACs, each with a
+restricted token (Administrators and other powerful groups deny-only),
+low integrity, and a job object that:
+
+- sets `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (the whole tree dies when the
+  UI's handle closes, even on forced termination),
+- caps process memory and active process count (DoS bounds),
+- sets `JOB_OBJECT_UILIMIT_*` to deny desktop, clipboard and global atom
+  access to headless helpers,
+- optionally `JOB_OBJECT_SECURITY_NO_ADMIN`/`RESTRICTED_TOKEN`.
+
+Every `CreateProcess` passes `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` so only
+the intended pipe/section handles are inherited - the Windows equivalent
+of the explicit fd passing the Linux design already uses. No process
+inherits by default.
+
+Named pipes are created with a DACL that grants exactly the participating
+AppContainer package SIDs, `PIPE_REJECT_REMOTE_CLIENTS`, and a random
+name; shared memory sections get the same treatment.
+
+## The parser, honestly
+
+Fil-C does not target Windows, so the Windows parser is the same C code
+compiled with clang-cl ASan and contained by LPAC/ACG/CIG/job objects.
+That is a real difference from the Linux product: on Linux the parser is
+memory-safe by construction, on Windows it is only detected-after-the-
+fact plus contained. The threat-model document must say so. The UI never
+parses untrusted bytes itself in either case.
+
+Shell ownership: on Linux the parser is the shell's parent. On Windows
+ConPTY is owned by the process that creates the pseudoconsole, and the
+shell must not inherit the parser's sandbox token. The two candidates
+are (a) the session broker creates the shell in a job outside any
+container and hands the pseudoconsole pipes to the parser, or (b) the
+parser creates the shell with an explicit unsandboxed token via the
+broker. This is an open design question and will be decided by the
+phase-2 implementation, with the requirement that the UI and parser
+processes never hold a handle that lets them write into the user's other
+processes.
+
+## Compiler choice
+
+The project's Linux builds use clang-23. For Windows:
+
+- **clang-cl** (LLVM 23, MSVC ABI): same frontend and diagnostics as the
+  audited Linux builds, ASan support, `/guard:cf`, `/guard:ehcont`,
+  `/CETCOMPAT` support depending on version. Preferred for the checked
+  (ASan) build and for source parity.
+- **MSVC (cl.exe)**: Microsoft's reference implementation of every
+  mitigation flag (`/guard:cf`, `/guard:ehcont`, `/guard:xfg`,
+  `/CETCOMPAT`, `/Qspectre`, `/sdl`, `/fsanitize=address`), complete
+  Windows SDK support. Required when a mitigation (XFG in particular)
+  is only available there.
+
+Decision: the release build uses MSVC for the mitigation flags it alone
+supports, the checked build uses clang-cl ASan; both are CI jobs, and the
+linker configuration of every shipped binary is asserted with
+`dumpbin /headers /loadconfig` (Guard flags, CET marker, EHCONT table,
+high-entropy ASLR) before release. A single compiler wins if it covers
+the whole matrix, but that is decided by the CI evidence, not by
+preference.
+
+## Verification requirements
+
+A claim about Windows hardening is only accepted when a CI job shows it:
+
+1. `niatemu --security-report` prints the effective state of every
+   mitigation (`GetProcessMitigationPolicy`) and exits non-zero when a
+   required one is off. The release job runs it inside the AppContainer.
+2. `dumpbin /headers /loadconfig` assertions on the shipped exe and DLLs.
+3. Sandbox probes inside the container attempt file writes outside the
+   allowed directories, network connects, clipboard access and process
+   creation; all must fail with the documented error.
+4. ASan runs the core and parser test suites on Windows.
+5. A job-object test kills the UI with `TerminateProcess` and asserts no
+   process from the tree survives (the Windows counterpart of
+   `tests/gui_process_cleanup.py`).
+
+## Open questions
+
+- Whether ACG and CET shadow stack can be enabled together with ASan in
+  the checked build (measure, do not assume).
+- Whether the UI can run under CIG (`MicrosoftSignedOnly`) given that
+  SDL3 and fcft load only system DLLs when statically linked; if a
+  non-Microsoft DLL is required at runtime, CIG stays off and that is
+  documented instead of weakened silently.
+- IME (TSF) inside an AppContainer, and clipboard access through a broker.
+- ConPTY and the shell job ownership model (see above).
+- Installer and update signing (MSIX vs Inno Setup, EV certificate,
+  SmartScreen reputation), and whether to ship a Windows service for
+  updates at all.

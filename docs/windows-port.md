@@ -22,8 +22,13 @@ not by dropping the protections.
 | Exploit mitigations | ASLR, RELRO, PIE, stack protector, CFI (clang), SafeStack where compatible | CFG, high-entropy ASLR, DEP, ACG (Arbitrary Code Guard), CIG (Code Integrity Guard), blocking non-Microsoft DLLs, `SetProcessMitigationPolicy`, Spectre mitigations |
 | Process lifetime | process groups, `PR_SET_PDEATHSIG`, fd EOF chains | Job objects (kill-on-close, memory/UI limits) |
 | Runtime checks | ASan+UBSan policy (`runtime_checks=maximum`) | clang-cl ASan; no UBSan equivalent on MSVC |
+| Compiler | clang-23 | MSVC for release mitigations, clang-cl for ASan (decided by CI evidence, see below) |
 | Non-dumpable process | `prctl(PR_SET_DUMPABLE,0)` | not applicable; DACL and PPL are the Windows tools |
 | Cross-window tab docking | X11 properties | disabled (no equivalent without a global dock protocol) |
+
+The layered security design, the exact mitigation policies and compiler
+flags, and the verification each claim needs are in
+[`windows-security.md`](windows-security.md).
 
 The one thing Windows cannot reproduce is the Fil-C parser: Fil-C does
 not target Windows. The isolated parser on Windows has to be built from
