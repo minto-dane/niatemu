@@ -5,7 +5,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+/* no getrusage on windows: peak RSS is simply not reported there */
+#else
 #include <sys/resource.h>
+#endif
 #include <time.h>
 
 static double clock_seconds(clockid_t clock)
@@ -86,11 +90,14 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    struct rusage usage;
     long max_rss_kib = 0;
+#ifdef _WIN32
+#else
+    struct rusage usage;
     if (getrusage(RUSAGE_SELF, &usage) == 0) {
         max_rss_kib = usage.ru_maxrss;
     }
+#endif
 
     printf("bytes=%zu elapsed=%.6f throughput=%.1fMiB/s cpu=%.6f cpu_throughput=%.1fMiB/s maxrss=%ldKiB\n",
            bytes,

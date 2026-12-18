@@ -248,12 +248,14 @@ core_novec_flags = cc.get_supported_arguments([
 ])
 
 core_inc = include_directories('src')
-utf8proc = dependency('libutf8proc', required: true)
+utf8proc = dependency('libutf8proc', required: false)
 # msan is only sound when every byte of linked code is instrumented — the
 # system libutf8proc is not, and its writes look uninitialized to msan,
 # flooding every harness with false positives. the vendored copy compiles
 # in-tree, so for msan builds it replaces the system dependency entirely
-# (same library, same api — just instrumented).
+# (same library, same api — just instrumented). platforms without a system
+# libutf8proc (windows) use the vendored copy for the same reason: the
+# terminal core must build everywhere, and the vendored source is pinned.
 # xcb powers cross-window tab docking on x11 (window geometry hand-off via x
 # properties). optional: the feature degrades to no-op without it.
 xcb_dep = dependency('xcb', required: false)
@@ -261,14 +263,17 @@ if xcb_dep.found()
   add_project_arguments('-DNIATEMU_HAVE_XCB=1', language: 'c')
 endif
 
-if runtime_checks == 'msan'
+if runtime_checks == 'msan' or not utf8proc.found()
   # third-party code does not compile under the project's maximal warning
   # set (-Wassign-enum etc) — keep it in its own library with the project
   # warnings relaxed but msan instrumentation intact (project arguments
   # still apply; only the enum-assign pedantry is unwarranted upstream)
   utf8proc_vendored = static_library('utf8proc-vendored',
     ['third_party/utf8proc/utf8proc.c'],
-    c_args: ['-Wno-assign-enum', '-Wno-conversion', '-Wno-sign-conversion', '-Wno-cast-qual'],
+    # utf8proc's public header switches to dllimport on windows unless the
+    # static build is announced; this copy is linked statically everywhere
+    c_args: ['-Wno-assign-enum', '-Wno-conversion', '-Wno-sign-conversion', '-Wno-cast-qual',
+             '-DUTF8PROC_STATIC'],
     include_directories: include_directories('third_party/utf8proc'),
     gnu_symbol_visibility: 'hidden',
     install: false,
@@ -276,6 +281,7 @@ if runtime_checks == 'msan'
   utf8proc = declare_dependency(
     link_with: utf8proc_vendored,
     include_directories: include_directories('third_party/utf8proc'),
+    compile_args: ['-DUTF8PROC_STATIC'],
   )
 endif
 
@@ -423,9 +429,12 @@ bench_core_exe = executable('bench-core',
 sdl3 = dependency('sdl3', required: false)
 fcft = dependency('fcft', version: '>=3.1.0', required: false)
 pixman = dependency('pixman-1', required: false)
-dbus_dep = dependency('dbus-1', required: true)
 
 if sdl3.found() and fcft.found() and pixman.found()
+  # the gui stack is the only consumer of dbus: without a display there is
+  # no notification or session integration to build, and the portable
+  # terminal core must configure on systems that have no dbus at all
+  dbus_dep = dependency('dbus-1', required: true)
   threads_dep = dependency('threads')
 m_dep = cc.find_library('m', required: false)
   util_lib = cc.find_library('util', required: false)
@@ -865,6 +874,7 @@ test('Frama-C WP UTF-8 decoder contracts',
 # of the published mode replica — see iso_protocol.h). feature degradation
 # until the protocol extensions land: scrollback view, selection copy,
 # images/sixel, osc52, notifications, prompt marks.
+if sdl3.found() and fcft.found() and pixman.found()
 niatemu_iso_exe = executable('niatemu-iso',
   'src/platform/main.c',
   'src/platform/app_scope.c',
@@ -895,3 +905,4 @@ niatemu_iso_exe = executable('niatemu-iso',
   gnu_symbol_visibility: 'hidden',
   install: false,
 )
+endif

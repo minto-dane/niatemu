@@ -150,6 +150,49 @@ jobs:
       - name: frama-c wp contracts
         run: sh verification/framac/run_wp.sh || [ $? -eq 77 ]
 
+  windows-core:
+    # first native windows target: the portable terminal core builds and its
+    # test suite runs on a real windows machine. the gui platform layer
+    # (conpty, appcontainer sandbox, process broker) is not ported yet, so
+    # only core targets are built; the configure still validates the whole
+    # meson file on windows.
+    name: windows core
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+      - name: configure
+        run: |
+          # runtime_checks=none: the maximal sanitizer set is a clang/linux
+          # feature; windows hardening (cfg, aslr, appcontainer) is tracked in
+          # docs/windows-port.md and will replace it, not weaken it
+          meson setup build-win --buildtype=debugoptimized -Dwerror=true -Druntime_checks=none
+      - name: build and run the portable core tests
+        run: |
+          meson compile -C build-win \
+            termcore-test edge-case-test protocol-combination-test \
+            chunk-determinism-test sixel-test progress-test image-test \
+            bench-core fuzz-core
+          meson test -C build-win --print-errorlogs \
+            "termcore behavior" \
+            "sixel decoder semantics" \
+            "image placement semantics" \
+            "progress reporting semantics" \
+            "chunked input converges to identical state" \
+            "protocol combination lifecycle and security" \
+            "adversarial edge case sweep"
+
   gui-battery:
     # 40 end-to-end gui tests drive the real binary through xdotool against
     # a private x server. they were never wired into ci — every regression
