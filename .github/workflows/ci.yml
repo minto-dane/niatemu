@@ -172,6 +172,7 @@ jobs:
             mingw-w64-ucrt-x86_64-meson
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-python
       - name: configure
         run: |
           # runtime_checks=none: the maximal sanitizer set is a clang/linux
@@ -191,7 +192,9 @@ jobs:
             "progress reporting semantics" \
             "chunked input converges to identical state" \
             "protocol combination lifecycle and security" \
-            "adversarial edge case sweep"
+            "adversarial edge case sweep" \
+            "security reflection resistance" \
+            "response alphabet audit"
 
   gui-battery:
     # 40 end-to-end gui tests drive the real binary through xdotool against
