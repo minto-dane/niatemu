@@ -5,10 +5,12 @@ what Windows provides, how each Linux protection maps onto it, and what
 must be verified in CI before any claim goes into the release notes.
 Status today: the portable terminal core builds and tests on Windows
 (see `windows-port.md`), the ConPTY pseudo terminal backend runs on the
-runner, and the process mitigation policies are applied and asserted by
-`src/platform/mitigations_windows.c` + its CI test. The sandbox layers
-(AppContainer, job objects for the process tree, parser isolation) are
-still design.
+runner, the process mitigation policies are applied and asserted by
+`src/platform/mitigations_windows.c` + its CI test, and
+`src/platform/appcontainer_windows.c` creates the less-privileged
+AppContainer whose CI test proves a user-only file is unreadable from
+inside it. Job objects for the full process tree and the isolated parser
+are still design.
 
 Baseline: Windows 11. Windows 10 reached end of support in October 2025,
 and several of the mitigations below (CET shadow stack, XFG, system-call
