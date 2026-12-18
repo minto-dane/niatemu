@@ -230,6 +230,33 @@ if runtime_checks != 'none' and get_option('b_sanitize') == 'none'
   endif
 endif
 
+# windows sdk feature probes: the same source must build against old and
+# new SDK headers, so newer mitigation policy fields are compiled in only
+# when the header actually has them (the policy itself is best-effort at
+# runtime on older Windows).
+if host_machine.system() == 'windows'
+  windows_sdk_probes = [
+    ['NIATEMU_WINDOWS_SDK_SPECTRE_ROP', '''#include <windows.h>
+int main(void) {
+  PROCESS_MITIGATION_SIDE_CHANNEL_ISOLATION_POLICY policy = {0};
+  policy.EnableExportAddressFilter = 1;
+  policy.EnableImportAddressFilter = 1;
+  policy.EnableRopStackPivot = 1;
+  return (int)policy.EnableRopCallerCheck;
+}'''],
+    ['NIATEMU_WINDOWS_SDK_ACTCTX_TRUST', '''#include <windows.h>
+int main(void) {
+  PROCESS_MITIGATION_POLICY policy = ProcessActivationContextTrustPolicy;
+  return (int)policy;
+}'''],
+  ]
+  foreach probe : windows_sdk_probes
+    if cc.compiles(probe[1], name: probe[0])
+      add_project_arguments('-D' + probe[0] + '=1', language: 'c')
+    endif
+  endforeach
+endif
+
 add_project_arguments(hardening_flags, language: 'c')
 add_project_link_arguments(hardening_link_flags, language: 'c')
 
@@ -441,6 +468,12 @@ if host_machine.system() == 'windows'
     include_directories: core_inc,
   )
   test('conpty pseudo terminal spawn read write resize and teardown', pty_windows_test, timeout: 120)
+  mitigations_windows_test = executable('mitigations-windows-test',
+    'tests/mitigations_windows_test.c',
+    'src/platform/mitigations_windows.c',
+    include_directories: core_inc,
+  )
+  test('process mitigation policies are effective', mitigations_windows_test, timeout: 60)
 endif
 
 sdl3 = dependency('sdl3', required: false)

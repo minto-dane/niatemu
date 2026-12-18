@@ -3,9 +3,12 @@
 This document is the security analysis for the Windows port. It records
 what Windows provides, how each Linux protection maps onto it, and what
 must be verified in CI before any claim goes into the release notes.
-Status today: only the portable terminal core builds and tests on
-Windows (see `windows-port.md`). Everything below is design until a CI
-job exercises it.
+Status today: the portable terminal core builds and tests on Windows
+(see `windows-port.md`), the ConPTY pseudo terminal backend runs on the
+runner, and the process mitigation policies are applied and asserted by
+`src/platform/mitigations_windows.c` + its CI test. The sandbox layers
+(AppContainer, job objects for the process tree, parser isolation) are
+still design.
 
 Baseline: Windows 11. Windows 10 reached end of support in October 2025,
 and several of the mitigations below (CET shadow stack, XFG, system-call
@@ -159,6 +162,11 @@ A claim about Windows hardening is only accepted when a CI job shows it:
 1. `niatemu --security-report` prints the effective state of every
    mitigation (`GetProcessMitigationPolicy`) and exits non-zero when a
    required one is off. The release job runs it inside the AppContainer.
+   The report itself already exists (`windows_report_mitigations`) and the
+   Windows CI job asserts the required set (DEP, high-entropy ASLR with
+   forced relocation, strict handle checks, extension-point disable, image
+   load restriction, Win32k lockdown for helpers) through
+   `GetProcessMitigationPolicy` after applying the parser profile.
 2. `dumpbin /headers /loadconfig` assertions on the shipped exe and DLLs.
 3. Sandbox probes inside the container attempt file writes outside the
    allowed directories, network connects, clipboard access and process

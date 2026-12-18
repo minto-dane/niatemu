@@ -184,7 +184,7 @@ jobs:
           meson compile -C build-win \
             termcore-test edge-case-test protocol-combination-test \
             chunk-determinism-test sixel-test progress-test image-test \
-            bench-core fuzz-core security-probe pty-windows-test
+            bench-core fuzz-core security-probe pty-windows-test mitigations-windows-test
           meson test -C build-win --print-errorlogs \
             "termcore behavior" \
             "sixel decoder semantics" \
@@ -195,7 +195,8 @@ jobs:
             "adversarial edge case sweep" \
             "security reflection resistance" \
             "response alphabet audit" \
-            "conpty pseudo terminal spawn read write resize and teardown"
+            "conpty pseudo terminal spawn read write resize and teardown" \
+            "process mitigation policies are effective"
 
   gui-battery:
     # 40 end-to-end gui tests drive the real binary through xdotool against
