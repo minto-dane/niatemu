@@ -108,6 +108,13 @@ jobs:
           if [ -z "$LLVM_AR" ]; then LLVM_AR=/usr/lib/llvm-23/bin/llvm-ar; fi
           test -x "$LLVM_AR"
           export AR="$LLVM_AR"
+          # later steps (install.sh) re-run meson in this build directory and
+          # may regenerate it: without these in the environment the
+          # regeneration falls back to the distro's GNU ar, which auto-loads
+          # an LLVM 14 gold plugin that cannot read clang-23 LTO bitcode and
+          # silently produces archives without their members
+          echo "AR=$LLVM_AR" >> "$GITHUB_ENV"
+          echo "CC=clang-23" >> "$GITHUB_ENV"
           MULTIARCH=$(gcc -print-multiarch 2>/dev/null || echo x86_64-linux-gnu)
           export PKG_CONFIG_PATH="$PWD/.deps/fcft-shaped/lib/${MULTIARCH}/pkgconfig:$PWD/.deps/sdl3/lib/pkgconfig"
           meson setup build-release --buildtype=release -Dwerror=true
