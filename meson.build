@@ -322,7 +322,12 @@ termcore_pure = static_library('termcore-pure',
 )
 
 termcore_pure_dep = declare_dependency(
-  link_with: termcore_pure,
+  # link_whole, not link_with: every consumer needs every pure function
+  # (key encoding, width tables), and archive member selection through the
+  # LTO plugin proved unreliable on arm64 (undefined references to members
+  # that exist in the archive). there is nothing to gain from lazy loading
+  # two objects, so they are always linked.
+  link_whole: termcore_pure,
   include_directories: core_inc,
   dependencies: utf8proc,
 )
@@ -425,6 +430,18 @@ bench_core_exe = executable('bench-core',
   'tools/bench_core.c',
   dependencies: termcore_dep,
 )
+
+if host_machine.system() == 'windows'
+  # the native windows platform layer starts with the ConPTY pseudo
+  # terminal: spawning, resizing, reading, writing and teardown are
+  # exercised on a real windows runner; ui integration follows.
+  pty_windows_test = executable('pty-windows-test',
+    'tests/pty_windows_test.c',
+    'src/platform/pty_windows.c',
+    include_directories: core_inc,
+  )
+  test('conpty pseudo terminal spawn read write resize and teardown', pty_windows_test, timeout: 120)
+endif
 
 sdl3 = dependency('sdl3', required: false)
 fcft = dependency('fcft', version: '>=3.1.0', required: false)
