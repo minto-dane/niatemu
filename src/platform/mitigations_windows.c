@@ -18,17 +18,80 @@ typedef struct ApplyState {
     bool failed_required;
 } ApplyState;
 
-static void apply_policy(ApplyState *state, PROCESS_MITIGATION_POLICY policy,
-                         void *info, size_t size, const char *name,
-                         bool required)
+/* Optional policy: attempt it, ignore the outcome. The report shows what
+   actually took effect. */
+static void apply_policy(PROCESS_MITIGATION_POLICY policy, void *info,
+                         size_t size)
 {
-    if (SetProcessMitigationPolicy(policy, info, size)) return;
-    DWORD error = GetLastError();
-    if (required && !state->failed_required) {
-        state->failed_required = true;
-        (void)snprintf(state->reason, state->reason_size, "%s failed: %lu",
-                       name, (unsigned long)error);
+    (void)SetProcessMitigationPolicy(policy, info, size);
+}
+
+/* Required policy: what matters is that the protection is in effect, not
+   that this call changed it. DEP, for instance, is usually enabled
+   permanently by the image or the system already, and asking for it again
+   returns ERROR_NOT_SUPPORTED while the protection is fully there. So the
+   policy is set (best effort) and then queried; only a protection that is
+   really absent fails the profile. */
+static void require_policy(ApplyState *state, PROCESS_MITIGATION_POLICY policy,
+                           void *info, size_t size, const char *name,
+                           bool (*enabled)(const void *))
+{
+    DWORD error = 0;
+    if (!SetProcessMitigationPolicy(policy, info, size)) {
+        error = GetLastError();
     }
+    if (GetProcessMitigationPolicy(GetCurrentProcess(), policy, info, size) && enabled(info)) {
+        return;
+    }
+    if (!state->failed_required) {
+        state->failed_required = true;
+        (void)snprintf(state->reason, state->reason_size,
+                       "%s not in effect (set error %lu)", name, (unsigned long)error);
+    }
+}
+
+static bool dep_enabled(const void *info)
+{
+    return ((const PROCESS_MITIGATION_DEP_POLICY *)info)->Enable != 0;
+}
+
+static bool aslr_enabled(const void *info)
+{
+    const PROCESS_MITIGATION_ASLR_POLICY *policy = (const PROCESS_MITIGATION_ASLR_POLICY *)info;
+    return policy->EnableBottomUpRandomization != 0 &&
+           policy->EnableForceRelocateImages != 0 &&
+           policy->EnableHighEntropy != 0;
+}
+
+static bool strict_handle_enabled(const void *info)
+{
+    return ((const PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY *)info)->RaiseExceptionOnInvalidHandleReference != 0;
+}
+
+static bool extension_points_disabled(const void *info)
+{
+    return ((const PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY *)info)->DisableExtensionPoints != 0;
+}
+
+static bool image_load_restricted(const void *info)
+{
+    const PROCESS_MITIGATION_IMAGE_LOAD_POLICY *policy = (const PROCESS_MITIGATION_IMAGE_LOAD_POLICY *)info;
+    return policy->NoRemoteImages != 0 && policy->NoLowMandatoryLabelImages != 0;
+}
+
+static bool sehop_enabled(const void *info)
+{
+    return ((const PROCESS_MITIGATION_SEHOP_POLICY *)info)->EnableSehop != 0;
+}
+
+static bool redirection_trust_enforced(const void *info)
+{
+    return ((const PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY *)info)->EnforceRedirectionTrust != 0;
+}
+
+static bool win32k_disabled(const void *info)
+{
+    return ((const PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY *)info)->DisallowWin32kSystemCalls != 0;
 }
 
 /* Activation context trust has no struct in older SDKs; the layout is one
@@ -51,7 +114,7 @@ bool windows_apply_mitigations(WindowsSecurityProfile profile,
     memset(&dep, 0, sizeof(dep));
     dep.Enable = 1;
     dep.Permanent = 1;
-    apply_policy(&state, ProcessDEPPolicy, &dep, sizeof(dep), "dep", true);
+    require_policy(&state, ProcessDEPPolicy, &dep, sizeof(dep), "dep", dep_enabled);
 
     /* address space layout randomization: forced relocation, high entropy
        and no stripped images make remote address prediction useless */
@@ -61,40 +124,40 @@ bool windows_apply_mitigations(WindowsSecurityProfile profile,
     aslr.EnableForceRelocateImages = 1;
     aslr.EnableHighEntropy = 1;
     aslr.DisallowStrippedImages = 1;
-    apply_policy(&state, ProcessASLRPolicy, &aslr, sizeof(aslr), "aslr", true);
+    require_policy(&state, ProcessASLRPolicy, &aslr, sizeof(aslr), "aslr", aslr_enabled);
 
     /* an invalid handle is a bug or a corrupted state: make it fatal */
     PROCESS_MITIGATION_STRICT_HANDLE_CHECK_POLICY strict;
     memset(&strict, 0, sizeof(strict));
     strict.RaiseExceptionOnInvalidHandleReference = 1;
     strict.HandleExceptionsPermanentlyEnabled = 1;
-    apply_policy(&state, ProcessStrictHandleCheckPolicy, &strict, sizeof(strict), "strict_handle", true);
+    require_policy(&state, ProcessStrictHandleCheckPolicy, &strict, sizeof(strict), "strict_handle", strict_handle_enabled);
 
     /* no legacy extension points (AppInit, IME hooks, ...) injected */
     PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY extension;
     memset(&extension, 0, sizeof(extension));
     extension.DisableExtensionPoints = 1;
-    apply_policy(&state, ProcessExtensionPointDisablePolicy, &extension, sizeof(extension),
-                 "extension_points", true);
+    require_policy(&state, ProcessExtensionPointDisablePolicy, &extension, sizeof(extension),
+                   "extension_points", extension_points_disabled);
 
     PROCESS_MITIGATION_IMAGE_LOAD_POLICY images;
     memset(&images, 0, sizeof(images));
     images.NoRemoteImages = 1;
     images.NoLowMandatoryLabelImages = 1;
     images.PreferSystem32Images = 1;
-    apply_policy(&state, ProcessImageLoadPolicy, &images, sizeof(images), "image_load", true);
+    require_policy(&state, ProcessImageLoadPolicy, &images, sizeof(images), "image_load", image_load_restricted);
 
     PROCESS_MITIGATION_SEHOP_POLICY sehop;
     memset(&sehop, 0, sizeof(sehop));
     sehop.EnableSehop = 1;
-    apply_policy(&state, ProcessSEHOPPolicy, &sehop, sizeof(sehop), "sehop", true);
+    require_policy(&state, ProcessSEHOPPolicy, &sehop, sizeof(sehop), "sehop", sehop_enabled);
 
     /* hardlinks/junctions cannot redirect loads out of the install dir */
     PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY redirection;
     memset(&redirection, 0, sizeof(redirection));
     redirection.EnforceRedirectionTrust = 1;
-    apply_policy(&state, ProcessRedirectionTrustPolicy, &redirection, sizeof(redirection),
-                 "redirection_trust", true);
+    require_policy(&state, ProcessRedirectionTrustPolicy, &redirection, sizeof(redirection),
+                   "redirection_trust", redirection_trust_enforced);
 
     /* spectre-style side channel hardening: export/import address filters and
        ROP gadget checks in the unwinder path */
@@ -114,30 +177,27 @@ bool windows_apply_mitigations(WindowsSecurityProfile profile,
     sidechannel.EnableRopCallerCheck = 1;
     sidechannel.EnableRopSimExec = 1;
 #endif
-    apply_policy(&state, ProcessSideChannelIsolationPolicy, &sidechannel, sizeof(sidechannel),
-                 "side_channel_isolation", false);
+    apply_policy(ProcessSideChannelIsolationPolicy, &sidechannel, sizeof(sidechannel));
 
     PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.EnableControlFlowGuard = 1;
     cfg.EnableExportSuppression = 1;
     cfg.StrictMode = 1;
-    apply_policy(&state, ProcessControlFlowGuardPolicy, &cfg, sizeof(cfg), "control_flow_guard", false);
+    apply_policy(ProcessControlFlowGuardPolicy, &cfg, sizeof(cfg));
 
     PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY shadow;
     memset(&shadow, 0, sizeof(shadow));
     shadow.EnableUserShadowStack = 1;
     shadow.SetContextIpValidation = 1;
     shadow.EnableUserShadowStackStrictMode = 1;
-    apply_policy(&state, ProcessUserShadowStackPolicy, &shadow, sizeof(shadow),
-                 "user_shadow_stack", false);
+    apply_policy(ProcessUserShadowStackPolicy, &shadow, sizeof(shadow));
 
 #ifdef NIATEMU_WINDOWS_SDK_ACTCTX_TRUST
     ActivationContextTrustPolicy actctx;
     memset(&actctx, 0, sizeof(actctx));
     actctx.EnableActCtxTrust = 1;
-    apply_policy(&state, ProcessActivationContextTrustPolicy, &actctx, sizeof(actctx),
-                 "activation_context_trust", false);
+    apply_policy(ProcessActivationContextTrustPolicy, &actctx, sizeof(actctx));
 #endif
 
     if (helper) {
@@ -145,26 +205,24 @@ bool windows_apply_mitigations(WindowsSecurityProfile profile,
         PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY win32k;
         memset(&win32k, 0, sizeof(win32k));
         win32k.DisallowWin32kSystemCalls = 1;
-        apply_policy(&state, ProcessSystemCallDisablePolicy, &win32k, sizeof(win32k),
-                     "win32k_lockdown", true);
+        require_policy(&state, ProcessSystemCallDisablePolicy, &win32k, sizeof(win32k),
+                       "win32k_lockdown", win32k_disabled);
         /* and it never needs a font it did not get from the font broker */
         PROCESS_MITIGATION_FONT_DISABLE_POLICY fonts;
         memset(&fonts, 0, sizeof(fonts));
         fonts.DisableNonSystemFonts = 1;
-        apply_policy(&state, ProcessFontDisablePolicy, &fonts, sizeof(fonts), "font_disable", false);
+        apply_policy(ProcessFontDisablePolicy, &fonts, sizeof(fonts));
         /* only Microsoft-signed modules may load into the helper */
         PROCESS_MITIGATION_BINARY_SIGNATURE_POLICY signature;
         memset(&signature, 0, sizeof(signature));
         signature.MicrosoftSignedOnly = 1;
-        apply_policy(&state, ProcessSignaturePolicy, &signature, sizeof(signature),
-                     "microsoft_signed_only", false);
+        apply_policy(ProcessSignaturePolicy, &signature, sizeof(signature));
     }
     if (profile == WINDOWS_SECURITY_IMAGE_DECODER) {
         PROCESS_MITIGATION_CHILD_PROCESS_POLICY children;
         memset(&children, 0, sizeof(children));
         children.NoChildProcessCreation = 1;
-        apply_policy(&state, ProcessChildProcessPolicy, &children, sizeof(children),
-                     "no_child_processes", false);
+        apply_policy(ProcessChildProcessPolicy, &children, sizeof(children));
     }
 
     /* arbitrary code guard last: it forbids new executable memory, so
@@ -173,7 +231,7 @@ bool windows_apply_mitigations(WindowsSecurityProfile profile,
     PROCESS_MITIGATION_DYNAMIC_CODE_POLICY dynamic;
     memset(&dynamic, 0, sizeof(dynamic));
     dynamic.ProhibitDynamicCode = 1;
-    apply_policy(&state, ProcessDynamicCodePolicy, &dynamic, sizeof(dynamic), "dynamic_code", false);
+    apply_policy(ProcessDynamicCodePolicy, &dynamic, sizeof(dynamic));
 
     return !state.failed_required;
 }
