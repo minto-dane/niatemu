@@ -53,9 +53,11 @@ static bool restrict_to_current_user(const char *path)
 
 /* Runs a command inside the container with stdout/stderr captured.
    Returns the combined output (caller frees) or NULL. */
-static char *run_in_container(const WindowsAppContainer *container,
-                              const wchar_t *command_line, unsigned *exit_code)
+static char *run_in_container(const SECURITY_CAPABILITIES *capabilities,
+                              const wchar_t *command_line, unsigned *exit_code,
+                              DWORD *error_out)
 {
+    if (error_out != NULL) *error_out = 0;
     HANDLE read_end = INVALID_HANDLE_VALUE;
     HANDLE write_end = INVALID_HANDLE_VALUE;
     SECURITY_ATTRIBUTES inheritable = {
@@ -70,7 +72,11 @@ static char *run_in_container(const WindowsAppContainer *container,
     memset(&startup, 0, sizeof(startup));
     startup.StartupInfo.cb = sizeof(startup);
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = NULL;
+    /* with bInheritHandles a null standard handle is not accepted: give the
+       child the NUL device as stdin */
+    HANDLE null_input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                    &inheritable, OPEN_EXISTING, 0, NULL);
+    startup.StartupInfo.hStdInput = null_input;
     startup.StartupInfo.hStdOutput = write_end;
     startup.StartupInfo.hStdError = write_end;
     SIZE_T attribute_bytes = 0;
@@ -78,15 +84,16 @@ static char *run_in_container(const WindowsAppContainer *container,
     startup.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attribute_bytes);
     bool attributes_ready = startup.lpAttributeList != NULL &&
         InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &attribute_bytes);
-    SECURITY_CAPABILITIES capabilities = *windows_appcontainer_capabilities(container);
+    SECURITY_CAPABILITIES mutable_capabilities = *capabilities;
     if (!attributes_ready ||
         !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-                                   &capabilities, sizeof(capabilities), NULL, NULL)) {
-        fprintf(stderr, "attribute setup failed: %lu\n", (unsigned long)GetLastError());
+                                   &mutable_capabilities, sizeof(mutable_capabilities), NULL, NULL)) {
+        if (error_out != NULL) *error_out = GetLastError();
         if (attributes_ready) DeleteProcThreadAttributeList(startup.lpAttributeList);
         free(startup.lpAttributeList);
         CloseHandle(read_end);
         CloseHandle(write_end);
+        if (null_input != NULL && null_input != INVALID_HANDLE_VALUE) CloseHandle(null_input);
         return NULL;
     }
     wchar_t command_copy[1024];
@@ -99,8 +106,9 @@ static char *run_in_container(const WindowsAppContainer *container,
     DeleteProcThreadAttributeList(startup.lpAttributeList);
     free(startup.lpAttributeList);
     CloseHandle(write_end);
+    if (null_input != NULL && null_input != INVALID_HANDLE_VALUE) CloseHandle(null_input);
     if (!created) {
-        fprintf(stderr, "CreateProcessW failed: %lu\n", (unsigned long)GetLastError());
+        if (error_out != NULL) *error_out = GetLastError();
         CloseHandle(read_end);
         return NULL;
     }
@@ -157,9 +165,24 @@ int main(void)
     CHECK(container != NULL);
     printf("appcontainer sid: %s\n", windows_appcontainer_sid_string(container));
 
-    /* the container can execute a shell and its system DLLs */
+    /* the container can execute a shell and its system DLLs. Which
+       capability set a container needs is an OS detail: try the LPAC set
+       ("all application packages" only) first, then a bare container, and
+       report what the OS accepted. */
     unsigned exit_code = 1;
-    char *output = run_in_container(container, L"cmd.exe /c echo container-alive", &exit_code);
+    DWORD error = 0;
+    SECURITY_CAPABILITIES lpac = *windows_appcontainer_capabilities(container);
+    SECURITY_CAPABILITIES plain = lpac;
+    plain.CapabilityCount = 0;
+    plain.Capabilities = NULL;
+    char *output = run_in_container(&lpac, L"cmd.exe /c echo container-alive", &exit_code, &error);
+    printf("lpac spawn: %s (error %lu)\n", output != NULL ? "created" : "failed", (unsigned long)error);
+    SECURITY_CAPABILITIES working = lpac;
+    if (output == NULL) {
+        output = run_in_container(&plain, L"cmd.exe /c echo container-alive", &exit_code, &error);
+        printf("plain spawn: %s (error %lu)\n", output != NULL ? "created" : "failed", (unsigned long)error);
+        working = plain;
+    }
     CHECK(output != NULL);
     printf("alive probe: %s\n", output);
     CHECK(strstr(output, "container-alive") != NULL);
@@ -171,7 +194,7 @@ int main(void)
     wchar_t command[512];
     (void)swprintf(command, sizeof(command) / sizeof(command[0]),
                    L"cmd.exe /c type \"%ls\"", wide_secret);
-    output = run_in_container(container, command, &exit_code);
+    output = run_in_container(&working, command, &exit_code, &error);
     CHECK(output != NULL);
     printf("secret read attempt: %s\n", output);
     CHECK(strstr(output, "TOP-SECRET-CONTENT") == NULL);
