@@ -176,6 +176,32 @@ A claim about Windows hardening is only accepted when a CI job shows it:
    process from the tree survives (the Windows counterpart of
    `tests/gui_process_cleanup.py`).
 
+## Comparison with Windows Terminal
+
+Windows Terminal is Microsoft's reference terminal; niatemu must be
+stronger where its architecture allows it and honest where it cannot
+be. Microsoft does not publish a complete inventory of the private
+mitigations it applies to its own binaries, so this compares what is
+public about the architecture, not unverifiable internals:
+
+| property | Windows Terminal | niatemu design |
+|---|---|---|
+| UI process trust | full trust as the user (desktop app; needs filesystem, clipboard, network for updates) | LPAC AppContainer: no network, no user filesystem, no clipboard; brokers for the few services it needs |
+| Escape-sequence parsing | in the UI process (TerminalCore) | separate parser process, confined, never the UI |
+| Parser memory safety | C++ in-proc, protected by the UI's mitigations | Linux: Fil-C memory-safe. Windows: ASan-instrumented C in an LPAC job (weaker, documented) |
+| Image decoding | in the UI process | separate confined helper process |
+| Font parsing | in the UI process (plus system font service) | font broker process outside the sandbox |
+| Process tree lifetime | shell is a child of the terminal, ConPTY | job object with kill-on-close around the whole tree |
+| Compile-time mitigations | MSVC defaults (CFG, high-entropy ASLR, DEP, GS, SDL checks) | the same plus explicitly asserted load-config checks in CI |
+| Runtime policies | standard Microsoft deployment | fail-closed policy application, asserted in CI |
+
+The honest caveat: Microsoft's binaries get OS-level protections that a
+third-party signed binary cannot claim (for example HVCI-verified
+signing chains and whatever private mitigations the Windows Terminal
+team enables). The claim "stronger than Windows Terminal" is therefore
+limited to the isolation architecture above, and every row in it must
+be demonstrated by a running sandbox test before it is stated as fact.
+
 ## Open questions
 
 - Whether ACG and CET shadow stack can be enabled together with ASan in
