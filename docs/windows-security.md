@@ -112,6 +112,24 @@ phase-2 implementation, with the requirement that the UI and parser
 processes never hold a handle that lets them write into the user's other
 processes.
 
+## ConPTY
+
+The pseudo terminal backend (`src/platform/pty_windows.c`) already runs on
+the Windows runner, and building it surfaced one fact worth recording:
+
+- Standard handles are inherited even with `bInheritHandles = FALSE`. A
+  shell created without `STARTF_USESTDHANDLES` would get whatever the UI
+  had as stdout/stderr - in the installed product the launcher points
+  stderr at the crash log - and its output would bypass the terminal
+  entirely. The backend passes null standard handles, which the console
+  host replaces with the pseudoconsole's own handles.
+- The shell is created suspended, placed in a kill-on-close job and only
+  then resumed, so it cannot spawn a grandchild outside the job.
+- Closing the console ends the output stream for the reader; teardown
+  terminates the job first, because `ClosePseudoConsole` waits for its
+  client to exit and would deadlock against a shell blocked on a full
+  output pipe.
+
 ## Compiler choice
 
 The project's Linux builds use clang-23. For Windows:
