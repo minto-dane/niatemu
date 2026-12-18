@@ -1,0 +1,300 @@
+Package: niatemu
+Architecture: arm64
+Version: 0.1.35
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37200
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.35_arm64.deb
+Size: 8910178
+MD5sum: dbdcbe9b9d4398bb0ba8ffa3cfd69683
+SHA1: 04c03284be7da50f5c54e7f7086acb86b1f9ac5a
+SHA256: b1e7b43cb2f0275b32ffdd4fa28f1b83f83be46f47b02cea864187df6eb2e7d7
+SHA512: dccccb149fa0bfc35a0732cb76b2d1ae357a6957cb7b5d2a2c6131b05d8b07e82d96b7ffd1722f2e06c711d7f5b4c53cbd7767902493457bffb704088143da24
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux and FreeBSD: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+
+Package: niatemu
+Architecture: arm64
+Version: 0.1.36
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37204
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.36_arm64.deb
+Size: 8918518
+MD5sum: 3416775355c81427e14560f486af7ea7
+SHA1: d4941e7f0a74112b03f6d0b1c493cb628c2815b8
+SHA256: 3bc3e88d79fa9f8fa8de263d2f5b95f464efddbe288e2bad489de238f2656f10
+SHA512: 6ed503e0da1e305dcb2d8492971fe1f11f4ebec63b416e78c9491c25b12480efa0d5c9d08a072d1f21eaa7141bb561591534df4c0660638f255b840b778a06bc
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+
+Package: niatemu
+Architecture: arm64
+Version: 0.1.37
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37240
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.37_arm64.deb
+Size: 8924468
+MD5sum: 47e1fda2d15ab97f8ae673e9c2eeb413
+SHA1: cfa3f85d9074f2dba0f9816cfa047379597434f8
+SHA256: d70dfdd5171870dc465e1de695b5d2ca2bc2c6fc99aada7821790f9336dd7406
+SHA512: 9348486e0e7ebb94fa0f01274c57c68a7b7095732f3645f8b26c4a6935227ebb435b7b37cc5861fc4ae918dc902526a46dd0b8e72364432eef4be817ae63b228
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+
+Package: niatemu
+Architecture: arm64
+Version: 0.1.38
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37260
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.38_arm64.deb
+Size: 8940140
+MD5sum: 5c09a4868a74904e08a79a53fca7cd1c
+SHA1: 078fedfa82342c00c91fd8a86d41604a1a7ca2dc
+SHA256: 81ca6c99ecd3515852ec5e1e754199e36db1626f80f7df71ab0ab099bc8d48cb
+SHA512: 031803bf661cd261e55a3f5b9ab2f66e0e66e968d19f9551971b548bde7ba9fb07108ceea02462dcd171369a9779adf2627d222487be57d5bec7a8ef8b86c5db
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+
+Package: niatemu
+Architecture: arm64
+Version: 0.1.39
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37280
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.39_arm64.deb
+Size: 8955252
+MD5sum: eee04521672f65c631991695d3be7466
+SHA1: ea159ec5f8f0f638e4064f5b4fa52105ac156299
+SHA256: 1156ed77e3e7c1b85bc0808926d6c9d211b68c443919f881d5625d81236f145a
+SHA512: 42480e216696dc38ea42da2e9fef18b8e0c5c75e95f35593ac9c3a923089f17f163dbf850501f4d0708b027284a8db78c5b0821351cf4319c7d5fa42b27e81dd
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+
+Package: niatemu
+Architecture: arm64
+Version: 0.1.40
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37280
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.40_arm64.deb
+Size: 8955948
+MD5sum: d7e1562268a97ad3bf080a0387fbcc37
+SHA1: 85c72ca38775e3f473585b6588575f09aefd74c5
+SHA256: 1b2072b2d1bedf1b32d53fc444b758135498163aef980875aaca55429e237ca2
+SHA512: fe69061358a5530b0576ad7bea15e8b048599707b30b4a38f91331a082825c609d6c2337cac448348c06a33108653c95beeb2c2e83764d615ec27de48d0710b1
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+
+Package: niatemu
+Architecture: arm64
+Version: 0.1.41
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37284
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.41_arm64.deb
+Size: 8956582
+MD5sum: 5c8230bce7d89e475d062be4586d1eed
+SHA1: 784e6a1001b8e8a18e77f67e7a5f1b15ba872ed2
+SHA256: 119735ed427760e774e550ad599cfe82a6a6bc455155beb371bb0a472ea61e88
+SHA512: c779dde4026c79716f590d3dc00f9e6a975516e806b8c6e96848d32f0772e24e289135b2783ff1cecbafcb041a173fdbb6ad380140f149819a48055f5a261e75
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+
+Package: niatemu
+Architecture: arm64
+Version: 0.1.42
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37288
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.42_arm64.deb
+Size: 8946978
+MD5sum: c7ea8557d25d59d48b5d88ebdf59023c
+SHA1: 6040e5598b0fa380722c5e18219c355ee76ed254
+SHA256: 0f6c1f4459a983f1356c0eac27b7bb836d355cda5f8f37b79ae2c0d17eec8463
+SHA512: d2a1930417da5c4b146b594296dbf5bdcc8f5eddde1cff3c6a46bb5bacee74da30433a04efca3693c1d2d5e3397439bbf4be9f7c790e89f208c075e4a1c27834
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+
+Package: niatemu
+Architecture: arm64
+Version: 0.1.43
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37288
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.43_arm64.deb
+Size: 8948050
+MD5sum: d2b1a82cc0a829e6949dec29df6f9c73
+SHA1: 3131f506aa52f966ecbf3d30bcc5886bd0c2039d
+SHA256: 8ac36d1b24aafc57db801d2bafb128b8c36b90bb1007313ddcd6d97f35b4e7ca
+SHA512: 758477f1af471bf7c22b4d99f44e591245b89bd567ed87b10d2e2d45acd8c0e582c3f0f280aa29ce16938e14f93f1c72f8538ebe862c1ca91274ff379062fef8
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+
+Package: niatemu
+Architecture: arm64
+Version: 0.1.44
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37284
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.44_arm64.deb
+Size: 8947192
+MD5sum: 57739b655dd706e7bf5f6ec209472af3
+SHA1: 6c277824017a39fcd2c15449dc2422510b260be4
+SHA256: 51a35bfd7c0b491f182270564f1172f9b81f7d12bbea7ba455b1e593aae353b4
+SHA512: 8e3b26852ade5d8f572d6e8ef19d1556957748d2cc6b40430bf4629523a69e974f91415eb4b7b9f2b46aaaeac7437bf95307830719fe14ad2581ca9b1b356aca
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+
+Package: niatemu
+Architecture: arm64
+Version: 0.1.45
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37316
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.45_arm64.deb
+Size: 8955790
+MD5sum: 8e87bd8a090c09c6cc00d53380f80f37
+SHA1: 7f20c5e0e7168b4d9546ea38eba6bf7bf54888a2
+SHA256: 53de87a4ab9ae2a844c63528facb415bef7f4ba89d8d1024f75a9f6f00b6abba
+SHA512: 9ddb15e7fcbef6bbe958ea1dd26bfc525126e493fca17694754e2f8fb44a1c77377b8532112553f7cc122f3626067fe033ea134b5d674166954233ef7b7f7bc3
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+
+Package: niatemu
+Architecture: arm64
+Version: 0.1.46
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37316
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.46_arm64.deb
+Size: 8955172
+MD5sum: 000f839d78ddaf645e20f88cf3f5a44a
+SHA1: ea04031f5dbe69b92995c20dafd12f531c0756ee
+SHA256: 236dca36d1e67e469394f98c8dab975572d2861260836e9f9527e0764bbaabd3
+SHA512: 58ade520b77e26c003d39bb84a9e93b1c333bb8cde35c97d6d7a217dcc1785c8945d4092b4a82e3e72ad0d23823b383748c2875e297daa8a795374ecb4220542
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+
+Package: niatemu
+Architecture: arm64
+Version: 0.1.47
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37316
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.47_arm64.deb
+Size: 8955184
+MD5sum: 8a46da5fc837b552fa6614c5177f2cec
+SHA1: e034b73db9486d75e9b7c8b64e486cda54a4fdc8
+SHA256: 71f999ddcaa0e1cda23bf78a6dc79a63774ca2ccab840972ae535241ad951636
+SHA512: 865e1fd31bfc74622e83898bd11a43b3e86a8923e95e5f2cc07681a45e219af946bca0b49e7b941313eea51fdc782eb46edb8a06853e439c2631cad19892b308
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+
+Package: niatemu
+Architecture: arm64
+Version: 0.1.48
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37316
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.48_arm64.deb
+Size: 8955330
+MD5sum: ceee81abdc183554e0cd5d2a3ab7a5a8
+SHA1: 767c1f700729e633dda5b1a66197279c7a695cf0
+SHA256: 09b2f94b6e3128a6069572cd1a182ef7ebd203c3b4f6053475b2b72954633278
+SHA512: 099d5be1b206700753fa66fdcee02599dbc3381fccd7f0274d7d32d56b766cdd928a62e00a2177620e753fda7701a0e5d75aa1f67807eadad346f464c8fded1a
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+
+Package: niatemu
+Architecture: arm64
+Version: 0.1.49
+Priority: optional
+Section: x11
+Maintainer: niatemu contributors
+Installed-Size: 37316
+Depends: libfreetype6, libfontconfig1, libpixman-1-0, libharfbuzz0b, libx11-6, libxext6, libxkbcommon0, libwayland-client0, libwayland-cursor0, libegl1, libxrandr2, libxi6, libxcursor1, libxss1, libdbus-1-3, libdecor-0-0, libdecor-0-plugin-1-cairo
+Filename: pool/main/n/niatemu/niatemu_0.1.49_arm64.deb
+Size: 8955678
+MD5sum: 9027929fa505a7443c91ce63ebaf03e8
+SHA1: af0e5ee0a8d0ddbac77c0cbeb0692e98ddaed72f
+SHA256: 70feb6a2d76413c9ab74ad7a7a66ee314ffdf343f6505a500de6a4f36ca0d100
+SHA512: 46abd799575d4c67f1f7cd1d47e34634df7eeebdc485c8bd320c91e34ee32039c36f6b30353325cddbb929508f08d17e6092547a867984423ddc537a3f3a1826
+Description: low-memory security-hardened terminal emulator
+ A C17 GUI terminal for Linux: pixman CPU rendering with
+ HarfBuzz shaping, seccomp sandboxing, privilege-separated brokers,
+ tabs/splits, images, ligatures, and formal-verification-backed core
+ parsing. Memory footprint is a fraction of GPU terminal emulators.
+

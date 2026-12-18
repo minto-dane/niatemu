@@ -1,0 +1,32 @@
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Fri, 18 Dec 2026 20:46:32 +0000
+Description: niatemu terminal emulator APT repository
+Label: niatemu
+Origin: niatemu
+Suite: stable
+MD5Sum:
+ 7b9d11b2d9cc33322cc32b50998f5bb7              198 Release
+ 0104b17bdd918335e14782b37fc39594            16182 main/binary-amd64/Packages
+ c99f553d523a7ed9cb443d43dd33c342             3399 main/binary-amd64/Packages.gz
+ f98cec233809c98d90e12e3c92bfcb8a            16182 main/binary-arm64/Packages
+ e4a739c2f66f57cdbb5abfeecbd408e7             3398 main/binary-arm64/Packages.gz
+SHA1:
+ 2b7cac59a57c787380960f2ec3a2e16aa2465a21              198 Release
+ 9eb8bf364570a60c2c720ebcc30122b5b3fd9379            16182 main/binary-amd64/Packages
+ e29100a501a858e51f9a5a14d0fdc9ee87927b0c             3399 main/binary-amd64/Packages.gz
+ b0370f6af58e392c0352a13fa28e098b2222ad92            16182 main/binary-arm64/Packages
+ 46edf9f25cff8de73e2715ff80aff40219f5c57e             3398 main/binary-arm64/Packages.gz
+SHA256:
+ 790638cdd0957c113540cf15bd8e249c7367a00ba3e8cde1579fa7d116ccf96f              198 Release
+ 5e03b34385834ef53d898fb37229b61c1b0d981ba48e25743d2dd4f6bff30666            16182 main/binary-amd64/Packages
+ a965a924bca297121f3c3174885dec2349a18aabbf0a7477f45e2ae466354cfb             3399 main/binary-amd64/Packages.gz
+ 760d41d00c49653338d721d102566650cb69a81af28668ad38b4a5c9d0f85665            16182 main/binary-arm64/Packages
+ bcd5e30b1bc8b38c0de4b82d1247ff4c75d86895c03913f0daa2d244c7ecd169             3398 main/binary-arm64/Packages.gz
+SHA512:
+ 7e8960f95c7596d79cce11681c69579516d956cadee4e3345e7ed237fbb58d676469d0c9106e3423beda766212ed39dbe500dbe9225dd7cda52d95d9e878623d              198 Release
+ b72671d25bbbbabe8ffc283bf1b232c96d538435c616806c0b65a3c1e5fcd250ffc48df4b85e090d79cf2775a3ac6870daeb1cd8f0d3adc99863d85e9c78de76            16182 main/binary-amd64/Packages
+ 542b973a9db0f8f17f950b4cd5197ccb6bfa530b41fc1d1267d1c3b14a21388a11a5ca724bfb18e2da224fc1b8be6482fba8deb41e22686da9a48d307ebc218d             3399 main/binary-amd64/Packages.gz
+ 35f9c6ea2dda54592f4cd9b7cf5acf0761e333e1569d0f27c6de15dd60beb015ff1b2abf12362eacfee3d8f7fdd520b5e0a65a22439e8b51a00837135188fd7f            16182 main/binary-arm64/Packages
+ e2392fb00a756326303d214694416b156585b630a97f6accfa5cdd6f87cfb1f13d95ebbef2059d6276ecbc819bc7156b39e70c800037e401c76f4b50adfbc69b             3398 main/binary-arm64/Packages.gz
