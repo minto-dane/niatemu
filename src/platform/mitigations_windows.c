@@ -109,6 +109,27 @@ bool windows_apply_mitigations(WindowsSecurityProfile profile,
     ApplyState state = {.reason = reason, .reason_size = reason_size, .failed_required = false};
     bool helper = profile == WINDOWS_SECURITY_PARSER || profile == WINDOWS_SECURITY_IMAGE_DECODER;
 
+    /* DLL planting: a bare-name load may only be satisfied from System32
+       and, for the ui, its own installation directory (the ui ships SDL3
+       and fcft next to the executable). this is the runtime half of the
+       /DEPENDENTLOADFLAG linker switch. required: a terminal that loads
+       an attacker's DLL from the current directory is exploited. */
+    DWORD search = LOAD_LIBRARY_SEARCH_SYSTEM32;
+    if (!helper) search |= LOAD_LIBRARY_SEARCH_APPLICATION_DIR;
+    if (!SetDefaultDllDirectories(search) && !state.failed_required) {
+        state.failed_required = true;
+        (void)snprintf(state.reason, state.reason_size, "dll search path failed: %lu",
+                       (unsigned long)GetLastError());
+    }
+
+    /* heap metadata corruption is fatal instead of usable */
+    (void)HeapSetInformation(NULL, HeapEnableTerminationOnCorruption, NULL, 0);
+
+    /* no error dialogs: a modal box would block the ui and paint paths or
+       contents on the user's screen from a hostile input */
+    (void)SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX |
+                       SEM_NOOPENFILEERRORBOX);
+
     /* data execution prevention */
     PROCESS_MITIGATION_DEP_POLICY dep;
     memset(&dep, 0, sizeof(dep));

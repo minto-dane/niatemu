@@ -178,6 +178,43 @@ A claim about Windows hardening is only accepted when a CI job shows it:
    process from the tree survives (the Windows counterpart of
    `tests/gui_process_cleanup.py`).
 
+## Beyond the documented policy API
+
+"Is there anything else - private mitigations that are not in the stable
+API but usable in theory?" The investigation's findings:
+
+- The documented `PROCESS_MITIGATION_POLICY` enum *is* the kernel
+  interface. `SetProcessMitigationPolicy` validates the policy class and
+  the option bits, and the native `NtSetInformationProcess(
+  ProcessMitigationPolicy)` takes the same enum. The CI test probes an
+  out-of-range class and gets `ERROR_INVALID_PARAMETER`: there is no
+  open-ended "enable anything" channel, and reserved bits inside the
+  structs are rejected rather than silently honored.
+- What exists outside that API and is still usable by a third-party app:
+
+| mechanism | what it adds | availability |
+|---|---|---|
+| `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY` at `CreateProcess` | child gets mitigations atomically at creation, no unprotected window | documented, Win10 1709+ |
+| IFEO `MitigationOptions` registry (what the Exploit Protection UI writes) | per-exe policy before `main()` runs | needs admin; the installer may set it; same bits as the API |
+| PE load config (`/guard:cf`, `/guard:ehcont`, `/guard:xfg`, `/CETCOMPAT`, `/guard:signret`) | CFG, XFG, EHCONT, CET shadow stack, ARM64 return signing metadata | linker/compiler |
+| Manifest `<heapType>SegmentHeap</heapType>` | segment heap: metadata protections and randomized layout | documented, Win10 1809+ |
+| `SetDefaultDllDirectories`, `HeapSetInformation` termination-on-corruption, `SetErrorMode` | DLL planting, heap corruption is fatal, no error dialogs | implemented in this port |
+| Job object security limits, restricted token, integrity level, alternate desktop/window station | sandbox | documented |
+| Win32 app isolation (Microsoft) | AppContainer-based isolation for legacy Win32 apps | documented, Win11 24H2+ |
+| Protected Process Light | other processes, even administrators, cannot open or inject | requires a Microsoft-issued PPL certificate; not available to this project |
+| HVCI, Smart App Control, WDAC | system-wide, not app-level | OS/administrator |
+
+- The genuinely private mitigations are the privileges of Microsoft's own
+  signed binaries (PPL, HVCI trust, the hardening of in-box images) and
+  whatever the OS applies internally. A third-party application cannot opt
+  into them. No evidence was found of a secret, usable mitigation switch;
+  the honest position is to enable every documented mechanism, verify it in
+  CI, and document the rest as unavailable rather than claim invisible
+  protection.
+- Deliberately rejected: `RtlSetProcessIsCritical` /
+  `ProcessBreakOnTermination` (a killed process would bugcheck the machine
+  - a denial-of-service hazard, not a protection).
+
 ## Comparison with Windows Terminal
 
 Windows Terminal is Microsoft's reference terminal; niatemu must be

@@ -48,6 +48,14 @@ int main(void)
     CHECK(GetProcessMitigationPolicy(self, ProcessSystemCallDisablePolicy, &win32k, sizeof(win32k)) &&
           win32k.DisallowWin32kSystemCalls);
 
+    /* no hidden extension point: a policy class outside the documented enum
+       is rejected by the interface rather than silently honored */
+    DWORD probe = 0;
+    SetLastError(ERROR_SUCCESS);
+    CHECK(!SetProcessMitigationPolicy((PROCESS_MITIGATION_POLICY)1000, &probe, sizeof(probe)));
+    DWORD probe_error = GetLastError();
+    CHECK(probe_error == ERROR_INVALID_PARAMETER || probe_error == ERROR_NOT_SUPPORTED);
+
     /* the ui profile must not disable win32k: it still renders the terminal */
     char ui_reason[256] = "";
     CHECK(windows_apply_mitigations(WINDOWS_SECURITY_UI, ui_reason, sizeof(ui_reason)));
