@@ -42,14 +42,40 @@ static DWORD WINAPI reader_main(LPVOID argument)
     return 0;
 }
 
+/* The console renders with VT sequences interleaved between characters, so
+   text is matched after removing them (and other non-printing bytes). */
+static void strip_vt(const char *source, size_t length, char *destination, size_t capacity)
+{
+    size_t out = 0;
+    for (size_t i = 0; i < length && out + 1 < capacity; i++) {
+        unsigned char byte = (unsigned char)source[i];
+        if (byte == 0x1b) {
+            i++;
+            if (i < length && source[i] == '[') {
+                i++;
+                while (i < length && !(source[i] >= 0x40 && source[i] <= 0x7e)) i++;
+            } else if (i < length && source[i] == ']') {
+                i++;
+                while (i + 1 < length && source[i] != 0x07 &&
+                       !(source[i] == 0x1b && source[i + 1] == '\\')) i++;
+                if (i < length && source[i] == 0x1b) i++;
+            }
+            continue;
+        }
+        if (byte < 0x20 && byte != '\n' && byte != '\t') continue;
+        destination[out++] = (char)byte;
+    }
+    destination[out] = '\0';
+}
+
 static bool stream_contains(const Reader *reader, const char *needle)
 {
-    size_t needle_length = strlen(needle);
-    if (needle_length > reader->length) return false;
-    for (size_t i = 0; i + needle_length <= reader->length; i++) {
-        if (memcmp(reader->buffer + i, needle, needle_length) == 0) return true;
-    }
-    return false;
+    char *plain = (char *)malloc(reader->length + 1);
+    if (plain == NULL) return false;
+    strip_vt(reader->buffer, reader->length, plain, reader->length + 1);
+    bool found = strstr(plain, needle) != NULL;
+    free(plain);
+    return found;
 }
 
 static HANDLE start_reader(Reader *reader)

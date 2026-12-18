@@ -91,17 +91,29 @@ bool windows_pty_spawn(WindowsPty *pty, const char *command_line,
     STARTUPINFOEXW startup;
     memset(&startup, 0, sizeof(startup));
     startup.StartupInfo.cb = sizeof(startup);
+    /* standard handles are inherited even with bInheritHandles = FALSE
+       unless STARTF_USESTDHANDLES says otherwise. a null standard handle is
+       then filled in by the console host with the pseudoconsole's own
+       handles: anything else here (the ui's pipes, or a crash-log file)
+       would become the shell's stdout/stderr and bypass the terminal. */
+    startup.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = NULL;
+    startup.StartupInfo.hStdOutput = NULL;
+    startup.StartupInfo.hStdError = NULL;
     SIZE_T attribute_bytes = 0;
     (void)InitializeProcThreadAttributeList(NULL, 1, 0, &attribute_bytes);
     startup.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attribute_bytes);
-    if (startup.lpAttributeList == NULL ||
-        !InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &attribute_bytes) ||
+    /* DeleteProcThreadAttributeList on a list whose initialization failed
+       would read uninitialized memory: track the state explicitly */
+    bool attributes_ready = startup.lpAttributeList != NULL &&
+        InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &attribute_bytes);
+    if (!attributes_ready ||
         !UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
                                    pty->console, sizeof(pty->console), NULL, NULL)) {
-        if (startup.lpAttributeList != NULL) {
+        if (attributes_ready) {
             DeleteProcThreadAttributeList(startup.lpAttributeList);
-            free(startup.lpAttributeList);
         }
+        free(startup.lpAttributeList);
         goto cleanup;
     }
     PROCESS_INFORMATION info;
